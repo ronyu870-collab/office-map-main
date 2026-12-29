@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { mainMigrationCount, mainMigrationTip, workspaceMigrations } from '../../supabase/tests/workspace-audit/migrations.mjs';
 import { verifyBackupIdentity } from '../backup/permissions.mjs';
 import { seedAliasesV20to30 } from './replay-aliases-v20-30.mjs';
 import { referenceGaps, rowProjectFixture, seedLaterAliases } from './replay-history-fixtures.mjs';
@@ -49,7 +50,7 @@ const platform = `
 function run(name, args, input) {
   const output = spawnSync(join(bin, name), args, {
     encoding: 'utf8', input, maxBuffer: 16 * 1024 * 1024,
-    env: { PATH: process.env.PATH, LANG: 'C', PGCONNECT_TIMEOUT: '5' },
+    env: { PATH: process.env.PATH, LANG: 'C', PGCONNECT_TIMEOUT: '5', PGPASSFILE: process.env.PGPASSFILE ?? '/dev/null' },
   });
   if (output.error) throw output.error;
   assert.equal(output.status, 0, `${name} ${args.join(' ')}\n${output.stderr}\n${output.stdout}`);
@@ -84,7 +85,7 @@ async function replay(impersonation = false) {
   const data = join(socket, 'db');
   const cron = impersonation && !wasm && process.env.T15_PG_CRON === '1';
   const preload = cron ? ' -c shared_preload_libraries=pg_cron -c cron.use_background_workers=on' : '';
-  const psql = ['-XAtq', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
+  const psql = ['-XAtqw', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
   const sql = wasm?.sql ?? (input => run('psql', psql, input));
   const all = readdirSync(migrations).filter(name => /^\d{14}_.+\.sql$/.test(name)).sort();
   const baseline = all.filter(name => name < '20261215');
@@ -195,9 +196,10 @@ async function replay(impersonation = false) {
           private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to public;`);
       sql(readFileSync('supabase/tests/impersonation/legacy_feedback.sql','utf8'));
       sql(readFileSync('supabase/tests/impersonation/legacy_assignments.sql','utf8'));
-      const changes = all.filter(name => name >= '20261227' && name < '20261228021000');
-      const leaseStart = ['20261228021000_add_lease_start_month.sql'];
-      assert.deepEqual([...baseline, ...upgrades, ...changes, ...leaseStart], all);
+      const changes = all.filter(name => name >= '20261227' && name < mainMigrationTip);
+      assert.equal(baseline.length + upgrades.length + changes.length + 1, mainMigrationCount);
+      assert.deepEqual([...baseline, ...upgrades, ...changes, mainMigrationTip, ...workspaceMigrations], all);
+      assert.equal(new Set(all.map(file => file.slice(0,14))).size, all.length);
       assert.deepEqual(changes.map(name => name.slice(0, 14)),
         ['20261227010100', '20261227010200', '20261227010300', '20261227020100', '20261227020200',
           '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000', '20261228020000']);
@@ -226,21 +228,39 @@ async function replay(impersonation = false) {
         console.log('Backup identity preflight passed, round ' + round);
         console.log('Admin migration round ' + round + ': ' + changes.length + '/12');
       }
-      // The lease schema extension runs once, after both admin idempotency rounds.
-      apply(leaseStart);
-      console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
-      for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
-        const fixture = join('supabase/tests/impersonation', name + '.sql');
-        try {
-          sql(readFileSync(fixture, 'utf8'));
-          console.log('Validated ' + fixture);
-        } catch (error) {
-          throw new Error(fixture, { cause: error });
+      // Mainline adds columns and two CHECK constraints exactly once.
+      // Its original admin upgrade must still be tested twice before this step.
+      apply([mainMigrationTip]);
+      console.log(`Historical baseline: ${mainMigrationCount}/${mainMigrationCount} migrations`);
+      const verifyReadOnlyRules = () => {
+        for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
+          const fixture = join('supabase/tests/impersonation', name + '.sql');
+          try {
+            sql(readFileSync(fixture, 'utf8'));
+            console.log('Validated ' + fixture);
+          } catch (error) {
+            throw new Error(fixture, { cause: error });
+          }
         }
-      }
+      };
+      verifyReadOnlyRules();
       if (!wasm) {
         const { verifyAdminTransactions } = await import('./admin-integration-pg17.mjs');
         await verifyAdminTransactions(socket, cron, () => preflight(socket, wasm));
+        // Use psql -f without -1: each CONCURRENTLY and each transaction
+        // boundary (including the backfill DO block) must reach PG intact.
+        for (const round of [1,2]) {
+          apply(workspaceMigrations);
+          assert.equal(sql(`select count(*) from pg_index where indisvalid and indisready and indexrelid::regclass::text in
+            ('audit_logs_module_time','audit_logs_action_time','audit_logs_object_time','audit_logs_batch_time','audit_logs_operation_time',
+            'pitch_v2_drafts_audit_id','pitch_v2_drafts_archived')`), '7');
+          sql(readFileSync('supabase/tests/workspace-audit/merged-baseline.sql', 'utf8'));
+          // Exercise the original guards again with audit normalization, the
+          // new statement triggers and both Pitch writer paths installed.
+          verifyReadOnlyRules();
+          await preflight(socket, wasm);
+          console.log(`Native workspace upgrade ${round}: ${workspaceMigrations.length}/9, ${all.length} total, 7 valid concurrent indexes`);
+        }
       }
       return;
     }

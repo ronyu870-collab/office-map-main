@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { managementClient, temporaryPassword as generatePassword } from '../managementAccess';
@@ -20,7 +21,7 @@ function optionalText(value: unknown) {
   return text || null;
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('admin/create-user', async function (req: NextRequest) {
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
@@ -117,4 +118,4 @@ export async function POST(req: NextRequest) {
     console.error('[create-user] 未预期的错误:', err);
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
   }
-}
+});

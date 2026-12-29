@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { ChevronDown } from 'lucide-react';
-import { Button } from '@/src/components/ui';
+import { Button } from '@/src/components/ui/Button';
 import type { SidebarFilterState } from '@/src/components/SidebarFilter';
 import { createDefaultFilterState } from '../model/mapDomain';
 import styles from './FullBuildingList.module.css';

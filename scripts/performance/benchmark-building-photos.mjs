@@ -156,6 +156,8 @@ async function startApp(directory) {
     '@/src/lib/building-photos/model': 'src/lib/building-photos/model.ts',
     '../buildingPhotosClient': 'src/services/buildingPhotosClient.ts',
     '@/src/services/impersonationHeaders': 'src/services/impersonationHeaders.ts',
+    './impersonationState': 'src/services/impersonationState.ts',
+    '@/src/types/auth': 'src/types/auth.ts',
     gallery: 'src/services/map/buildingPhotoGallery.ts',
   };
   // Old baselines predate reading observations; include the real new modules when present.

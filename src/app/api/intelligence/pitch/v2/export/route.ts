@@ -1,3 +1,5 @@
+import { cancelDelivery } from '@/src/lib/audit/protectedDelivery';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { clientFileImagesStillApproved, prepareClientFile, readClientFileImages } from '@/src/lib/pitch-v2/download';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
@@ -19,7 +21,7 @@ export const GET = withPitchRequest((context, summarize) => {
   return pitchPdfStatus(context);
 }, { action: 'PPT_STUDIO_PDF_JOB', module: 'ppt-studio', target: 'PDF 生成进度', operation: 'export-status' });
 
-export const POST = withPitchRequest(async (context, summarize) => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/export', withPitchRequest(async (context, summarize) => {
   const { request, ports } = context;
   const input = requestSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) {
@@ -45,10 +47,14 @@ export const POST = withPitchRequest(async (context, summarize) => {
   if (!safe) return pitchJson({ error: '对客内容仍有受限资料或隐私信息，请先完成发前检查。' }, 422);
   const response = await renderPitchDownload(context, safe, input.data.format, { edition: 'client', clientImages: images },
     { ...admission, organization });
-  if (response.ok && (await authorized() !== organization
-    || !clientFileImagesStillApproved(safe, await readClientFileImages(safe, readPhotos)))) {
-    await response.body?.cancel();
-    return denied();
+  if (!response.ok) return response;
+  try {
+    if (await authorized() === organization
+      && clientFileImagesStillApproved(safe, await readClientFileImages(safe, readPhotos))) return response;
+  } catch (error) {
+    await cancelDelivery(response, error);
+    throw error;
   }
-  return response;
-}, { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '提案文件', operation: 'export' });
+  await cancelDelivery(response);
+  return denied();
+}, { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '提案文件', operation: 'export' }));

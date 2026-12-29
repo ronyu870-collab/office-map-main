@@ -123,7 +123,7 @@ it('denies editors during the trial without requesting a personal scope', async 
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
-it('a previous personal tab cannot sync through a changed organization but can delete its own draft', async () => {
+it('a previous personal tab cannot sync through a changed organization but can archive its own draft', async () => {
   const { createPitchDraftCloud } = await import('@/src/lib/pitch-v2/draft-cloud');
   const cloud = createPitchDraftCloud('staff', async () => ({}), 'org-a');
   mocks.fetch.mockResolvedValueOnce(Response.json({ organizationId: 'org-b', items: [] }));
@@ -132,7 +132,8 @@ it('a previous personal tab cannot sync through a changed organization but can d
   mocks.fetch.mockResolvedValueOnce(Response.json({ id: '1', revision: 2 }));
   await expect(cloud.write({ id: '1', organizationId: 'org-a', operationId: crypto.randomUUID(), revision: 1 }))
     .resolves.toMatchObject({ id: '1', revision: 2 });
-  expect(mocks.fetch.mock.calls[1][1].method).toBe('DELETE');
+  expect(mocks.fetch.mock.calls[1][1].method).toBe('PATCH');
+  expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toMatchObject({ action: 'archive', id: '1', revision: 1 });
 });
 
 it('模拟查看项目时按标题连续筛选保留焦点和光标，并更新项目与预览', async () => {

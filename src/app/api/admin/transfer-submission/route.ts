@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { denyImpersonatedMutation, IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
@@ -13,7 +14,7 @@ const timestamp = (value: unknown): value is string | null => value === null || 
 );
 const failure = (error: string, code: string, status: number) => NextResponse.json({ error, code }, { status });
 
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('admin/transfer-submission', async function (req: NextRequest) {
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
@@ -105,4 +106,4 @@ export async function POST(req: NextRequest) {
     console.error('[transfer-submission] unexpected failure', { name: error instanceof Error ? error.name : 'unknown' });
     return failure('暂未确认转交结果，请保留原操作并重试确认', 'TRANSFER_UNCONFIRMED', 503);
   }
-}
+});

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
 import { adminReturnUrl, rememberAdminLocation } from '@/src/services/impersonationReturn'
-import { UserManager } from '../UserManager'
+import { UserManager, userProfileFields } from '../UserManager'
 
 vi.mock('@/src/lib/system-config/client', async () => {
   const { adminPermissions } = await import('@/src/lib/permissions/testing')
@@ -501,6 +501,14 @@ it('auto-opens a requested user from notification deep link and shows pending te
   fireEvent.click(within(article).getByText('生成临时密码'))
   fireEvent.click(await screen.findByText('我已保存'))
   expect(within(article).getByText(/该账号已有待使用的临时密码/)).toBeVisible()
+})
+
+it('新建与编辑仅保留用户资料，旧稿夹带的认证、重置和确认字段不会进入表单', () => {
+  const fields = { role: 'editor' as const, chinese_name: '演示甲', full_name: 'Example',
+    email: 'sample@example.invalid', phone: '', gender: '', title: '顾问', internal_number: '12' }
+  const legacy = { ...fields, password: 'discard', auth: {}, otp: 'discard', admin_confirmed: true,
+    force_logout: true, resetPassword: true, encrypted_password: 'discard', app_metadata: {} }
+  expect(userProfileFields(legacy)).toEqual(fields)
 })
 
 it('blocks demotion while assignments remain and sends role-only payloads for eligible colleagues', async () => {

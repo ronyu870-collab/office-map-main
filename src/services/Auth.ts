@@ -5,6 +5,7 @@ import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { clearMapReadCache } from './mapReadCache';
 import { clearCompareSnapshot } from './compareSnapshot';
 import { isPasswordSignInPending, runPasswordSignIn } from './passwordSignInTransition';
+import { clearImpersonationView } from './impersonationState';
 import { parseUserRole } from '@/src/types/auth';
 import { isImpersonationReadOnly, STORAGE_KEY } from './impersonationHeaders';
 import { simulationForLogin } from './impersonationSession';
@@ -83,8 +84,14 @@ function readSessionCache(): AuthSessionResult | null {
       parsed.version === AUTH_SESSION_CACHE_VERSION &&
       parsed.scope === getAuthCacheScope() &&
       typeof parsed.timestamp === 'number' &&
+      parsed.timestamp <= Date.now() &&
       Date.now() - parsed.timestamp < AUTH_SESSION_CACHE_TTL_MS &&
       typeof parsed.data?.user?.id === 'string' &&
+      parsed.data.user.id.length > 0 &&
+      parsed.data.session?.user?.id === parsed.data.user.id &&
+      typeof parsed.data.displayName === 'string' &&
+      typeof parsed.data.role === 'string' &&
+      typeof parsed.data.sessionId === 'string' &&
       typeof parsed.data?.session?.access_token === 'string';
 
     if (isValid && parsed.data) {
@@ -94,14 +101,12 @@ function readSessionCache(): AuthSessionResult | null {
         current.access_token === parsed.data.session.access_token &&
         (!current.expires_at || current.expires_at * 1000 > Date.now())) return parsed.data;
     }
-
-    // 只有 SDK 仍在使用这份有效凭据时，应用会话缓存才可复用。
-    sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY);
-  } catch (error) {
-    console.warn('读取会话缓存失败，已忽略旧缓存:', error);
-    sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY);
+  } catch {
+    // Invalid JSON errors may include cached text. Ignore the stale copy.
   }
-
+  // Some browsers reject removeItem along with getItem. Always allow the
+  // normal SDK session lookup to continue without the application cache.
+  try { sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY); } catch { /* Storage unavailable. */ }
   return null;
 }
 
@@ -413,6 +418,7 @@ export function clearSessionCacheOnRoleChange(): void {
  */
 export function clearImpersonationCache(): void {
   if (typeof window !== 'undefined') {
+    clearImpersonationView();
     clearMapReadCache();
     clearCompareSnapshot();
     try {

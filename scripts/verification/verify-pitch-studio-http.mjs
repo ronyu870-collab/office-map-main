@@ -1,6 +1,7 @@
 // Actual GoTrue, PostgREST, Storage and production-built Next route. This accepts
 // only the disposable localhost stack; keys never enter argv or printed output.
 import assert from 'node:assert/strict';
+import { installPitchArchive } from '../../supabase/tests/workspace-audit/auth-fixture.mjs';
 import { loadPitchMigrations } from '../../supabase/tests/pitch-studio/migrations.mjs';
 import { ensurePitchExecutionMigrations } from '../../supabase/tests/pitch-studio/business-data-fixture.mjs';
 import { read, section } from '../../supabase/tests/phase0-foundations/fixture.mjs';
@@ -26,13 +27,16 @@ async function person(role){
  const email=`pitch-${randomUUID()}@example.invalid`,password=randomBytes(24).toString('base64url')+'aA1!';
  const created=await service.auth.admin.createUser({email,password,email_confirm:true,user_metadata:{role:'admin'}});assert.equal(created.error,null);
  const id=created.data.user.id;
- assert.equal((await db.query('update public.user_roles set role=$1 where user_id=$2',[role,id])).rowCount,1);
+ const phone='19900000002';
+ assert.equal((await db.query('update public.user_roles set role=$1,phone=$2 where user_id=$3',[role,phone,id])).rowCount,1);
  const client=createClient(settings.API_URL,settings.ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
  const signed=await client.auth.signInWithPassword({email,password});assert.equal(signed.error,null);
  const token=signed.data.session.access_token;
  const sessionId=JSON.parse(Buffer.from(token.split('.')[1],'base64url')).session_id;
  assert.equal((await db.query('select id from auth.sessions where id=$1 and user_id=$2',[sessionId,id])).rowCount,1);
- assert.equal((await db.query('update public.user_roles set session_id=$1 where user_id=$2',[sessionId,id])).rowCount,1);
+ const binding=await client.rpc('bind_login_device_v1',{p_phone:phone});
+ assert.equal(binding.error,null);
+ assert.equal((await db.query('select private.login_bound_v1($1,$2) as bound',[id,sessionId])).rows[0].bound,true);
  return {id,email,token,client};
 }
 async function call(who,input,write=false,extra={}){
@@ -47,6 +51,7 @@ try {
  await ensurePitchExecutionMigrations(db);
  const unified=await read('20261215060000');
  await db.query(section(unified,'create or replace function private.pitch_query_authority','create or replace function private.ai_control_runtime'));
+ await installPitchArchive(db);
  await db.query("notify pgrst,'reload schema'");
  const owner=await person('admin'),other=await person('admin'),viewer=await person('viewer'),editor=await person('editor');
  const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:settings.API_URL,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:settings.ANON_KEY,SUPABASE_SECRET_KEY:settings.SERVICE_ROLE_KEY,WYSIWYG_PDF_ADAPTER:'local_chrome',DEEPSEEK_API_KEY:'',OPENAI_API_KEY:'',NEXT_PUBLIC_AMAP_KEY:'syntheticfixture'};

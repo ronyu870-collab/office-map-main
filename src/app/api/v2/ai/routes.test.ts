@@ -1437,7 +1437,12 @@ describe('V2 authenticated routes', () => {
 
     db.settings.stackingDenied = true;
     expect((await exportResult()).status).toBe(403);
+    const deferredStart = mocks.after.mock.calls.length;
     expect((await downloadResearch(researchRequest())).status).toBe(403);
+    // The denied response is sent first. Run the request's Next.js after() callbacks.
+    const deferred = mocks.after.mock.calls.slice(deferredStart);
+    expect(deferred.length).toBeGreaterThan(0);
+    for (const [job] of deferred) await job();
     expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'RESEARCH_REPORT_EXPORT', user_id: buildingId,
       module: 'research', target_name: '研究报告底稿', details: { outcome: 'denied' } });
     const revoked = await (await open(requestFor(endpoint), routes(conversationId))).text();

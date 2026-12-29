@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
 import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
@@ -21,7 +22,7 @@ import { hasPitchVisualRegression } from '@/src/lib/pitch-v2/visual-audit';
 export const runtime = 'nodejs';
 export const maxDuration = 130;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/generate', withPitchRequest(async context => {
   const input = generateRequestSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请检查演示需求、大纲与页面版式。' }, 400);
   const data = input.data;
@@ -255,4 +256,4 @@ export const POST = withPitchRequest(async context => {
     'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store, no-transform',
     'X-Accel-Buffering': 'no', Vary: 'Authorization, X-Colliers-Impersonate-User, Accept',
   } });
-});
+}));

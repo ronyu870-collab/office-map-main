@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Check, X } from 'lucide-react';
@@ -70,6 +74,24 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
   const dirty = draft !== null && (draft.status.trim() !== project.status
     || draft.progress !== String(project.progress) || draft.focus.trim() !== (project.phaseFocus ?? ''));
 
+  const [base, setBase] = useState(project.overrideRevision ?? null);
+  const changed = base !== (project.overrideRevision ?? null);
+  function editState() {
+    setMessage('');
+    setBase(project.overrideRevision ?? null);
+    setDraft({ status: project.status, progress: String(project.progress), focus: project.phaseFocus ?? '' });
+  }
+  useDraftEntry('roadmap', target => {
+    if (target.parts[0] !== id || !onSave || draft) return false;
+    editState();
+    return true;
+  });
+  const protection = useFormDraft({
+    form: formDraft('roadmap', id), enabled: !!draft && !!onSave,
+    value: draft ? { ...draft, base } : undefined, dirty,
+    onRecover: ({ base: revision, ...fields }) => { setBase(revision); setDraft(fields); },
+  });
+
   useEffect(() => {
     if (!dirty && !saving) return;
     return register(Symbol('roadmap-progress'), async () => !saving && window.confirm('项目状态尚未保存，放弃修改并离开？'));
@@ -79,25 +101,29 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
 
   function discard(action: () => void) {
     if (request.current || (dirty && !window.confirm('项目状态尚未保存，放弃修改？'))) return;
-    setDraft(null);
-    setError('');
-    setMessage('');
-    action();
+    const leave = () => {
+      setDraft(null); setError(''); setMessage(''); action();
+    };
+    if (!protection.cloud.identity) leave();
+    else void protection.waitLocal().then(leave).catch(() => setError('本机草稿尚未保存，请先导出。'));
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!draft || !dirty || !onSave || request.current) return;
+    if (!draft || !dirty || !onSave || changed || protection.busy || protection.offered || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setSaving(true);
     setError('');
     setMessage('');
     try {
+      const revision = await protection.prepare({ ...draft, base });
+      controller.signal.throwIfAborted();
       await onSave({
         project_id: id, status: draft.status.trim(), progress: Number(draft.progress),
-        focus: draft.focus.trim() || null, expected_revision: project.overrideRevision ?? null,
+        focus: draft.focus.trim() || null, expected_revision: base,
       }, controller.signal);
+      await protection.complete(revision);
       if (controller.signal.aborted) return;
       setDraft(null);
       setMessage('项目状态已保存');
@@ -170,22 +196,22 @@ export function ProjectManagementModal({ id, projects, station, inputs, opener, 
             <div className={styles.stateHeader}>
               <div><h3>当前状态</h3><p>估计进度 {project.progress}%</p></div>
               {onSave && !draft && <Button variant="secondary" type="button" className="min-h-11"
-                onClick={() => {
-                  setMessage('');
-                  setDraft({ status: project.status, progress: String(project.progress), focus: project.phaseFocus ?? '' });
-                }}>编辑状态</Button>}
+                onClick={editState}>编辑状态</Button>}
             </div>
+            <FormDraftPanel draft={protection} />
+            {draft && changed && <p role="alert">项目已有更新，请核对后再保存。
+              <Button variant="ghost" onClick={() => setBase(project.overrideRevision ?? null)}>已核对最新进度</Button></p>}
             {!draft && <p><strong>阶段重点</strong> · {project.phaseFocus ?? project.steps.find(step => step.status === 'current' || step.status === 'repair')?.detail ?? project.summary}</p>}
             {draft && <form className={styles.editState} onSubmit={event => void submit(event)}>
-              <label>状态<Input required maxLength={60} value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })} /></label>
-              <label>估计进度（%）<Input required type="number" min={0} max={100} step={1} value={draft.progress} onChange={event => setDraft({ ...draft, progress: event.target.value })} /></label>
+              <label>状态<Input required maxLength={60} disabled={saving} value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })} /></label>
+              <label>估计进度（%）<Input required type="number" min={0} max={100} step={1} disabled={saving} value={draft.progress} onChange={event => setDraft({ ...draft, progress: event.target.value })} /></label>
               <div className={styles.editFocus}>
                 <label htmlFor={`${headingId}-focus`}>阶段重点</label>
-                <textarea id={`${headingId}-focus`} maxLength={600} rows={3} value={draft.focus} onChange={event => setDraft({ ...draft, focus: event.target.value })} />
+                <textarea id={`${headingId}-focus`} maxLength={600} rows={3} disabled={saving} value={draft.focus} onChange={event => setDraft({ ...draft, focus: event.target.value })} />
               </div>
               <div className={styles.editActions}>
                 <Button variant="secondary" type="button" className="min-h-11" disabled={saving} onClick={() => discard(() => {})}>取消</Button>
-                <Button type="submit" className="min-h-11" disabled={saving || !dirty || !draft.status.trim() || !draft.progress}>{saving ? '正在保存…' : '保存状态'}</Button>
+                <Button type="submit" className="min-h-11" disabled={saving || changed || protection.busy || protection.offered || !dirty || !draft.status.trim() || !draft.progress}>{saving ? '正在保存…' : '保存状态'}</Button>
               </div>
             </form>}
             {error && <p role="alert" className={styles.stateError}>{error}</p>}

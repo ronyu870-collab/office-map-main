@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
@@ -67,9 +68,9 @@ async function serve(request: NextRequest, head = false) {
   }
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withAuditOutcome('quarterly-research/v2', async function (request: NextRequest) {
   return serve(request, false);
-}
+});
 
 export async function HEAD(request: NextRequest) {
   return serve(request, true);

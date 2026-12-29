@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { bindImpersonationView } from '@/src/services/impersonationState';
 import { ShareReadOnlyContext } from './ShareReadOnlyContext';
 import { SWRConfig } from 'swr';
 import { clearImpersonationCache, clearSessionCache } from '@/src/services/Auth';
@@ -43,16 +44,21 @@ export function useImpersonation() {
   return useContext(ImpersonationContext);
 }
 
+// Wait until hydration to inspect the browser marker. The server and the
+// first client render must show the same loading shell.
+const subscribeHost = () => () => {};
+const browserHost = () => true;
+const serverHost = () => false;
 const networkError = '暂时无法核验模拟身份，已暂停访问。网络恢复后请重试。';
 const messageFor = (error: unknown) => error instanceof SimulationRequestError ? error.message : networkError;
 type Phase = 'idle' | 'checking' | 'active' | 'paused' | 'leaving';
 
 export function ImpersonationProvider({ children }: { children: React.ReactNode }) {
   const { session, status, refreshSession } = useAppSession();
-  // A cold Next.js render has no browser storage on the server. Hydrate
-  // with the same anonymous loading shell, then lock before revealing data.
+  const hydrated = React.useSyncExternalStore(subscribeHost, browserHost, serverHost);
   const [state, setState] = useState<ImpersonationState | null>(() => status === 'loading' ? null : readImpersonationState());
   const [phase, setPhase] = useState<Phase>(() => status !== 'loading' && isImpersonationReadOnly() ? 'checking' : 'idle');
+  React.useLayoutEffect(() => bindImpersonationView(state), [state]);
   const [error, setError] = useState('');
   const [isStopping, setIsStopping] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
@@ -67,14 +73,17 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   // recovered administrator over an active server-side projection.
   const checkingLogin = !!login && login !== confirmedLogin && status === 'authenticated'
     && session && (session.role === 'admin' || !session.sessionId) && session.user.id === operator && !session.user.app_metadata?.must_change_password;
-  const finish = useCallback((loginId: string, broadcast: boolean) => {
+  const cancelValidation = useCallback(() => {
     version.current++;
     checking.current?.abort();
+  }, []);
+  const finish = useCallback((loginId: string, broadcast: boolean) => {
+    cancelValidation();
     setPhase('leaving');
     forgetSimulation(loginId, broadcast);
     clearImpersonationCache();
     navigateSimulation(adminReturnUrl(loginId));
-  }, []);
+  }, [cancelValidation]);
 
   // No page data is mounted from an unverified stored role. On failure the
   // operator stays behind this read-only screen, with a path to retry or end.
@@ -128,25 +137,25 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   }, [operator, login, refreshSession, finish]);
 
   useEffect(() => {
-    const stored = readImpersonationState();
-    if (status === 'loading') {
+    if (status === 'loading') return;
+    // Re-read after the current login has settled. Discard the previous
+    // validation before a remount, sign-out or account change can publish it.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const stored = readImpersonationState();
       if (stored || isImpersonationReadOnly()) {
         setState(stored);
-        setPhase('checking');
+        void validate('load');
+      } else if (checkingLogin) {
+        void validate('probe');
+      } else {
+        setState(null);
+        setPhase('idle');
       }
-      return;
-    }
-    if (stored || isImpersonationReadOnly()) {
-      setState(stored);
-      void validate('load');
-    } else if (checkingLogin) {
-      void validate('probe');
-    } else {
-      setState(null);
-      setPhase('idle');
-    }
-    return () => { version.current++; checking.current?.abort(); };
-  }, [status, validate, checkingLogin]);
+    });
+    return () => { cancelled = true; cancelValidation(); };
+  }, [status, validate, checkingLogin, cancelValidation]);
 
   useEffect(() => {
     if (!login || !credential) return;
@@ -183,23 +192,20 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       }
       assertSimulationStorage();
       if (!previous) rememberAdminLocation(marker.loginId, target);
-      version.current++;
-      checking.current?.abort();
+      cancelValidation();
       try {
         // Persist before dispatch: reloading or losing the response cannot
         // discard the sequence needed to fence a late start or switch.
         rememberSimulation(marker);
         const next = await changeSimulation(actor, marker, previous, signal);
-        version.current++;
-        checking.current?.abort();
+        cancelValidation();
         rememberSimulation(next);
         clearSessionCache();
         setState(next);
         setPhase('leaving');
         navigateSimulation('/?impersonate=' + encodeURIComponent(next.targetUserId));
       } catch (failure) {
-        version.current++;
-        checking.current?.abort();
+        cancelValidation();
         // A lost reply can mean the server already committed. Do not return
         // to the admin workspace until the server confirms what happened.
         if (!(failure instanceof SimulationRequestError) || failure.status >= 500 || failure.status === 409) {
@@ -218,7 +224,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
         throw failure;
       }
     });
-  }, []);
+  }, [cancelValidation]);
 
   const startImpersonation = useCallback((userId: string, operatorId: string, signal: AbortSignal) =>
     transition(userId, operatorId, signal, null), [transition]);
@@ -233,8 +239,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   const stopImpersonation = useCallback(async () => {
     try {
       await withSimulationLock(async () => {
-        version.current++;
-        checking.current?.abort();
+        cancelValidation();
         setIsStopping(true);
         try {
           const actor = await operatorSession(state?.adminUserId ?? operator, state?.loginId || login || undefined);
@@ -251,7 +256,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       setError(messageFor(failure));
       setPhase('paused');
     }
-  }, [state, finish, operator, login]);
+  }, [state, finish, operator, login, cancelValidation]);
 
   const returnToLogin = useCallback(async () => {
     // A network failure is never evidence of a sign-out. Only discard a
@@ -283,7 +288,8 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     };
   }, [phase, state, validate, stopImpersonation]);
 
-  const active = Boolean(checkingLogin || state || phase !== 'idle' || (operator && session?.user.id !== operator));
+  const active = Boolean(checkingLogin || state || phase !== 'idle' || (operator && session?.user.id !== operator)
+    || (hydrated && readImpersonationState()));
   const value: ImpersonationContextValue = {
     isImpersonating: active, isReadOnly: active, isStopping, isSwitching,
     targetUserId: state?.targetUserId ?? null, targetEmail: state?.targetEmail ?? null,

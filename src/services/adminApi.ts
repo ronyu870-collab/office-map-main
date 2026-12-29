@@ -1,3 +1,4 @@
+import { putFeedbackImage } from './feedbackSubmission';
 import { supabase } from './supabaseClient';
 import type { NoticeRow } from './apiClient';
 import type { SystemTask } from '@/src/types/admin-memo';
@@ -325,17 +326,14 @@ export async function createIssue(
 
 export async function updateIssue(
   id: string,
-  updates: Partial<Pick<AdminIssue, 'title' | 'description' | 'status' | 'priority' | 'category' | 'module' | 'images'> & { resolved_by?: string }>
+  updates: Partial<Pick<AdminIssue, 'title' | 'description' | 'status' | 'priority' | 'category' | 'module' | 'images' | 'resolved_by' | 'reopened_at'>>
 ): Promise<AdminIssue> {
-  if (updates.status === 'resolved') {
-    (updates as any).resolved_at = new Date().toISOString();
-  }
-  if (updates.status === 'open' && (updates as any).reopened_at !== undefined) {
-    (updates as any).reopened_at = new Date().toISOString();
-  }
+  const patch: Partial<AdminIssue> = { ...updates };
+  if (patch.status === 'resolved') patch.resolved_at = new Date().toISOString();
+  if (patch.status === 'open' && patch.reopened_at !== undefined) patch.reopened_at = new Date().toISOString();
   const { data, error } = await supabase
     .from('admin_issues')
-    .update(updates)
+    .update(patch)
     .eq('id', id)
     .select()
     .single();
@@ -419,19 +417,14 @@ async function compressImage(file: File, maxDim = 1600, quality = 0.8): Promise<
 
 export async function uploadIssueImage(
   file: File,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  slot?: string, owner?: string,
 ): Promise<string> {
   const compressed = await compressImage(file);
   onProgress?.(30);
   const ext = compressed.type === 'image/jpeg' ? 'jpg' : (file.name.split('.').pop() || 'png');
-  const path = `issues/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-  const { error } = await supabase.storage.from('issue-images').upload(path, compressed, {
-    cacheControl: '3600',
-    upsert: false,
-  });
-  onProgress?.(90);
-  if (error) throw new Error(`图片上传失败：${error.message}`);
-  const { data } = supabase.storage.from('issue-images').getPublicUrl(path);
+  const path = `issues/${slot ?? crypto.randomUUID()}.${ext}`;
+  const url = await putFeedbackImage(path, compressed, owner, !!slot);
   onProgress?.(100);
-  return data.publicUrl;
+  return url;
 }

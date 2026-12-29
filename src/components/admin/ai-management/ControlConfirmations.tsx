@@ -1,6 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import { useControlDraft } from './useControlDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { formDraft } from '@/src/lib/drafts/registry';
 import type { ManagementInput, ManagementRead } from '@/src/lib/intelligence/control/managementView';
 import type { ControlAction } from './common';
 
@@ -27,13 +30,22 @@ function Confirmation({ title, details, reasonLabel, confirmation, choices, busy
   const [reason, setReason] = React.useState('');
   const [confirmed, setConfirmed] = React.useState(false);
   const [pending, setPending] = React.useState(false);
-  const disabled = busy || pending || !confirmed || !reason.trim();
+  const operation = choices[0].input;
+  const form = operation.action === 'rollback' ? formDraft('aiRollback', operation.version)
+    : operation.action === 'global' ? formDraft('aiEmergency', 'global') : formDraft('aiEmergency');
+  const workspace = useControlDraft(form, true, { reason }, item => {
+    if (typeof item.reason !== 'string' || item.reason.length > 500) throw Error('请核对操作原因。');
+    setReason(item.reason);
+    setConfirmed(false);
+  }, act, !!reason);
+  const disabled = busy || pending || !confirmed || !reason.trim() ||
+    (operation.action === 'rollback' && (workspace.offered || workspace.busy));
   async function submit(input: Choice['input']) {
     if (disabled) return;
     setPending(true);
     setConfirmed(false);
     try {
-      await act({ ...input, reason });
+      await workspace.execute({ ...input, reason });
       setReason('');
       onSuccess?.();
     } catch {
@@ -45,11 +57,12 @@ function Confirmation({ title, details, reasonLabel, confirmation, choices, busy
   return (
     <fieldset className="cc-emergency-panel" disabled={busy || pending}>
       <legend>{title}</legend>
+      <FormDraftPanel draft={workspace} />
       {details && <p className="cc-muted">{details}</p>}
       <div className="cc-emergency-form">
         <label>
           {reasonLabel}
-          <input maxLength={500} value={reason} onChange={event => {
+          <input maxLength={500} placeholder={operation.action === 'emergency' ? '请填写本次紧急操作的原因' : undefined} value={reason} onChange={event => {
             setReason(event.target.value);
             setConfirmed(false);
           }} />

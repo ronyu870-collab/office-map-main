@@ -9,6 +9,8 @@ import { useAdminEditProtection } from "./AdminEditProtection";
 import { useWorkspaceSearch, writeWorkspaceLocation } from "@/src/components/ui/useWorkspaceSearch";
 import { IconButton } from "@/src/components/ui";
 import { supabase } from "@/src/services/supabaseClient";
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { businessKeyPart } from '@/src/lib/drafts/registry';
 import { GridPanel } from "./grid/GridPanel";
 import { CORE_TABLE_CONFIGS, ALL_CORE_TABLE_NAMES } from "./tableConfigs";
 import { discoverAutoTables } from "./schemaDiscovery";
@@ -131,7 +133,8 @@ export function DatabaseManager() {
   const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([activeTab]));
 
   const [discovered, setDiscovered] = React.useState(false);
-  const needsDiscovery = autoTableOpen || Boolean(requested && coreIndex < 0);
+  const [draftDiscovery, setDraftDiscovery] = React.useState(false);
+  const needsDiscovery = draftDiscovery || autoTableOpen || Boolean(requested && coreIndex < 0);
   React.useEffect(() => {
     if (!needsDiscovery || discovered) return;
     let active = true;
@@ -231,16 +234,39 @@ export function DatabaseManager() {
     next.delete("name");
     return "?" + next;
   }
-  function choose(id: string, event?: React.MouseEvent<HTMLAnchorElement>) {
+  function choose(id: string, event?: React.MouseEvent<HTMLAnchorElement>, resumeDraft = false) {
     if (event && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     if (autoTableOpen) { setAutoTableOpen(false); autoTableBtnRef.current?.focus(); }
     if (id === (selectedAutoTable || viewId(CORE_TABLE_CONFIGS[activeTab]))) return;
     void requestNavigation(() => {
       const href = tableHref(id);
-      writeWorkspaceLocation(href);
+      // The target grid mounts only after this navigation. It must still be
+      // able to consume the account-scoped handoff, without carrying any data.
+      writeWorkspaceLocation(href + (resumeDraft ? '#my-draft' : ''), resumeDraft);
     });
   }
+
+  useDraftEntry(['quarterLock', 'rowUnlock', 'gridNew', 'gridImport', 'gridEdit', 'gridVoid'], target => {
+    if (!target.form) return false;
+    const lock = ['rowUnlock', 'quarterLock'].includes(target.form);
+    const match = (cfg: TableConfig) => {
+      if (lock) return cfg.table === 'building_metrics';
+      if (businessKeyPart(cfg.table) !== target.parts[0]) return false;
+      if (target.form !== 'gridNew' && target.form !== 'gridImport') return true;
+      return cfg.filterField ? target.parts[1] === businessKeyPart(cfg.filterField + '=' + cfg.filterValue)
+        : target.parts.length === 2;
+    };
+    const cfg = CORE_TABLE_CONFIGS.find(match) ?? autoTables.find(match);
+    if (!cfg) {
+      // Secondary tables are discovered lazily. Only a matching draft should
+      // cause the schema read, never an ordinary visit to a core table.
+      if (!discovered) setDraftDiscovery(true);
+      return false;
+    }
+    choose(viewId(cfg), undefined, true);
+    return true;
+  });
 
   if (dictsFailed) return <div role="alert" className="flex flex-wrap items-center gap-3 p-4 text-sm">
     暂时无法读取楼宇或人员名称。请重新加载后再编辑。

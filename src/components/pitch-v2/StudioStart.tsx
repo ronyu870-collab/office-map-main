@@ -1,4 +1,4 @@
-import { Building2, Check, ChartNoAxesCombined, ChevronDown, MapPinned, PanelsTopLeft, Presentation, ArrowRight, Pencil, Trash2, Copy } from 'lucide-react';
+import { Building2, Check, ChartNoAxesCombined, ChevronDown, MapPinned, PanelsTopLeft, Presentation, ArrowRight, Pencil, Archive, Copy } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { designSpec, themeIds } from '@/src/lib/shared-intelligence/design/spec';
@@ -13,7 +13,7 @@ import { presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { documentLanguage, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { pitchRequest } from './client';
-import { BriefAttachments } from './BriefAttachments';
+import { BriefAttachments, type OriginalAttachment } from './BriefAttachments';
 import { SlideFrame } from './SlideFrame';
 import { TemplatePageImage } from './TemplatePicker';
 import { scenarioNames } from './labels';
@@ -58,11 +58,12 @@ function Properties({ ids, change }: { ids: string[]; change: Change }) {
   </div>;
 }
 
-export function StudioStart({ draft, scenario, change, reading, onReading, disabled, submit, cancel, stage, drafts, onDraft, children, sourceLabel, onProjects }: {
+export function StudioStart({ draft, scenario, change, reading, onReading, disabled, submit, cancel, stage, drafts, onDraft, children, sourceLabel, onProjects, onArchive, onOriginals }: {
   draft: PitchDraftContent; scenario: PitchScenario; change: Change; disabled: boolean; reading: boolean;
   onReading: (reading:boolean) => void; submit: () => void; cancel: () => void; stage: string | null;
   drafts: PitchDraft[]; onDraft: (action:'continue'|'delete'|'rename'|'copy', id:string) => void;
-  children: ReactNode; sourceLabel?: string; onProjects: () => void;
+  onOriginals?: (all: NonNullable<PitchDraftContent['attachments']>, added: OriginalAttachment[]) => void;
+  children: ReactNode; onArchive?: () => void; sourceLabel?: string; onProjects: () => void;
 }) {
   const active = coreScenario(scenario);
   const office = active !== 'general-business';
@@ -89,7 +90,7 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
           })}
         </div>
         <div className={ui.composer}>
-          <BriefAttachments guided attachments={draft.attachments} disabled={disabled || reading || !!stage}
+          <BriefAttachments guided onOriginals={onOriginals} attachments={draft.attachments} disabled={disabled || reading || !!stage}
             onReading={onReading} onChange={attachments => change({attachments})}
             issues={draft.attachmentIssues ?? []} onIssues={attachmentIssues => change({attachmentIssues})}>
             <textarea aria-label="演示需求" rows={4} value={draft.prompt} maxLength={MAX_PITCH_BRIEF_LENGTH}
@@ -103,8 +104,12 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
                 if (files.length >= 6) { change({ attachmentIssues:['请先移除一份资料，再粘贴长文。'] }); return; }
                 const safe = cleanPitchText(value);
                 const text = materialExcerpt(safe.text);
-                change({ attachments:[...files, {id:crypto.randomUUID(), name:'粘贴的长文', text, redaction:safe.redaction,
-                  material:extractBriefMaterial(value)}], attachmentIssues:text.length < safe.text.length ? ['长文已提取重点段落'] : [] });
+                const id = crypto.randomUUID();
+                const all = [...files, {id, name:'粘贴的长文', text, redaction:safe.redaction, material:extractBriefMaterial(value)}];
+                if (!safe.redaction.count && !safe.privateMaterial && !safe.redactedContact) {
+                  onOriginals?.(all, [{ id, file: new File([value], '粘贴的长文.txt', { type: 'text/plain' }) }]);
+                }
+                change({ attachments:all, attachmentIssues:text.length < safe.text.length ? ['长文已提取重点段落'] : [] });
               }}/>
           </BriefAttachments>
           <div className={ui.sources}>
@@ -188,6 +193,7 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
     <div className={ui.recentHeading}>
       <h2>近期草稿</h2>
       <div className={ui.recentActions}>
+        {onArchive && <button type="button" onClick={onArchive}>已归档草稿</button>}
         <Link href="/intelligence/pitch/shares">分享与看房预约</Link>
         <button type="button" onClick={onProjects}>已保存的客户项目</button>
       </div>
@@ -200,7 +206,7 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
           <strong>{item.title}</strong>
         </button>
         <div><span>{new Date(item.updatedAt).toLocaleDateString('zh-CN')}</span>
-          {([['rename','重命名',Pencil],['copy','复制',Copy],['delete','删除',Trash2]] as const).map(([key,label,Icon]) =>
+          {([['rename','重命名',Pencil],['copy','复制',Copy],['delete','归档',Archive]] as const).map(([key,label,Icon]) =>
             <button type="button" key={key} title={label} aria-label={label+' '+item.title} onClick={() => onDraft(key,item.id)}><Icon size={16}/></button>)}
         </div>
       </article>)}

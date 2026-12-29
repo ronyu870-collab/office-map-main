@@ -24,15 +24,17 @@ function coordinateIssue(value: string, label: '经度' | '纬度') {
   return magnitude < 0.000001 ? label + '的绝对值不能小于 0.000001' : ''
 }
 
-export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange }: {
+export type CoordinateFields = { address: string; lng: string; lat: string }
+
+export function Coordinates({ row, value, onChange, visible = true, disabled, onBusyChange }: {
   row?: Building
-  dirty: () => void
+  value: CoordinateFields
+  onChange: (next: CoordinateFields) => void
   visible?: boolean
   disabled?: boolean
   onBusyChange?: (busy: boolean) => void
 }) {
-  const [lng, setLng] = useState(String(row?.location_lng ?? ''))
-  const [lat, setLat] = useState(String(row?.location_lat ?? ''))
+  const { lng, lat } = value
   const [loaded, setLoaded] = useState(false)
   const [span, setSpan] = useState(row?.location_lng ? 0.012 : 0.65)
   const [everVisible, setEverVisible] = useState(visible)
@@ -54,14 +56,12 @@ export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange
     setEverVisible(true)
   }
 
-  function pick(a: number, b: number) {
-    if (disabled || busy) return
+  function pick(a: number, b: number, geocoded = false) {
+    if (disabled || (busy && !geocoded)) return
     const invalid = coordinateIssue(String(a), '经度') || coordinateIssue(String(b), '纬度')
     setPointError(invalid)
     if (invalid) return
-    dirty()
-    setLng(a.toFixed(6))
-    setLat(b.toFixed(6))
+    onChange({ ...value, lng: a.toFixed(6), lat: b.toFixed(6) })
   }
 
   const center = useRef<Point>([x, y])
@@ -112,21 +112,26 @@ export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange
       <div className={s.address}>
         <label className={s.fieldLabel}>
           <span>详细地址</span>
-          <input name="address" maxLength={300} defaultValue={row?.address ?? ''} placeholder="如：朝阳区建国门外大街 1 号" />
+          <input name="address" maxLength={300} value={value.address} onChange={e => onChange({ ...value, address: e.target.value })} placeholder="如：朝阳区建国门外大街 1 号" />
         </label>
         <button
           type="button"
           className={s.secondaryBtn}
           disabled={busy}
           onClick={event => {
-            const form = new FormData(event.currentTarget.form!)
+            const element = event.currentTarget.form!
+            const form = new FormData(element)
+            const inputs = ['city', 'address', 'location_lng', 'location_lat']
             void run(async () => {
               const params = new URLSearchParams({
                 address: String(form.get('address')),
                 city: String(form.get('city') || '北京'),
               })
               const result = await authFetch(root + '?' + params)
-              pick(result.location_lng, result.location_lat)
+              if (!element.isConnected) return
+              const latest = new FormData(element)
+              if (inputs.some(key => latest.get(key) !== form.get(key))) return
+              listener.current(result.location_lng, result.location_lat, true)
               setSpan(0.012)
             })
           }}
@@ -148,7 +153,7 @@ export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange
             required={!row || !!lat}
             value={lng}
             ref={element => { element?.setCustomValidity(lngError) }}
-            onChange={e => { setPointError(''); setLng(e.target.value) }}
+            onChange={e => { setPointError(''); onChange({ ...value, lng: e.target.value }) }}
             placeholder="例如 116.458363"
           />
         </label>
@@ -163,7 +168,7 @@ export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange
             required={!row || !!lng}
             value={lat}
             ref={element => { element?.setCustomValidity(latError) }}
-            onChange={e => { setPointError(''); setLat(e.target.value) }}
+            onChange={e => { setPointError(''); onChange({ ...value, lat: e.target.value }) }}
             placeholder="例如 39.909473"
           />
         </label>

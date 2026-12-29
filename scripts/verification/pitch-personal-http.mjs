@@ -70,11 +70,16 @@ export async function verifyPitchDraftDelivery({ owner, other, app, check }) {
     assert.equal(pdf.status,200);
     assert.equal((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount(),saved.deck.slides.length);
   });
-  await check('the owner can delete the recovered draft only at the current revision',async()=>{
+  await check('legacy DELETE archives the recovered draft only at the current revision',async()=>{
     const removal={id,organizationId,revision:1,operationId:randomUUID()};
     assert.equal((await call(owner,'drafts','DELETE',removal)).status,409);
     assert.deepEqual(await ok(await call(owner,'drafts','DELETE',{...removal,revision:2,operationId:randomUUID()})),{id,revision:3});
     const {item}=await ok(await call(owner,'drafts?id='+id+'&organizationId='+organizationId));
     assert.equal(item,null);
+    const {items}=await ok(await call(owner,'drafts?archived=1'));
+    assert.ok(items.some(row=>row.draft_id===id && row.revision===3));
+    assert.deepEqual(await ok(await call(owner,'drafts','PATCH',{...removal,action:'restore',revision:3,operationId:randomUUID()})),{id,revision:4});
+    const restored=await ok(await call(owner,'drafts?id='+id+'&organizationId='+organizationId));
+    assert.equal(restored.item.payload.prompt,prompt);
   });
 }

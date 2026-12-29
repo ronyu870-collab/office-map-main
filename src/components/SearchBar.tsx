@@ -3,7 +3,8 @@
 import * as React from 'react';
 
 import { Search, X } from 'lucide-react';
-import { Button, Input } from '@/src/components/ui';
+import { Button } from '@/src/components/ui/Button';
+import { Input } from '@/src/components/ui/Input';
 
 export interface SearchBarProps {
   /** 输入框占位符 */
@@ -35,7 +36,7 @@ export interface SearchBarProps {
   onChange?: (value: string) => void;
 }
 
-function useDebouncedCallback<T extends (...args: any[]) => void>(cb: T, delayMs: number) {
+function useDebouncedCallback<Args extends unknown[]>(cb: (...args: Args) => void, delayMs: number) {
   const cbRef = React.useRef(cb);
   React.useEffect(() => {
     cbRef.current = cb;
@@ -51,7 +52,7 @@ function useDebouncedCallback<T extends (...args: any[]) => void>(cb: T, delayMs
   }, []);
 
   const flush = React.useCallback(
-    (...args: Parameters<T>) => {
+    (...args: Args) => {
       cancel();
       cbRef.current(...args);
     },
@@ -59,7 +60,7 @@ function useDebouncedCallback<T extends (...args: any[]) => void>(cb: T, delayMs
   );
 
   const debounced = React.useCallback(
-    (...args: Parameters<T>) => {
+    (...args: Args) => {
       cancel();
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;

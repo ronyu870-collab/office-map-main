@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { managementClient } from '../managementAccess';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
@@ -6,7 +7,7 @@ import { reviewStatuses, errorTags } from '@/src/lib/intelligence/aiTraceView';
 const page = z.coerce.number().int().min(0).max(1_000_000).default(0);
 const query = z.strictObject({
   days: z.enum(['7', '30']).default('7'), status: z.enum(reviewStatuses).optional(),
-  tag: z.enum(errorTags).optional(), run_page: page, job_page: page, feedback_page: page, actor: z.uuid().optional(),
+  feedback_id: z.uuid().optional(), tag: z.enum(errorTags).optional(), run_page: page, job_page: page, feedback_page: page, actor: z.uuid().optional(),
 });
 const update = z.strictObject({
   id: z.uuid(), review_status: z.enum(reviewStatuses), error_tags: z.array(z.enum(errorTags)).max(errorTags.length),
@@ -40,7 +41,11 @@ async function handle(request: Request, write: boolean) {
     const parsed = query.safeParse(Object.fromEntries(new URL(request.url).searchParams));
     if (!parsed.success) return failure('22023');
     const input = parsed.data;
-    const { data, error } = await client.rpc('admin_ai_trace_review_v1', {
+    if (input.feedback_id && (input.status || input.tag || input.feedback_page)) return failure('22023');
+    const { data, error } = input.feedback_id ? await client.rpc('admin_ai_trace_draft_v1', {
+      p_feedback_id: input.feedback_id, p_actor: input.actor ?? null, p_days: Number(input.days),
+      p_run_page: input.run_page, p_job_page: input.job_page,
+    }) : await client.rpc('admin_ai_trace_review_v1', {
       p_days: Number(input.days), p_status: input.status ?? null, p_tag: input.tag ?? null,
       p_run_page: input.run_page, p_feedback_page: input.feedback_page, p_actor: input.actor ?? null,
       ...(input.job_page > 0 && { p_job_page: input.job_page }),
@@ -53,5 +58,5 @@ async function handle(request: Request, write: boolean) {
     return failure();
   }
 }
-export const GET = (request: Request) => handle(request, false);
-export const PATCH = (request: Request) => handle(request, true);
+export const GET = withAuditOutcome('admin/ai-trace-review', (request: Request) => handle(request, false));
+export const PATCH = withAuditOutcome('admin/ai-trace-review', (request: Request) => handle(request, true));

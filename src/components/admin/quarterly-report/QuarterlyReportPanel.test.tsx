@@ -1,3 +1,6 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { rememberDraft } from '@/src/lib/drafts/resume';
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/src/utils/criticalExport', () => ({ authorizeCriticalExport: vi.fn().mockResolvedValue(undefined) }));
 import * as React from 'react';
@@ -145,4 +148,17 @@ it('withholds the workbook if durable delivery authorization fails', async () =>
   fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
   await screen.findByText('授权未完成');
   expect(saveAs).not.toHaveBeenCalled();
+});
+
+it('进入未来供应历史记录后才把手动恢复请求交给对应楼宇', async () => {
+  const ws = formHarness();
+  try {
+    const item = ws.seed(formDraft('quarterlyRestore', 2026, 3, 'future', 'a'), { reason: '复核' });
+    history.replaceState(null, '', '/admin?section=submissions&tab=review#my-draft');
+    expect(rememberDraft(item)).toBe(true);
+    render(<Panel />);
+    expect(await screen.findByText('未来供应原始记录')).toBeVisible();
+    expect(location.hash).toBe('#my-draft');
+    expect(ws.actions).toEqual([]);
+  } finally { ws.restore(); }
 });

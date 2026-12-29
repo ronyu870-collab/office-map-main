@@ -7,10 +7,14 @@ interface TagInputProps {
   tags: string[];
   onChange: (tags: string[]) => void;
   suggestions?: string[];
+  input?: string;
+  onInput?: (value: string) => void;
 }
 
-export function TagInput({ tags, onChange, suggestions = [] }: TagInputProps) {
-  const [input, setInput] = useState('');
+export function TagInput({ tags, onChange, suggestions = [], input: controlled, onInput }: TagInputProps) {
+  const [local, setLocal] = useState('');
+  const input = controlled ?? local;
+  const setInput = onInput ?? setLocal;
   const [showSuggestions, setShowSuggestions] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 

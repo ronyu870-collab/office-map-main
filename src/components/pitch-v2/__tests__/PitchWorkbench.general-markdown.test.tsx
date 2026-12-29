@@ -246,7 +246,13 @@ it.each([
   fireEvent.click(screen.getByRole('radio', { name: /保留原文排版/ }));
   fireEvent.click(screen.getByRole('button',{name:'生成大纲'}));
   fireEvent.click(await screen.findByRole('button',{name:'生成 PPT'}));
-  expect(await screen.findByRole('alert')).toHaveTextContent('已保存在本机');
+  expect(await screen.findByRole('group', { name: '编辑工具' }, { timeout: 4000 })).toBeVisible();
+  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
+  expect((await screen.findByText(notice)).closest('[role="status"]')).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  const pages = screen.getAllByRole('button', { name: /^第 \d+ 页 / });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['plan', ...Array(pages.length).fill('generate-slide')]);
   expect(api.mock.calls.find(([path]) => path === 'generate-slide')?.[1]).toMatchObject({
     plan: { scenario: 'general-business', documentMode: 'faithful' },
   });

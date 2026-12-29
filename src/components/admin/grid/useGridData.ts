@@ -8,6 +8,12 @@ import type { TableConfig, DictBundle } from '../types'
 
 type Source = { config: TableConfig; viewMode: string }
 
+function assertGridRows(rows: unknown): asserts rows is GridRecord[] {
+  if (!Array.isArray(rows) || rows.some(row => row === null || typeof row !== 'object' || Array.isArray(row))) {
+    throw new Error('数据格式异常，请重新读取')
+  }
+}
+
 async function readGridRows({ config, viewMode }: Source, dicts: DictBundle, signal: AbortSignal, forceRefresh: boolean) {
   if (config.customFetch) {
     if (forceRefresh) {
@@ -15,7 +21,7 @@ async function readGridRows({ config, viewMode }: Source, dicts: DictBundle, sig
     }
     const data = await config.customFetch(dicts)
     signal.throwIfAborted()
-    if (!Array.isArray(data)) throw new Error('数据格式异常，请重新读取')
+    assertGridRows(data)
     return data
   }
   const tableName = config.viewMode?.views.find(v => v.key === viewMode)?.table ?? config.table
@@ -41,7 +47,7 @@ async function readGridRows({ config, viewMode }: Source, dicts: DictBundle, sig
     const { data, error } = await query
     signal.throwIfAborted()
     if (error) throw error
-    if (!Array.isArray(data)) throw new Error('数据格式异常，请重新读取')
+    assertGridRows(data)
     allData = allData.concat(data)
     if (data.length < PAGE) break
   }

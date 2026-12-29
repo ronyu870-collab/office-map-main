@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { isResearchEdition } from '@/src/config/quarterlyResearch';
 import { quarterlyHeaders } from '@/src/lib/quarterly-research/dynamicPublications';
@@ -60,7 +61,7 @@ const failure = (error: string, code: number) => Response.json({ error }, { stat
 const denied = () => failure('请使用管理员本人账号操作', 403);
 const unavailable = () => failure('发布状态未确认，请刷新后核对', 503);
 
-export async function GET(request: Request) {
+export const GET = withAuditOutcome('admin/quarterly-publish', async function (request: Request) {
   try {
     const client = await managementClient(request);
     if (!client) return denied();
@@ -78,9 +79,9 @@ export async function GET(request: Request) {
     if (selected.quarterKey !== `${parsed.data.year}Q${parsed.data.quarter}`) return unavailable();
     return Response.json(result.data, { headers: quarterlyHeaders });
   } catch { return unavailable(); }
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('admin/quarterly-publish', async function (request: Request) {
   try {
     const client = await managementClient(request);
     if (!client) return denied();
@@ -109,4 +110,4 @@ export async function POST(request: Request) {
     if (data?.action !== body.action || !receipt.success || receipt.data.length !== count) return unavailable();
     return Response.json({ action: body.action, snapshotIds: receipt.data }, { headers: quarterlyHeaders });
   } catch { return unavailable(); }
-}
+});

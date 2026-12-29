@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
 import { clientEligibilitySchema, canShareProject } from '@/src/lib/pitch-v2/client-share';
@@ -13,7 +17,7 @@ import styles from './approved-projects.module.css';
 const projectsSchema = z.object({ items: z.array(z.object({ id: z.uuid(), title: z.string(), is_test_data: z.boolean() })), next: z.uuid().nullable() });
 type ListedProject = z.infer<typeof projectsSchema>['items'][number];
 
-export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentProjectId?: string; onClose: () => void }) {
+export function ApprovedPitchProjects({ currentProjectId, organizationId, onClose }: { currentProjectId?: string; organizationId?: string; onClose: () => void }) {
   const [selected, setSelected] = useState(currentProjectId ?? '');
   const [projects, setProjects] = useState<ListedProject[]>([]);
   const [cursor, setCursor] = useState<string>();
@@ -24,6 +28,14 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   const [eligibility, setEligibility] = useState<{ id: string; report?: z.infer<typeof clientEligibilitySchema>; error?: string }>();
   const [checkingMaterials, setCheckingMaterials] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const draft = useFormDraft({
+    form: formDraft('pitchProjects', 'selection', currentProjectId ?? 'home'), organizationId,
+    value: { selected }, dirty: selected !== (currentProjectId ?? ''), onRecover: value => {
+      if (value.selected && !z.uuid().safeParse(value.selected).success) throw new Error('该项目已不可用。');
+      setSelected(value.selected);
+      setCheckingMaterials(false);
+    },
+  });
   useEffect(() => {
     const controller = new AbortController();
     void approvedProjectRequest({ action: 'list_projects', ...(cursor ? { before: cursor } : {}) }, false, controller.signal)
@@ -56,9 +68,15 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   const current = eligibility?.id === selected ? eligibility : undefined;
   const report = current?.report;
   const eligible = report && canShareProject(report);
+  useDraftEntry('pitchProjects', target => {
+    if (!report || generating || !selected || target.draft_id !== formDraft('pitchProjects', 'materials', selected).draftId) return false;
+    setCheckingMaterials(true);
+    return true;
+  });
 
   return <Dialog open title="对客项目" size="lg" dismissible={!generating} onOpenChange={open => { if (!open) onClose(); }}>
     <div className={styles.form}>
+      <FormDraftPanel draft={draft} />
       <label>选择项目<select value={selected} disabled={generating} onChange={event => {
         setSelected(event.target.value); setCheckingMaterials(false);
       }}>
@@ -80,7 +98,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
           historyOnly={!eligible} />
         {!checkingMaterials && <Button variant="secondary" onClick={() => setCheckingMaterials(true)}>核对对客素材</Button>}
       </>}
-      {checkingMaterials && <ClientProposal key={selected} projectId={selected} onGenerating={setGenerating} onGenerated={async id => {
+      {checkingMaterials && <ClientProposal key={selected} organizationId={organizationId} projectId={selected} onGenerating={setGenerating} onGenerated={async id => {
         setCheckingMaterials(false);
         setSelected(id);
         setCursor(undefined);

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { ENRICHABLE_FIELD_KEYS, ENRICHABLE_FIELD_META, type EnrichableFieldKey } from '@/src/lib/buildings/enrichment'
 import { generateBuildingEnrichmentCandidates } from '@/src/lib/buildings/enrichmentAi'
@@ -42,7 +43,7 @@ const reviewSchema = z.strictObject({
   })
 })
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('admin/buildings/enrichment', async function (request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()
 
@@ -148,9 +149,9 @@ export async function POST(request: Request) {
     }
     return fail('AI 补齐暂未完成，请稍后重试或改由人工录入', 503)
   }
-}
+});
 
-export async function PATCH(request: Request) {
+export const PATCH = withAuditOutcome('admin/buildings/enrichment', async function (request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()
 
@@ -182,4 +183,4 @@ export async function PATCH(request: Request) {
     return problem()
   }
   return response(data)
-}
+});

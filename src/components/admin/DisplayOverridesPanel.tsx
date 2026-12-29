@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react';
 import { Plus } from 'lucide-react';
 
@@ -94,10 +98,26 @@ export function DisplayOverridesPanel() {
     displayValue !== (editingOverride?.display_value ?? '')
   );
 
+  const [base, setBase] = React.useState<{ label: string; value: string } | null>(null);
+  const stale = !!editingOverride && (base?.label !== editingOverride.display_label || base?.value !== editingOverride.display_value);
+  const value = { selectedBuildingId, selectedFieldName, displayLabel, displayValue, base };
+  const protection = useFormDraft({
+    form: formDraft('displayOverride', editingOverride?.id ?? 'new'), enabled: showModal,
+    value, dirty: hasUnsavedChanges,
+    onRecover: fields => {
+      if (editingOverride && (fields.selectedBuildingId !== editingOverride.building_id || fields.selectedFieldName !== editingOverride.field_name)) throw new Error('楼宇不一致');
+      setSelectedBuildingId(fields.selectedBuildingId); setSelectedFieldName(fields.selectedFieldName);
+      setBase(fields.base ?? null);
+      setDisplayLabel(fields.displayLabel); setDisplayValue(fields.displayValue);
+    },
+  });
   const allowDiscard = useAdminDirtyGuard(hasUnsavedChanges || busy, '覆盖规则尚未保存，放弃修改并离开？', busy);
   const close = async () => {
-    if (writing.current) return;
-    if (!hasUnsavedChanges || await allowDiscard()) setShowModal(false);
+    if (writing.current || protection.busy || (hasUnsavedChanges && !await allowDiscard())) return;
+    try {
+      if (hasUnsavedChanges && protection.cloud.identity) await protection.waitLocal();
+      setShowModal(false);
+    } catch { setFailure({ message: '本机未能保存，请先导出草稿。' }); }
   };
   React.useEffect(() => {
     if (busy || !failure?.field) return;
@@ -158,6 +178,7 @@ export function DisplayOverridesPanel() {
   // 打开新增模态框
   const handleAdd = () => {
     setEditingOverride(null);
+    setBase(null);
     setBuildings([]);
     setPickerStatus('loading');
     setSelectedBuildingId('');
@@ -171,6 +192,7 @@ export function DisplayOverridesPanel() {
   // 打开编辑模态框
   const handleEdit = (override: DisplayOverride) => {
     setEditingOverride(override);
+    setBase({ label: override.display_label, value: override.display_value });
     setSelectedBuildingId(override.building_id);
     setSelectedFieldName(override.field_name);
     setDisplayLabel(override.display_label);
@@ -179,9 +201,20 @@ export function DisplayOverridesPanel() {
     setShowModal(true);
   };
 
+  useDraftEntry('displayOverride', target => {
+    if (listStatus !== 'ready' || busy || showModal) return false;
+    const [id] = target.parts;
+    const row = overrides.find(item => String(item.id) === id);
+    if (id === 'new') handleAdd();
+    else if (row) handleEdit(row);
+    else return false;
+    return true;
+  });
+
   async function write(operation: 'save' | 'delete') {
     if (writing.current) return;
     if (operation === 'save') {
+      if (stale || !hasUnsavedChanges || protection.offered || protection.busy) return;
       if (!editingOverride && (pickerStatus !== 'ready' || !original)) return;
       if (!displayLabel.trim() || !displayValue.trim()) {
         setFailure(!displayLabel.trim()
@@ -196,12 +229,31 @@ export function DisplayOverridesPanel() {
     try {
       const table = supabase.from('building_display_overrides');
       const data = { field_name: selectedFieldName, display_label: displayLabel.trim(), display_value: displayValue.trim() };
-      const { error } = deleting
-        ? await table.delete().eq('id', deleting.id)
-        : editingOverride
-          ? await table.update(data).eq('id', editingOverride.id)
-          : await table.insert({ ...data, building_id: selectedBuildingId });
-      if (error) throw error;
+      if (deleting) {
+        const { error } = await table.delete().eq('id', deleting.id);
+        if (error) throw error;
+      } else {
+        const revision = protection.cloud.identity ? await protection.prepare(value) : null;
+        if (editingOverride) {
+          const { data: rows, error } = await table.update(data)
+            .eq('id', editingOverride.id)
+            .eq('building_id', editingOverride.building_id)
+            .eq('field_name', editingOverride.field_name)
+            .eq('display_label', editingOverride.display_label)
+            .eq('display_value', editingOverride.display_value)
+            .select('id');
+          if (error) throw error;
+          if (rows?.length !== 1 || rows[0].id !== editingOverride.id) {
+            refreshList();
+            setFailure({ message: '原规则已变更或删除，请重新打开并核对。' });
+            return;
+          }
+        } else {
+          const { error } = await table.insert({ ...data, building_id: selectedBuildingId });
+          if (error) throw error;
+        }
+        await protection.complete(revision);
+      }
       setShowModal(false);
       setDeleting(null);
       refreshList();
@@ -281,12 +333,16 @@ export function DisplayOverridesPanel() {
         footer={(
           <>
             <Button variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button>
-            <Button disabled={busy || !hasUnsavedChanges || (!editingOverride && (pickerStatus !== 'ready' || !selectedBuildingId))}
+            <Button disabled={busy || stale || protection.offered || protection.busy || !hasUnsavedChanges || (!editingOverride && (pickerStatus !== 'ready' || !selectedBuildingId))}
               onClick={() => void write('save')}>{busy ? '保存中…' : editingOverride ? '保存' : '新增'}</Button>
           </>
         )}
       >
         <fieldset ref={form} disabled={busy} className="min-w-0 space-y-4" onChange={() => setFailure(null)}>
+          <FormDraftPanel draft={protection} />
+          {stale && editingOverride && <p role="alert">最新显示为“{editingOverride.display_label} · {editingOverride.display_value}”，请核对。
+            <Button variant="ghost" onClick={() => setBase({ label: editingOverride.display_label, value: editingOverride.display_value })}>已核对当前规则</Button>
+          </p>}
           {/* 楼宇选择 */}
           <div>
             <label className="mb-1 block text-sm font-medium text-zinc-700">

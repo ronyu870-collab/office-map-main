@@ -1,3 +1,6 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { rememberDraft } from '@/src/lib/drafts/resume';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -201,6 +204,28 @@ it('keeps future assignments read-only when the open quarter could not be confir
   expect(screen.getByText('当前填报季度读取失败，暂无法调整未来供应负责人')).toBeVisible()
 })
 
+it('只恢复版本未变化的勾选和目标负责人，不替代最终确认', async () => {
+  const ws = formHarness()
+  try {
+    ws.seed(formDraft('projectAssignment', 'stock', 2099, 2), {
+      selected: ['0', '1', 'missing'], versions: { '0': '0', '1': 'old' }, recipient: 'b',
+      filter: { grade: '', market: '', status: '', owner: '', search: '' },
+    })
+    const page = render(<ProjectAssignmentWorkbench year={2099} quarter={2} activePeriod={{ year: 2026, quarter: 3 }} />)
+    const open = await screen.findByText('继续分配草稿')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(open)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText(/已取消勾选/)).toBeVisible()
+    expect(screen.getByLabelText('批量指派给')).toHaveValue('b')
+    expect(screen.getByLabelText('选择项目0')).toBeChecked()
+    expect(screen.getByLabelText('选择项目1')).not.toBeChecked()
+    expect(screen.queryByRole('dialog', { name: '确认批量指派' })).toBeNull()
+    expect(mocks.rpc.mock.calls.some(([name]) => name === 'assign_projects_v1')).toBe(false)
+    page.unmount()
+  } finally { ws.restore() }
+})
+
 const handoverProps = { year: 2027, quarter: 1, activePeriod: { year: 2026, quarter: 4 } }
 
 it('reloads an in-place handover by owner and kind, dropping the previous confirmation', async () => {
@@ -310,4 +335,23 @@ it('refuses a missing revision, and reports a stale single assignment after revi
   fireEvent.click(screen.getByText('确认指派'))
   expect(await screen.findByRole('alert')).toHaveTextContent('重新核对')
   expect(screen.queryByText(/已将 1 个项目/)).toBeNull()
+})
+
+it('从草稿中心进入当前季度的未来供应，只恢复版本匹配的勾选，不触发交接', async () => {
+  const ws = formHarness()
+  try {
+    const item = ws.seed(formDraft('projectAssignment', 'future', 2027, 1), {
+      selected: ['0'], versions: { '0': '0' }, recipient: 'b',
+      filter: { grade: '', market: '', status: '', owner: '', search: '' },
+    })
+    history.replaceState(null, '', '/admin?section=submissions&tab=assign&returnYear=2027&returnQuarter=1#my-draft')
+    expect(rememberDraft(item)).toBe(true)
+    render(<ProjectAssignmentWorkbench {...handoverProps} />)
+    expect(await screen.findByLabelText('批量指派给')).toHaveValue('b')
+    expect(screen.getByRole('button', { name: '未来供应' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('选择项目0')).toBeChecked()
+    expect(location.hash).toBe('')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mocks.rpc.mock.calls.some(([name]) => name === 'assign_projects_v1')).toBe(false)
+  } finally { ws.restore() }
 })

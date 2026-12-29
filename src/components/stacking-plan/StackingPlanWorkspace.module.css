@@ -740,3 +740,16 @@
   .setupHeader, .setupBody, .setupFooter { padding-inline: 14px; }
   .setupFields input { font-size: 16px; }
 }
+
+.stepFields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 12px 0;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--cd-color-border);
+}
+.stepFields label { display: grid; gap: 4px; font-size: 14px; }
+.stepFields input { width: 100%; min-width: 0; }
+.stepFields button, .editPanel details > button { min-height: 40px; text-align: start; color: #003e7e; }

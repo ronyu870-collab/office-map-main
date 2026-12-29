@@ -1,24 +1,63 @@
 import { beforeEach,expect,it,vi } from 'vitest';
-const f=vi.hoisted(()=>({role:'admin',impersonating:false,intentFail:false,queryFail:false,head:vi.fn(),put:vi.fn(),remove:vi.fn(),list:vi.fn(),copy:vi.fn(),deleteMulti:vi.fn(),complete:vi.fn(),receipts:[] as Record<string,unknown>[],filters:[] as unknown[][]}));
-vi.mock('ali-oss',()=>({default:class{options={bucket:'fixture',region:'fixture'};head=f.head;put=f.put;delete=f.remove;list=f.list;copy=f.copy;deleteMulti=f.deleteMulti;}}));
-vi.mock('@/src/lib/server/impersonationAuth',()=>({resolveEffectiveRequestIdentity:async()=>({identity:{caller:{id:'verified'},effectiveRole:f.role,isImpersonating:f.impersonating}})}));
-vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>{
+const f = vi.hoisted(() => ({
+  role:'admin', impersonating:false, expired:false, audit:'ok', manifest:'ok',
+  head:vi.fn(),put:vi.fn(),remove:vi.fn(),copy:vi.fn(),complete:vi.fn(),list:vi.fn(),deleteMulti:vi.fn(),
+  queryFail:false, claimFail:false,
+  receipts:[] as Record<string,unknown>[],filters:[] as unknown[][],
+  tasks:[] as Array<() => Promise<void>>, manifests:[] as Record<string,unknown>[],
+}));
+vi.mock('next/server', async original => ({
+  ...await original<typeof import('next/server')>(),
+  after: (task: () => Promise<void>) => f.tasks.push(task),
+}));
+async function drain(reverse = false) {
+  const tasks = f.tasks.splice(0);
+  for (const task of reverse ? tasks.reverse() : tasks) await task();
+}
+async function persist(value: Record<string,unknown>|Record<string,unknown>[]) {
+  if (f.audit === 'stalled') return new Promise(() => {});
+  if (f.audit === 'throws') throw new Error('offline');
+  if (f.audit === 'failed') return {error:{code:'offline'}};
+  for (const row of Array.isArray(value) ? value : [value]) {
+    if (!f.receipts.some(item => item.id === row.id)) f.receipts.push({state:'pending',created_at:new Date(Date.now()).toISOString(),...row});
+  }
+  return {error:null};
+}
+vi.mock('ali-oss',()=>({default:class{options={bucket:'fixture',region:'fixture'};head=f.head;put=f.put;delete=f.remove;copy=f.copy;list=f.list;deleteMulti=f.deleteMulti;}}));
+vi.mock('@/src/lib/server/impersonationAuth',()=>({resolveEffectiveRequestIdentity:async()=>f.expired
+  ? {response:Response.json({error:'登录已失效'},{status:401})}
+  : {identity:{caller:{id:'verified'},effectiveRole:f.role,isImpersonating:f.impersonating}}}));
+vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:(table:string)=>{
+  const business = table === 'oss_operation_claims';
+  const rows = business ? f.manifests : f.receipts;
+  let ids: string[] | undefined;
   const conditions: [string, unknown][] = [];
   let patch: Record<string,unknown> | undefined;
   let cursor = '', filter = '', limit = 250;
   return {
-    insert:async (value:Record<string,unknown>|Record<string,unknown>[])=>{
-      for (const row of Array.isArray(value) ? value : [value]) {
-        f.receipts.push({state:'pending',created_at:new Date(Date.now()).toISOString(),...row});
-      }
-      return {error:f.intentFail?{code:'offline'}:null};
+    insert(value:Record<string,unknown>|Record<string,unknown>[]) {
+      if (!business) return persist(value);
+      return {abortSignal: async () => {
+        if (f.claimFail) return {error:{code:'offline'}};
+        for (const row of Array.isArray(value) ? value : [value]) {
+          rows.push({state:'pending',created_at:new Date(Date.now()).toISOString(),...row});
+        }
+        return {error:null};
+      }};
+    },
+    upsert:persist,
+    in(_key:string,values:string[]){ids=values;return this;},
+    async abortSignal(){
+      if (patch && ids) for (const row of rows) if (ids.includes(String(row.id)) && row.state==='pending') Object.assign(row,patch);
+      return {error:null};
     },
     select(){return this;},
     eq(key:string, value:unknown){f.filters.push([key,value]);conditions.push([key,value]);return this;},
     is(key:string, value:unknown){return this.eq(key,value);},
     update(value:Record<string,unknown>){ patch=value;return this; },
     async maybeSingle(){
-      const row = f.receipts.find(item => conditions.every(([key,value]) => {
+      if (!business && f.audit === 'stalled') return new Promise(() => {});
+      const row = rows.find(item => conditions.every(([key,value]) => {
         if (key.startsWith('details->>')) {
           const field = (item.details as Record<string,unknown>)[key.slice('details->>'.length)];
           return (field == null ? null : String(field)) === value;
@@ -34,7 +73,7 @@ vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>{
     gt(key:string,id:string){ f.filters.push([key,'gt',id]);cursor=id;return this; },
     then(resolve:(result:unknown)=>void) {
       const since = filter.match(/created_at\.gte\.([^,]+)/)?.[1] ?? '';
-      const data = f.receipts.filter(row => {
+      const data = rows.filter(row => {
         const details = row.details as Record<string,unknown>;
         return (!cursor || String(row.id)>cursor) && (row.state === 'pending' || !row.state) && (!row.created_at || String(row.created_at) >= since
           || (filter.includes('upload_lease_until.gt.0') && Number(details.upload_lease_until) > 0)
@@ -44,11 +83,32 @@ vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>{
       resolve({ data:structuredClone(data.slice(0,limit)), count:data.length, error:f.queryFail ? {message:'offline'} : null });
     },
   };
-},rpc:f.complete})}));
+},rpc:async (name:string,args:Record<string,unknown>) => {
+  if (name === 'audit_complete_operation') return f.complete(name,args);
+  if (f.manifest === 'missing') return {error:{code:'PGRST202'}};
+  if (f.manifest === 'forbidden') return {error:{code:'42501'}};
+  if (f.manifest === 'stalled') return new Promise(() => {});
+  if (f.manifest === 'throws') throw new Error('offline');
+  if (name === 'oss_upload_prepare_v1') {
+    const files = args.p_files as Record<string,unknown>[];
+    for (const file of files) f.manifests.push({
+      id:file.id, actor_id:args.p_actor, target_id:file.target_id, state:'pending', action_type:'OSS_UPLOAD', created_at:new Date(Date.now()).toISOString(),
+      details:{expected_bytes:file.expected_bytes,reservation:file.reservation,upload_expires_at:file.upload_expires_at,...(file.version_evidence ? {version_evidence:1} : {})},
+    });
+    return {data:f.manifest === 'incomplete' ? 0 : files.length,error:null};
+  }
+  if (name !== 'oss_upload_lookup_v1') throw new Error('Unexpected manifest call');
+  const row = f.manifests.find(item => item.id === args.p_id);
+  if (args.p_confirm && row) {
+    if (f.manifest === 'mismatch') return {data:{...row,state:'success',actor_id:'other'},error:null};
+    row.state = 'success';
+  }
+  return {data:row ?? null,error:null};
+}})}));
 import { POST } from '../route';
 const request=(action:string,body:unknown={})=>new Request('http://localhost/api/oss?action='+action,{method:'POST',headers:{authorization:'Bearer synthetic'},body:JSON.stringify(body)});
 beforeEach(()=>{
- vi.clearAllMocks();Object.assign(f,{role:'admin',impersonating:false,intentFail:false,queryFail:false,receipts:[],filters:[]});
+ vi.clearAllMocks();Object.assign(f,{role:'admin',impersonating:false,expired:false,audit:'ok',manifest:'ok',queryFail:false,claimFail:false,receipts:[],filters:[],manifests:[],tasks:[]});
  for(const [key,value]of Object.entries({NEXT_PUBLIC_SUPABASE_URL:'https://example.supabase.co',SUPABASE_SECRET_KEY:'synthetic',NEW_OSS_AK:'synthetic',NEW_OSS_SK:'synthetic'}))vi.stubEnv(key,value);
  f.list.mockReset().mockResolvedValue({objects:[]});f.copy.mockReset().mockResolvedValue({});f.deleteMulti.mockReset();
  f.complete.mockReset().mockImplementation(async (_, args) => {
@@ -65,15 +125,23 @@ it.each(['viewer', 'editor', 'super_admin'])('denies OSS writes by %s before cre
  expect(f.receipts).toHaveLength(0);
  expect(f.put).not.toHaveBeenCalled();
 });
-it('blocks impersonation and failed durable receipts before OSS side effects',async()=>{
- f.role='admin';f.impersonating=true;expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(403);
- f.impersonating=false;f.intentFail=true;expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(503);expect(f.put).not.toHaveBeenCalled();
+it('blocks impersonation before any OSS effect, and never signs without a business manifest',async()=>{
+ f.impersonating=true;
+ expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(403);
+ expect((await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).status).toBe(403);
+ expect(f.manifests).toHaveLength(0);
+ expect(f.put).not.toHaveBeenCalled();
+ f.impersonating=false;f.audit='failed';f.manifest='missing';
  expect((await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).status).toBe(503);
 });
 it('persists actor-bound upload intents and signs only the exact manifest keys',async()=>{
  f.head.mockRejectedValueOnce(missing);
  const result=await (await POST(request('prepare-upload',{files:[{file_name:'research/a.pdf',size:8}]}))).json();
- expect(result.status).toBe('success');expect(f.receipts).toEqual([expect.objectContaining({actor_id:'verified',action_type:'OSS_UPLOAD',target_id:'research/a.pdf'})]);
+ expect(result.status).toBe('success');
+ expect(f.manifests).toMatchObject([{actor_id:'verified',target_id:'research/a.pdf',details:{expected_bytes:8}}]);
+ expect(f.receipts).toHaveLength(0);
+ await drain();
+ expect(f.receipts).toEqual([expect.objectContaining({actor_id:'verified',action_type:'OSS_UPLOAD',target_id:'research/a.pdf'})]);
  const policy=JSON.parse(Buffer.from(result.files[0].policy,'base64').toString());
  expect(policy.conditions).toContainEqual(['eq','$key','research/a.pdf']);expect(policy.conditions).toContainEqual(['content-length-range',1,8]);
  expect(JSON.stringify(f.receipts)).not.toMatch(/signature|synthetic/);
@@ -88,7 +156,7 @@ it('never permits a new policy without overwrite protection or a matching operat
  f.head.mockRejectedValueOnce(missing);
  const result = await (await POST(request('prepare-upload', { files }))).json();
  const id = result.files[0].operation_id;
- Object.assign(f.receipts[0], { created_at: new Date().toISOString(), state: 'pending' });
+ expect(f.manifests[0]).toMatchObject({id,state:'pending'});
  expect(await (await POST(request('confirm-upload', { operation_id: id }))).json()).toMatchObject({ code: 'OTHER_VERSION' });
  expect(f.complete).not.toHaveBeenCalled();
 });
@@ -98,12 +166,16 @@ it('preserves old pending receipts, checks object metadata and keeps durable evi
  f.head.mockResolvedValueOnce({res:{headers:{'content-length':'7','last-modified':new Date().toUTCString()}}});
  expect((await POST(request('confirm-upload',{operation_id:id}))).status).toBe(409);expect(f.complete).not.toHaveBeenCalled();
  const response=await POST(request('confirm-upload',{operation_id:id}));expect(response.status).toBe(200);
+ expect(f.complete).not.toHaveBeenCalled();
+ await drain();
  expect(f.complete).toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_id:id,p_state:'success',p_details:expect.objectContaining({verified_bytes:8,etag:'synthetic-version'})}));
  expect(f.filters).toContainEqual(['actor_id','verified']);
  f.list.mockReset().mockResolvedValue({objects:[]});f.copy.mockReset().mockResolvedValue({});f.deleteMulti.mockReset();
  // Simulate an independent pending receipt whose final audit call fails.
  f.receipts[0].state='pending';
  f.complete.mockResolvedValueOnce({error:{code:'offline'}});expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({status:'success',audit_pending:true});
+ await drain();
+ expect(f.complete).toHaveBeenCalledTimes(2);
 });
 
 it('binds a retryable upload to one object version, distinguishes missing objects and refuses a different receipt', async () => {
@@ -113,7 +185,7 @@ it('binds a retryable upload to one object version, distinguishes missing object
   const policy = JSON.parse(Buffer.from(result.files[0].policy,'base64').toString());
   expect(policy.conditions).toContainEqual(['eq','$x-oss-meta-operation-id',id]);
   expect(policy.conditions).toContainEqual(['eq','$x-oss-forbid-overwrite','true']);
-  Object.assign(f.receipts[0], {state:'pending',created_at:new Date().toISOString()});
+  expect(f.manifests[0]).toMatchObject({state:'pending',details:{version_evidence:1}});
   f.head.mockRejectedValueOnce(Object.assign(new Error(),{status:404}));
   expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({code:'OBJECT_ABSENT'});
   const headers = {'content-length':'8','last-modified':new Date().toUTCString(),'x-oss-meta-operation-id':'other'};
@@ -124,8 +196,149 @@ it('binds a retryable upload to one object version, distinguishes missing object
   expect((await POST(request('confirm-upload',{operation_id:id}))).status).toBe(200);
 });
 
+function uploadedVersion(id: string) {
+  f.head.mockResolvedValueOnce({res:{headers:{'content-length':'8', 'last-modified':new Date().toUTCString(), 'x-oss-meta-operation-id':id}}});
+}
+
+it.each(['failed','throws','stalled','completion stalled','completion throws'])(
+  'ordinary mutations return immediately, without replay when receipts are %s', async fault => {
+    f.audit = fault;
+    if (fault === 'completion stalled') f.complete.mockImplementation(() => new Promise(() => {}));
+    if (fault === 'completion throws') f.complete.mockRejectedValue(new Error('offline'));
+    fakeBucket({ 'a.pdf':'source' });
+    expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(200);
+    expect((await POST(request('move',{oldKey:'a.pdf',newKey:'b.pdf'}))).status).toBe(200);
+    expect((await POST(request('delete&file=b.pdf'))).status).toBe(200);
+    const upload = await (await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).json();
+    expect(upload.status).toBe('success');
+    const confirmation = {operation_id:upload.files[0].operation_id};
+    f.head.mockClear();
+    uploadedVersion(confirmation.operation_id);
+    expect((await POST(request('confirm-upload',confirmation))).status).toBe(200);
+    expect(f.manifests[0]).toMatchObject({state:'success'});
+    expect((await POST(request('confirm-upload',confirmation))).status).toBe(200);
+    expect(f.head).toHaveBeenCalledOnce();
+    expect(f.receipts).toHaveLength(0);
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.tasks).toHaveLength(5);
+    vi.useFakeTimers();
+    try {
+      const work = drain();
+      await vi.advanceTimersByTimeAsync(15000);
+      await work;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+    expect(f.put).toHaveBeenCalledOnce();
+    expect(f.copy).toHaveBeenCalledOnce();
+    expect(f.remove).toHaveBeenCalledTimes(2);
+  });
+
+it('an out-of-order upload completion recreates only one audit receipt for the same object', async () => {
+  f.head.mockRejectedValueOnce(missing);
+  const result = await (await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).json();
+  const id = result.files[0].operation_id;
+  f.head.mockClear();
+  uploadedVersion(id);
+  expect((await POST(request('confirm-upload',{operation_id:id}))).status).toBe(200);
+  await drain(true);
+  expect(f.receipts).toHaveLength(1);
+  expect(f.receipts[0]).toMatchObject({id,actor_id:'verified',target_id:'a.pdf'});
+  expect(f.complete).toHaveBeenCalledOnce();
+});
+
+it('supports a pre-migration permit and confirms it after the manifest upgrade', async () => {
+  f.manifest = 'missing';
+  f.head.mockRejectedValueOnce(missing);
+  const result = await (await POST(request('prepare-upload',{files:[{file_name:'old.pdf',size:8}]}))).json();
+  const id = result.files[0].operation_id;
+  f.head.mockClear();
+  uploadedVersion(id);
+  expect(f.manifests).toHaveLength(0);
+  expect(f.receipts).toHaveLength(1);
+  Object.assign(f.receipts[0], {state:'pending',created_at:new Date().toISOString()});
+  f.manifest = 'ok';
+  expect((await POST(request('confirm-upload',{operation_id:id}))).status).toBe(200);
+  expect(f.head).toHaveBeenCalledWith('old.pdf');
+  await drain();
+  expect(f.complete).toHaveBeenCalledOnce();
+});
+
+it.each(['forbidden','incomplete','throws'])('never falls back to legacy signing on a %s manifest', async fault => {
+  f.manifest = fault;
+  const response = await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}));
+  expect(response.status).toBe(fault === 'forbidden' ? 403 : 503);
+  expect(await response.json()).not.toHaveProperty('files');
+  expect(f.receipts).toHaveLength(0);
+  expect(f.tasks.map(task => task.name)).toEqual(['recordAuditOutcome']);
+});
+
+it.each(['wrong actor','invalid date','wrong id','mismatch','forbidden','stalled','legacy stalled'])(
+  'rejects an unverified result without reporting upload success (%s)', async fault => {
+    f.head.mockRejectedValueOnce(missing);
+    const result = await (await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).json();
+    const id = result.files[0].operation_id;
+    f.head.mockClear();
+    uploadedVersion(id);
+    if (fault === 'wrong actor') f.manifests[0].actor_id = 'other';
+    if (fault === 'invalid date') f.manifests[0].created_at = 'broken';
+    if (fault === 'wrong id') f.manifests[0].id = 'other';
+    if (fault === 'legacy stalled') { f.manifests = []; f.audit = 'stalled'; }
+    f.manifest = fault;
+    vi.useFakeTimers();
+    try {
+      const work = POST(request('confirm-upload',{operation_id:id}));
+      await vi.advanceTimersByTimeAsync(3000);
+      const response = await work;
+      expect(response.status).toBe(fault === 'forbidden' ? 403 : fault.startsWith('wrong') ? 404 : 409);
+      expect(await response.json()).toMatchObject({status:'error'});
+      if (fault !== 'mismatch') expect(f.head).not.toHaveBeenCalled();
+      expect(f.complete).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+it('preserves a real partial move and its copy/delete counts even with unavailable audit', async () => {
+  f.audit = 'throws';
+  fakeBucket({ 'a.pdf':'source' });
+  f.remove.mockRejectedValueOnce(new Error('cannot delete'));
+  const response = await POST(request('move',{oldKey:'a.pdf',newKey:'b.pdf'}));
+  expect(response.status).toBe(500);
+  expect(await response.json()).toMatchObject({status:'error',stats:{copied:1,deleted:0,failed:1}});
+  await drain();
+  expect(f.copy).toHaveBeenCalledOnce();
+  expect(f.remove).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['viewer',false,false,403], ['editor',false,false,403],
+  ['admin',true,false,403], ['admin',false,true,401],
+] as const)('audit outage preserves all OSS write denials for %s, simulated=%s, expired=%s',
+  async (role, impersonating, expired, status) => {
+    Object.assign(f,{role,impersonating,expired,audit:'stalled'});
+    for (const work of [
+      request('create-folder',{folder:'a/'}),
+      request('move',{oldKey:'a.pdf',newKey:'b.pdf'}),
+      request('delete&file=b.pdf'),
+      request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}),
+      request('prepare-upload',{version_evidence:1,files:[{file_name:'a.pdf',size:8}]}),
+      request('confirm-upload',{operation_id:crypto.randomUUID()}),
+    ]) {
+      expect((await POST(work)).status).toBe(status);
+    }
+    expect(f.receipts).toHaveLength(0);
+    expect(f.manifests).toHaveLength(0);
+    expect(f.filters).toHaveLength(0);
+    for (const effect of [f.put,f.copy,f.remove,f.head,f.complete]) expect(effect).not.toHaveBeenCalled();
+  });
+
 const move = (oldKey = '资料/旧.pdf', newKey = '报告/新.pdf') => POST(request('move', { oldKey, newKey }));
 const missing = { status: 404, code: 'NoSuchKey' };
+
+it('does not send a storage mutation if a business path claim cannot be recorded', async () => {
+  f.claimFail = true;
+  expect((await move()).status).toBe(503);
+  expect(f.head).not.toHaveBeenCalled();
+  expect(f.copy).not.toHaveBeenCalled();
+});
 
 it('checks the destination before copying, and never deletes the source on a collision or unavailable check', async () => {
   expect((await move()).status).toBe(409);
@@ -279,7 +492,7 @@ it('stops deleting when a slow move nears the shared reservation deadline', asyn
 it('fails closed on an unavailable target HEAD and leaves no upload reservation behind', async () => {
   f.head.mockRejectedValueOnce({status:503}).mockRejectedValueOnce(missing);
   expect((await upload(newPath)).status).toBe(503);
-  expect(f.receipts[0].state).toBe('failed');
+  expect(f.manifests[0].state).toBe('failed');
   expect((await upload(newPath)).status).toBe(200);
 });
 
@@ -311,7 +524,7 @@ it('rejects an occupied target before issuing any upload policy or issuing a cop
   const response = await upload(newPath);
   expect(response.status).toBe(409);
   expect(await response.json()).not.toHaveProperty('files');
-  expect(f.receipts[0].state).toBe('failed');
+  expect(f.manifests[0].state).toBe('failed');
   expect(f.copy).not.toHaveBeenCalled();
   f.queryFail=true;
   f.head.mockClear();
@@ -347,9 +560,9 @@ it('covers direct uploads between signing and confirmation, across workers and f
   expect((await move('资料/','报告/')).status).toBe(409);
   expect((await upload('报告/不同文件.pdf')).status).toBe(200);
   expect(f.copy).not.toHaveBeenCalled();
-  Object.assign(f.receipts[0].details as object, { upload_expires_at:Date.now()-1 });
+  Object.assign(f.manifests[0].details as object, { upload_expires_at:Date.now()-1 });
   expect((await move()).status).toBe(409); // A transfer may have begun just before expiry.
-  Object.assign(f.receipts[0].details as object, { upload_expires_at:Date.now()-3*60_000 });
+  Object.assign(f.manifests[0].details as object, { upload_expires_at:Date.now()-3*60_000 });
   expect((await move()).status).toBe(200);
 });
 
@@ -361,7 +574,7 @@ it('keeps a slow direct upload reserved across workers past 12 minutes and the 1
     fakeBucket({[oldPath]:'original'});
     const permit = await (await upload(newPath)).json();
     const id = permit.files[0].operation_id;
-    const created = f.receipts[0].created_at;
+    const created = f.manifests[0].created_at;
     const tick = (minutes:number) => clock.mockReturnValue(now + minutes*60_000);
     for (const minute of [4,8,12,16,20]) {
       tick(minute);
@@ -376,7 +589,7 @@ it('keeps a slow direct upload reserved across workers past 12 minutes and the 1
       }
     }
     expect(f.copy).not.toHaveBeenCalled();
-    expect(f.receipts[0]).toMatchObject({created_at:created,details:{upload_expires_at:permit.expires_at}});
+    expect(f.manifests[0]).toMatchObject({created_at:created,details:{upload_expires_at:permit.expires_at}});
     expect(f.complete).not.toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_id:id}));
     // A legacy cancel or a stale unused notification must not free an in-flight claim.
     expect((await lease(id,'release-upload')).status).toBe(200);
@@ -420,7 +633,7 @@ it('does not renew, release or grant storage rights for an unrelated actor or a 
   fakeBucket({});
   const id = (await (await upload(newPath)).json()).files[0].operation_id;
   expect((await lease('invalid')).status).toBe(400);
-  const row=f.receipts[0];
+  const row=f.manifests[0];
   row.actor_id='another';
   for(const action of ['renew-upload','release-upload']) expect((await lease(id,action)).status).toBe(404);
   row.actor_id='verified';
@@ -440,7 +653,7 @@ it('rechecks storage before rejecting an expired renewal and cannot resurrect a 
   f.head.mockClear();
   expect((await lease(id)).status).toBe(409);
   expect(f.head).toHaveBeenCalledExactlyOnceWith(newPath);
-  expect(f.receipts[0].details).toMatchObject({upload_lease_until:0});
+  expect(f.manifests[0].details).toMatchObject({upload_lease_until:0});
   expect((await lease(id)).status).toBe(409);
   expect((await move()).status).toBe(200);
 });
@@ -474,12 +687,12 @@ it('checks an orphaned upload with HEAD and does not drop a concurrently extende
   const clock = vi.spyOn(Date,'now').mockReturnValue(now + 18*60_000);
   try {
     f.head.mockImplementationOnce(async () => {
-      Object.assign(f.receipts[0].details as object,{upload_lease_until:Date.now()+600_000});
+      Object.assign(f.manifests[0].details as object,{upload_lease_until:Date.now()+600_000});
       throw missing;
     });
     expect((await move()).status).toBe(409);
     expect(f.copy).not.toHaveBeenCalled();
-    expect(f.receipts[0].details).toMatchObject({upload_lease_until:Date.now()+600_000});
+    expect(f.manifests[0].details).toMatchObject({upload_lease_until:Date.now()+600_000});
     clock.mockReturnValue(now+40*60_000);
     f.head.mockClear();
     expect((await move()).status).toBe(200);
@@ -490,11 +703,11 @@ it('checks an orphaned upload with HEAD and does not drop a concurrently extende
 
 it('checks later pages of live leases without blocking unrelated paths on old receipts',async()=>{
   fakeBucket({[oldPath]:'source'});
-  for(let i=0;i<260;i++) f.receipts.push({
+  for(let i=0;i<260;i++) f.manifests.push({
     id:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`,action_type:'OSS_UPLOAD',state:'pending',
     target_id:`其他/${i}`,details:{upload_expires_at:Date.now()-60*60_000},
   });
-  f.receipts.push({id:'ffffffff-ffff-4fff-8fff-ffffffffffff',action_type:'OSS_UPLOAD',state:'pending',
+  f.manifests.push({id:'ffffffff-ffff-4fff-8fff-ffffffffffff',action_type:'OSS_UPLOAD',state:'pending',
     target_id:newPath,details:{upload_expires_at:Date.now()+60_000}});
   expect((await move()).status).toBe(409);
   expect(f.filters).toContainEqual(['id','gt',expect.any(String)]);
@@ -504,7 +717,7 @@ it('checks later pages of live leases without blocking unrelated paths on old re
 
 it('blocks an upload into a pending directory move on a different worker even before the first object exists',async()=>{
   fakeBucket({});
-  f.receipts.push({target_id:'旧/',details:{reservation:'other',targetPath:'新/'},state:'pending'});
+  f.manifests.push({target_id:'旧/',details:{reservation:'other',targetPath:'新/'},state:'pending'});
   expect((await upload('新/子目录/楼书.pdf')).status).toBe(409);
   expect((await upload('旧/楼书.pdf')).status).toBe(409);
   expect(f.head).not.toHaveBeenCalled();
@@ -594,6 +807,6 @@ it.each([Array.from({ length: 101 }, (_, index) => ({ file_name: index + '.pdf',
   [{ file_name: '大文件.pdf', size: 104857601 }], [{ file_name: '空文件.pdf', size: 0 }]].map(files => ({ files })))(
   'rejects invalid batches before issuing upload receipts', async body => {
     expect((await POST(request('prepare-upload', body))).status).toBe(400);
-    expect(f.receipts).toEqual([]);
+    expect(f.manifests).toEqual([]);
   },
 );

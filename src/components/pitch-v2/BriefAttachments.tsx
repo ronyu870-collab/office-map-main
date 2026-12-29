@@ -12,9 +12,12 @@ import styles from './workbench.module.css';
 
 type Attachment = NonNullable<PitchDraftContent['attachments']>[number];
 
-export function BriefAttachments({ children, attachments = [], disabled, guided, issues, onIssues, onChange, onReading }: {
+export type OriginalAttachment = { id: string; file: File };
+
+export function BriefAttachments({ children, onOriginals, attachments = [], disabled, guided, issues, onIssues, onChange, onReading }: {
   children: ReactNode;
   attachments?: Attachment[];
+  onOriginals?: (all: Attachment[], added: OriginalAttachment[]) => void;
   disabled?: boolean;
   guided?: boolean;
   issues?: string[];
@@ -40,6 +43,13 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
     const rejected: string[] = [];
     const retry: File[] = [];
     const parsed: Attachment[] = [];
+    const originals: OriginalAttachment[] = [];
+    const addOriginal = (item: Attachment, file: File, safe: boolean) => {
+      parsed.push(item);
+      if (!onOriginals) return;
+      if (safe) originals.push({ id: item.id, file });
+      else rejected.push('含敏感信息的资料仅保留脱敏内容，原件不会保存到草稿。');
+    };
     const attempted = new Set<string>();
     for (const file of files) {
       const label = cleanPitchText(file.name);
@@ -57,7 +67,8 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
             rejected.push('已合并重复照片');
             continue;
           }
-          parsed.push({ id: crypto.randomUUID(), name, photo, photoTone, material: { markets: [], quotes: [] } });
+          addOriginal({ id: crypto.randomUUID(), name, photo, photoTone, material: { markets: [], quotes: [] } },
+            file, !label.redaction.count && !label.redactedContact);
           continue;
         }
         if (!guided && !/\.md$/i.test(file.name)) {
@@ -86,7 +97,9 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
           continue;
         }
         if (label.redactedContact || redactedContact) rejected.push('已移除资料中的个人联系方式');
-        parsed.push({ id: crypto.randomUUID(), name, text, material, ...(redaction.count > 0 && { redaction }), ...(/\.(?:xlsx?|csv)$/i.test(name) && { updatedAt: file.lastModified }) });
+        addOriginal({ id: crypto.randomUUID(), name, text, material, ...(redaction.count > 0 && { redaction }),
+          ...(/\.(?:xlsx?|csv)$/i.test(name) && { updatedAt: file.lastModified }) }, file,
+          !label.redaction.count && !label.redactedContact && !redactedContact && !redaction.count && !material.review?.includes('private-boundary'));
       } catch (error) {
         if (signal.aborted) return;
         const message = error instanceof Error ? error.message : '';
@@ -95,7 +108,11 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
         if (hint === '资料无法读取') retry.push(file);
       }
     }
-    if (parsed.length) onChange([...attachments, ...parsed]);
+    if (parsed.length) {
+      const all = [...attachments, ...parsed];
+      onOriginals?.(all, originals);
+      onChange(all);
+    }
     const earlier = (issues ?? messages).filter(issue => !attempted.has(issue.split(' · ', 1)[0]));
     const updated = [...new Set([...rejected, ...earlier])].slice(0, 12);
     if (onIssues) onIssues(updated);
@@ -131,7 +148,11 @@ export function BriefAttachments({ children, attachments = [], disabled, guided,
       {attachments.map(file => <span key={file.id} className={styles.attachmentChip}>
         <span title={file.name}>{file.name}{file.photo && ' · 客户实拍'}</span>
         <button type="button" disabled={disabled} aria-label={`移除资料 ${file.name}`}
-          onClick={() => onChange(attachments.filter(item => item.id !== file.id))}><X size={15} aria-hidden="true" /></button>
+          onClick={() => {
+            const remaining = attachments.filter(item => item.id !== file.id);
+            onOriginals?.(remaining, []);
+            onChange(remaining);
+          }}><X size={15} aria-hidden="true" /></button>
       </span>)}
     </div>
     {Boolean((issues ?? messages).length) && <ul role="alert" className={styles.attachmentError}>

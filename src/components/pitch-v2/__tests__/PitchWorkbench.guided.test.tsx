@@ -213,18 +213,25 @@ it('切换近期草稿时取消正在生成的大纲并保护已有编辑',async
   expect(screen.queryByLabelText('方案标题')).toBeNull();
 });
 
-it('首页可重命名、复制和删除自己的草稿',async()=>{
+it('首页可重命名、复制、归档和恢复自己的草稿',async()=>{
   const store=createPitchDraftStore(account);
   await store.saveDraft({id:'old',step:'brief',title:'旧标题',prompt:'选址',scenario:'site-selection'});
   await renderStudio();
-  vi.spyOn(window,'prompt').mockReturnValue('改名后');
+  const prompt = vi.spyOn(window,'prompt');
   vi.spyOn(window,'confirm').mockReturnValue(true);
   click('重命名 旧标题');
+  fireEvent.change(await screen.findByRole('textbox',{name:/草稿名称/}),{target:{value:'改名后'}});
+  click('保存名称');
+  expect(prompt).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole('button',{name:'复制 改名后'}));
   await waitFor(async()=>expect(await store.listDrafts()).toHaveLength(2));
-  click('删除 改名后');
+  click('归档 改名后');
   await waitFor(async()=>expect(await store.loadDraft('old')).toBeUndefined());
   expect(await store.listDrafts()).toHaveLength(1);
+  click('已归档草稿');
+  fireEvent.click(await screen.findByRole('button',{name:'恢复为副本'}));
+  await waitFor(async()=>expect(await store.listDrafts()).toHaveLength(2));
+  await waitFor(()=>expect(screen.getByRole('textbox',{name:'演示需求'})).toHaveValue('选址'));
 });
 
 it('最后一页保存后断线，重新打开可直接完成且不请求生成', async () => {
@@ -365,4 +372,26 @@ it('画布页型转换器支持单楼、多楼、摘要、时间轴与要点同�
   const timeline = sample.slides.find(s => s.kind === 'timeline')!;
   expect(classicSlideChoice(timeline, 'process-flow')?.kind).toBe('process-flow');
   expect(classicSlideChoice(timeline, 'workstream-roadmap')?.kind).toBe('workstream-roadmap');
+});
+
+it('恢复旧版追问，继续输入后生成请求带上最后答案，直达大纲仍按原入口处理', async () => {
+  const store = createPitchDraftStore(account);
+  await store.saveDraft({ id: 'interview-old', title: '选址', mode: 'guided', prompt: '选址建议',
+    scenario: 'site-selection', step: 'interview', interview: {
+      round: 2, askedQuestionIds: ['audience'], notices: [],
+      questions: [{ id: 'audience', prompt: '汇报给谁', options: [{ id: 'owner', label: '负责人' }] }],
+      answers: [{ questionId: 'audience', text: '区域负责人' }],
+    } });
+  window.history.replaceState(null, '', '/intelligence/pitch?draft=interview-old');
+  const input = planRequestSchema.parse({ prompt: '选址建议', intake: { answers: [{ id: 'audience', value: '项目负责人' }], materials: [] } });
+  api.mockResolvedValueOnce({ status: 'ready', notices: [], questions: [], round: 2, planInput: input })
+    .mockResolvedValueOnce(plan);
+  await renderStudio();
+  const field = await screen.findByLabelText('汇报给谁 补充');
+  expect(field).toHaveValue('区域负责人');
+  fireEvent.change(field, { target: { value: '项目负责人' } });
+  click('查看大纲');
+  await waitFor(() => expect(calls()).toEqual(['interview', 'plan']));
+  expect(api.mock.calls[0][1]).toMatchObject({ answers: [{ questionId: 'audience', text: '项目负责人' }] });
+  expect(api.mock.calls[1][1]).toEqual(input);
 });

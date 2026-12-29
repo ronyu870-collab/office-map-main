@@ -1,3 +1,4 @@
+import { inspectOutcomeCoverage } from './audit-outcome-coverage.mjs';
 import { CORE_AUDIT_SOURCES,RELIABLE_ROUTES,unawaitedServerAuditCalls,reliableSourceGaps } from './audit-coverage-policy.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -5,7 +6,7 @@ import { extname, join } from 'node:path';
 const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 const READ_ONLY_RPCS = new Set([
-  'read_quarterly_backfill_v1',
+  'read_quarterly_backfill_v1', 'lease_creation_receipt_v1',
   'unified_permission_context',
   'search_standard_company_registry_v1',
   'quarterly_research_available_quarters_v1',
@@ -18,7 +19,7 @@ const READ_ONLY_RPCS = new Set([
   'get_all_tables',
   'get_table_columns',
   'get_all_memo_tags',
-  'admin_get_auth_audit_logs',
+  'admin_get_auth_audit_logs', 'admin_auth_timeline',
   'get_quarterly_submission_summary',
 ]);
 const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2', 'lease_expiry_review_save', 'admin_rename_building',
@@ -72,9 +73,13 @@ function rpcNames(text) {
 function mutationSignals(text) {
   const hasPostgrestMutation = /\.from\s*\([^)]*\)[\s\S]{0,1800}?\.(?:insert|update|delete|upsert)\s*\(/.test(text);
   const hasAuthAdminMutation = /auth\.admin\.(?:createUser|updateUserById|deleteUser|inviteUserByEmail)\s*\(/.test(text);
-  const hasUnknownRpc = rpcNames(text).some(name => !READ_ONLY_RPCS.has(name));
+  const hasUnknownRpc = rpcNames(text).some(name => !READ_ONLY_RPCS.has(name))
+    || text.includes('.rpc(DRAFT_ACTIONS[');
   const hasOssMutation = /\bclient\.(?:put|copy|delete|deleteMulti|multipartUpload)\s*\(/.test(text);
-  return { hasPostgrestMutation, hasAuthAdminMutation, hasUnknownRpc, hasOssMutation };
+  // A delegated account action or protected export writes through the shared
+  // receipt writer even when no direct table mutation remains in the route.
+  const hasReceiptMutation = /\bwithCriticalAudit\s*\(/.test(text);
+  return { hasPostgrestMutation, hasAuthAdminMutation, hasUnknownRpc, hasOssMutation, hasReceiptMutation };
 }
 
 const pitchShareRpcs = rpcNames(source(pitchShareManagementAudit.route));
@@ -109,8 +114,12 @@ function auditRouteSource(path) {
 }
 const serverRoutes = allSources.filter(path => /^src\/app\/api\/.+\/route\.[jt]s$/.test(path));
 let reviewedServerMutationRoutes = 0;
+let reviewedOutcomes = 0;
 let exemptServerMutationRoutes = 0;
 for (const path of serverRoutes) {
+  const { count, gaps, excluded } = inspectOutcomeCoverage(path, source(path));
+  reviewedOutcomes += count;
+  if (gaps.length) errors.push(`${path} ${gaps.join(', ')}: ${excluded ? 'isolated endpoint cannot join the ordinary audit' : 'untracked HTTP failure or denial'}`);
   const text = auditRouteSource(path);
   const violations = unawaitedServerAuditCalls(text);
   if (violations.length > 0) {
@@ -164,4 +173,4 @@ if (errors.length) {
   process.exit(1);
 }
 
-console.log(`Audit coverage contract passed: shared browser fallback is wired; ${reviewedServerMutationRoutes} server mutation route(s) reviewed across the full API baseline; ${exemptServerMutationRoutes} explicit exemption(s); critical routes match explicit reliable-source contracts; managed ordinary delivery is runtime guarded; known transaction sources are supported.`);
+console.log(`Audit coverage contract passed: shared browser fallback is wired; ${reviewedOutcomes} authenticated outcome handler(s); ${reviewedServerMutationRoutes} server mutation route(s) reviewed across the full API baseline; ${exemptServerMutationRoutes} explicit exemption(s); critical routes match explicit reliable-source contracts; managed ordinary delivery is runtime guarded; known transaction sources are supported.`);

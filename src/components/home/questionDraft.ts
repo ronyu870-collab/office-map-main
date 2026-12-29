@@ -1,7 +1,10 @@
+import { aiDraftForm } from '@/src/features/colliers-ai/client/drafts';
+
 export function createQuestionDraft() {
   let text = '';
   const listeners = new Set<() => void>();
   return {
+    form: aiDraftForm('new', 'home'),
     value: () => text,
     setValue(next: string) {
       text = next;

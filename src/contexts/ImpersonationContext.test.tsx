@@ -196,8 +196,8 @@ it('keeps failed revalidation read-only and requires fresh server information be
   await screen.findByText(target + ':editor');
 });
 
-it('reports a blocked browser session store before sending a simulation request', async () => {
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked'); });
+it.each(['blocked', 'silent'])('reports a %s browser store before sending a simulation request', async mode => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { if (mode === 'blocked') throw new DOMException('blocked'); });
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'enter' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('浏览器无法保存模拟状态');
@@ -282,4 +282,83 @@ it('serializes simultaneous entry from independent components and releases the l
   await first;
   await expect(withSimulationLock(async () => { throw new Error('refused'); })).rejects.toThrow('refused');
   expect(isImpersonationReadOnly()).toBe(false);
+});
+
+it('refuses entry when storage silently loses the marker or read-back fails', async () => {
+  mount();
+  const enterButton = await screen.findByRole('button', { name: 'enter' });
+  const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('blocked'); });
+  try {
+    fireEvent.click(enterButton);
+    expect(await screen.findByRole('alert')).toHaveTextContent('浏览器无法保存模拟状态');
+    expect(screen.getByRole('status')).toHaveTextContent('owner');
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+  expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+  expect(sessionStorage.getItem(aiKey)).toBe('untouched AI draft');
+});
+
+it.each([
+  { targetRole: { id: 'admin' }, targetDisplayName: { unexpected: true } },
+  { targetUserId: {}, targetEmail: [], sessionId: 'bad\r\nid' },
+])('keeps a damaged simulation behind server revalidation (%j)', async patch => {
+  sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+    targetUserId: target, targetEmail: 'target@example.invalid', targetRole: 'viewer', sessionId: sid,
+    adminUserId: mocks.admin.id, adminEmail: mocks.admin.email, loginId: mocks.login, ...patch,
+  }));
+  expect(readImpersonationState()?.targetRole).toBe('viewer');
+  expect(typeof readImpersonationState()?.targetDisplayName).toBe('string');
+  expect(readImpersonationState()?.sessionId).not.toMatch(/[\r\n]/);
+  mocks.fetch.mockRejectedValueOnce(new Error('offline'));
+  mount();
+  expect(await screen.findByRole('alert')).toHaveTextContent('已暂停访问');
+  expect(screen.queryByText('owner')).not.toBeInTheDocument();
+  expect(isImpersonationReadOnly()).toBe(true);
+});
+
+it('preserves the mounted projection if storage starts throwing until the server confirms exit', async () => {
+  await enter();
+  const blocked = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new DOMException('blocked', 'SecurityError');
+  });
+  try {
+    expect(readImpersonationState()).toMatchObject({ targetUserId: target, sessionId: sid });
+    expect(isImpersonationReadOnly()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'exit' }));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenLastCalledWith('/admin'));
+    expect(readImpersonationState()).toBeNull();
+    expect(JSON.parse(mocks.fetch.mock.calls.at(-1)![1].body)).toEqual({
+      action: 'impersonate_end', session_id: sid, target_user_id: target,
+    });
+  } finally { blocked.mockRestore(); }
+});
+
+it.each(['{}', '{"active":false}', '{"active":"true"}', '<html>', '{"active":'])(
+  'does not switch to either account on a 200 response without confirmation %s', async body => {
+    mocks.fetch.mockResolvedValueOnce(new Response(body));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name:'enter' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('已暂停访问');
+    expect(screen.queryByText('owner')).not.toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(readImpersonationState()?.operationId).toBeTruthy();
+    expect(sessionStorage.getItem(aiKey)).toBe('untouched AI draft');
+  },
+);
+
+it('does not enter after an otherwise valid body arrives beyond the deadline', async () => {
+  mount();
+  const button = await screen.findByRole('button', { name: 'enter' });
+  vi.useFakeTimers();
+  try {
+    const late = Promise.withResolvers<ReturnType<typeof live>>();
+    mocks.fetch.mockResolvedValueOnce({ ok: true, json: () => late.promise });
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(screen.getByRole('alert')).toHaveTextContent('已暂停访问');
+    await act(async () => { late.resolve(live()); await late.promise; });
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(screen.queryByText('owner')).not.toBeInTheDocument();
+    expect(readImpersonationState()?.operationId).toBeTruthy();
+  } finally { vi.useRealTimers(); }
 });

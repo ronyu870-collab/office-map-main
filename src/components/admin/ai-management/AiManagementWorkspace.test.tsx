@@ -5,6 +5,8 @@ const {request, readiness, deepSeekUsage}=vi.hoisted(()=>({request:vi.fn(), read
 vi.mock('@/src/services/aiManagementClient',async original=>({...await original<typeof import('@/src/services/aiManagementClient')>(),requestAiManagement:request,requestAiReadiness:readiness,requestDeepSeekUsage:deepSeekUsage}));
 vi.mock('@/src/components/SessionProvider',()=>({useAppSession:()=>({session:null,status:'unauthenticated'})}));
 vi.mock('@/src/contexts/ImpersonationContext',()=>({useImpersonation:()=>({isImpersonating:false,targetUserId:null})}));
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { ManagementConsole } from './AiManagementWorkspace';
 import { defaultConfiguration } from './ControlConfiguration';
 import { ManagementError } from '@/src/services/aiManagementClient';
@@ -121,6 +123,36 @@ const sampleUsage = () => ({
 beforeEach(()=>{readiness.mockResolvedValue(ready);deepSeekUsage.mockResolvedValue(sampleUsage());Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
 afterEach(()=>{cleanup();vi.useRealTimers();vi.clearAllMocks();Object.defineProperty(navigator,'locks',{value:undefined,configurable:true});});
 describe('AI management workspace lifecycle and safe states',()=>{
+ it('恢复紧急控制原因不恢复同意勾选，只读请求之外不得自动执行', async () => {
+  const workspace = formHarness();
+  try {
+   workspace.seed(formDraft('aiEmergency'), { reason: '复查预算变更', confirmed: true, action: 'emergency', paused: true });
+   request.mockImplementation(async (_scope, input) => {
+    if (input.action === 'read') return { ...read(), capabilities: ['operations:read', 'emergency:write'] };
+    return input.action === 'overview' ? overview() : { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 };
+   });
+   render(<ManagementConsole scope={{ ...scope, actorId: workspace.owner }} />);
+   await screen.findByText('AI 请求');
+   expect(workspace.actions).toHaveLength(0);
+   fireEvent.click(screen.getByRole('button', { name: '紧急控制' }));
+   fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+   const reason = screen.getByPlaceholderText('请填写本次紧急操作的原因');
+   await waitFor(() => expect(reason).toHaveValue('复查预算变更'));
+   const confirm = screen.getByRole('checkbox', { name: '确认变更付费调用设置' });
+   const pause = screen.getByRole('button', { name: '暂停新增付费调用' });
+   expect(confirm).not.toBeChecked();
+   expect(pause).toBeDisabled();
+   fireEvent.click(confirm);
+   expect(pause).toBeEnabled();
+   fireEvent.change(reason, { target: { value: '复查预算变更和用量' } });
+   expect(confirm).not.toBeChecked();
+   expect(pause).toBeDisabled();
+   expect(request.mock.calls.map(call => call[1].action)).toEqual(['read', 'overview', 'budget']);
+  } finally {
+   cleanup();
+   workspace.restore();
+  }
+ });
  it('shows five primary views and a separate more control, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
   render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');expect(screen.getByRole('navigation',{name:'AI 管理标签'}).querySelector('.cc-tabs')?.querySelectorAll('button')).toHaveLength(6);
   expect(screen.getByRole('button',{name:'追踪与差评复盘'})).toBeInTheDocument();

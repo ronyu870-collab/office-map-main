@@ -1,5 +1,9 @@
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import Image from 'next/image'
-import { useEffect, useRef } from 'react'
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
+import { useEffect, useRef, useState } from 'react'
 import { ImagePlus, Paperclip, Star, Trash2 } from 'lucide-react'
 import { type Material, bound, ledger, ledgerReadPath, root, send, useGuard, useOperation, useRead, useRefreshLedger } from './model'
 import s from './workspace.module.css'
@@ -18,6 +22,41 @@ export function BuildingMedia({ id, onBusyChange }: { id: string; onBusyChange?:
   useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   const attachments = materials.data?.items.filter(item => item.mime_type !== 'text/markdown')
 
+  const [editing, setEditing] = useState(false)
+  useDraftEntry('buildingMedia', target => {
+    if (target.parts[0] !== id) return false
+    setEditing(true)
+    return true
+  })
+  const start = useRef<string | null>(null)
+  const draft = useFileFormDraft({
+    form: formDraft('buildingMedia', id), enabled: editing,
+    value: { buildingId: id }, dirty: false,
+    onRecover: value => {
+      if (value.buildingId !== id) throw new Error('照片与当前楼宇不符。')
+      start.current = null
+    },
+  })
+  const upload = () => {
+    const file = draft.files[0]
+    if (!file || busy || draft.busy || draft.offered) return
+    void run(async () => {
+      const revision = await draft.prepare()
+      const form = new FormData()
+      form.set('file', file)
+      form.set('building_id', id)
+      form.set('operation_id', draft.items[0].slot)
+      await send(path, form, 'POST')
+      await draft.complete(revision)
+      setEditing(false)
+      await photos.mutate()
+    })
+  }
+  useEffect(() => {
+    if (!start.current || busy || draft.items[0]?.slot !== start.current) return
+    start.current = null
+    upload()
+  })
   function update(body: object, method: string) {
     void run(async () => {
       await send(path, body, method)
@@ -38,19 +77,40 @@ export function BuildingMedia({ id, onBusyChange }: { id: string; onBusyChange?:
             onChange={e => {
               const file = e.target.files?.[0]
               e.target.value = ''
-              if (!file) return
-              const form = new FormData()
-              form.set('file', file)
-              form.set('building_id', id)
-              update(form, 'POST')
+              if (!file || draft.items.length || draft.offered || busy) return
+              void run(async () => {
+                if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 4 * 1024 * 1024)
+                  throw new Error('请选择 4 MB 以内的外观实景照片')
+                const item = draftOriginal(file)
+                start.current = item.slot
+                draft.setItems([item])
+                setEditing(true)
+              })
             }}
           />
-          <button type="button" className={s.secondaryBtn} disabled={busy} onClick={() => input.current?.click()}>
+          {!editing && <button type="button" className={s.inlineActionBtn} disabled={busy} onClick={() => setEditing(true)}>找回未上传照片</button>}
+          <button type="button" className={s.secondaryBtn} disabled={busy || draft.offered || !!draft.items.length} onClick={() => input.current?.click()}>
             <ImagePlus size={15} aria-hidden="true" />
             上传外观实景
           </button>
         </div>
 
+        <FormDraftPanel draft={draft} />
+        {draft.items[0] && <div className={s.inlineActions}><span>{draft.items[0].name}</span>
+          <button className={s.inlineActionBtn} disabled={busy || !draft.files.length || draft.offered} onClick={upload}>
+            {busy ? '照片上传中…' : '继续上传照片'}
+          </button>
+          <button className={s.inlineActionBtn} type="button" disabled={busy || draft.offered} onClick={() => {
+            void run(async () => {
+              if (draft.cloud.identity) {
+                await draft.waitLocal()
+                await draft.currentRevision()
+                await draft.cloud.archive?.(true)
+              }
+              draft.setItems([])
+              setEditing(false)
+            })
+          }}>归档待上传照片</button></div>}
         {error && <p className={s.alertBanner} role="alert">{error}</p>}
 
         {photos.error ? (

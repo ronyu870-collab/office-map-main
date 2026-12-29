@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import type { PitchDraft } from './draft-store';
 
 // Deduplicate repeated photo slots across attachments, outline, snapshots and slides.
@@ -47,7 +48,7 @@ export async function unpackDraft(input: unknown): Promise<unknown> {
       if (length > maxExpanded) throw new RangeError('PITCH_DRAFT_SIZE');
       text += decoder.decode(value, { stream: true });
     }
-  } finally { await reader.cancel().catch(() => undefined); }
+  } finally { await withRequestTimeout(100, undefined, () => reader.cancel()).catch(() => {}); }
   const [media, json] = z.tuple([z.array(z.string().regex(/^data:image\//i)).max(1024), z.string()])
     .parse(JSON.parse(text + decoder.decode()));
   const sizes = media.map(value => new TextEncoder().encode(value).length);

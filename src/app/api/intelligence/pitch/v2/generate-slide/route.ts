@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
@@ -24,7 +25,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 80;
 const decompress = promisify(gunzip);
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/generate-slide', withPitchRequest(async context => {
   const { request } = context;
   const compressed = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === PITCH_REGENERATION_GZIP_MEDIA_TYPE;
   const body = await readBoundedBody(new Response(request.body, { headers: request.headers }),
@@ -148,4 +149,4 @@ export const POST = withPitchRequest(async context => {
     const result = errorDetails(error);
     return pitchJson(result.error, result.status);
   }
-});
+}));

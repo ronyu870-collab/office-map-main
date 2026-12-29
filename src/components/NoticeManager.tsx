@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry, useDraftTarget } from '@/src/hooks/useDraftTarget'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import { logAction } from '@/src/utils/audit';
 import { getActiveNoticeContent, getActiveNoticeSummaries, MAX_ACTIVE_NOTICES, toNoticeSummary } from '@/src/services/apiClient';
@@ -25,8 +29,9 @@ const noticeSlots = (texts: string[] = []) => Array.from({ length: MAX_ACTIVE_NO
 type EditingNotice = { notice: NoticeSummary; content?: string; dirty?: boolean };
 const abandonEdit = '公告正文已修改，放弃后首页仍显示原内容。确定放弃吗？';
 
-function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, lockRef, onDirtyChange }: {
+function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, lockRef, waitEditor, onDirtyChange }: {
   lockRef: React.RefObject<boolean>;
+  waitEditor: React.RefObject<(() => Promise<void>) | null>;
   onDirtyChange: (dirty: boolean) => void;
   editing: EditingNotice;
   adminEmail: string;
@@ -45,6 +50,22 @@ function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, l
   const { confirmDiscard } = useAdminEditProtection();
   const field = React.useRef<HTMLTextAreaElement>(null);
   const errorId = React.useId();
+  const value = { text, originalUpdatedAt: notice.updated_at };
+  const draft = useFormDraft({
+    form: formDraft('noticeEdit', notice.id), enabled: original !== undefined,
+    value, dirty, paused: conflict,
+    onRecover: recovered => {
+      if (typeof recovered.text !== 'string' || original === undefined) throw Error('请核对公告草稿。');
+      setText(recovered.text);
+      onDirtyChange(recovered.text.trim() !== original.trim());
+      if (recovered.originalUpdatedAt !== notice.updated_at) {
+        setConflict(true);
+        setError('公告已被修改。请复制草稿，关闭后核对最新公告。');
+      }
+    },
+  });
+  const { waitLocal } = draft;
+  React.useImperativeHandle(waitEditor, () => waitLocal, [waitLocal]);
 
   React.useEffect(() => {
     // The list contains a preview. Never edit or publish a truncated body.
@@ -62,16 +83,20 @@ function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, l
   }, [notice.id, original, retry]);
 
   const close = async () => {
-    if (!lockRef.current && (!dirty || await confirmDiscard(abandonEdit))) onClose();
+    if (lockRef.current || (dirty && !await confirmDiscard(abandonEdit))) return;
+    try { if (dirty) await waitLocal(); }
+    catch { setError('草稿尚未保存，请先复制正文再关闭。'); return; }
+    onClose();
   };
 
   async function save() {
     const next = text.trim();
-    if (!dirty || !next || lockRef.current || conflict) return;
+    if (!dirty || !next || lockRef.current || conflict || draft.busy || draft.offered) return;
     lockRef.current = true;
     setSaving(true);
     setError('');
     try {
+      const revision = draft.cloud.identity ? await draft.prepare(value) : null;
       // Match the version the editor actually opened, including active status.
       // Updating the same row keeps its id and works at the three-notice limit.
       const { data, error } = await supabase.from('notices')
@@ -79,13 +104,15 @@ function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, l
         .eq('id', notice.id).eq('is_active', true).eq('updated_at', notice.updated_at)
         .select('id,content,updated_at,updated_by').maybeSingle();
       if (error) throw error;
-      if (!data || data.id !== notice.id) {
+      if (!data || data.id !== notice.id || data.content !== next ||
+        !Number.isFinite(Date.parse(data.updated_at)) || Date.parse(data.updated_at) === Date.parse(notice.updated_at)) {
         setConflict(true);
         setError('公告已被修改或下架。请先复制当前正文，再关闭窗口核对最新内容。');
         onConflict();
         return;
       }
-      logAction(adminEmail, 'UPDATE_NOTICE', { id: notice.id, content: next.slice(0, 50) });
+      await draft.complete(revision);
+      logAction(adminEmail, 'UPDATE_NOTICE', { notice_id: notice.id });
       onSaved(toNoticeSummary(data));
     } catch (cause) {
       setError(businessError(cause, '公告暂时无法保存，已保留修改，请重试。'));
@@ -98,13 +125,14 @@ function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, l
   return <Dialog open title="编辑已发布公告" size="md" dismissible={!saving}
     onOpenChange={open => { if (!open) void close(); }} footer={<>
       <Button variant="secondary" onClick={() => void close()} disabled={saving}>取消</Button>
-      <Button onClick={() => void save()} disabled={!dirty || !text.trim() || conflict} loading={saving} loadingLabel="保存中…">保存并更新首页</Button>
+      <Button onClick={() => void save()} disabled={!dirty || !text.trim() || conflict || draft.offered || draft.busy} loading={saving} loadingLabel="保存中…">保存并更新首页</Button>
     </>}>
     {original === undefined ? readError
       ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-800">正文暂时无法读取
         <Button variant="secondary" onClick={() => { setReadError(false); setRetry(count => count + 1); }}>重试读取正文</Button>
       </div>
       : <p role="status" className="text-sm">正在读取正文…</p> : <>
+      <FormDraftPanel draft={draft} />
       <label className="grid gap-2 text-sm text-[var(--cd-color-text-primary)]">公告正文
         <textarea ref={field} value={text} rows={6} onChange={event => {
           const next = event.target.value;
@@ -152,11 +180,23 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     writeNoticeDrafts(draftStorageKey, next.map(draft => draft.text));
   }, [draftStorageKey]);
 
+  const target = useDraftTarget();
+  const [composing, setComposing] = React.useState(dirty);
+  const waitEditor = React.useRef<(() => Promise<void>) | null>(null);
+  const value = { slots: drafts.map(draft => draft.text) };
+  const cloud = useFormDraft({
+    form: formDraft('notice'), enabled: composing || dirty || target?.form === 'notice', value, dirty, matchLoaded: true,
+    onRecover: ({ slots }) => {
+      if (!Array.isArray(slots) || slots.length > MAX_ACTIVE_NOTICES || slots.some(text => typeof text !== 'string')) throw Error('请核对公告草稿。');
+      updateDrafts(noticeSlots(slots));
+    },
+  });
+  const { waitLocal, cloud: { identity } } = cloud;
   React.useEffect(() => {
     // A visible draft and an open editor leave together. Do not discard either
     // of them while a separate confirmation could still prevent navigation.
     if (!dirty && !editing?.dirty) return;
-    return register(draftGuard.current, async () => {
+    const unregister = register(draftGuard.current, async () => {
       if (mutationInFlight.current) return false;
       const hasDrafts = latestDrafts.current.slice(0, emptySlots).some(draft => draft.text.trim());
       if (!hasDrafts && !editing?.dirty) return true;
@@ -164,11 +204,22 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
         ? '离开会同时放弃公告正文修改和未发布的公告草稿。确定离开吗？'
         : '还有未发布的公告草稿。确定放弃当前草稿并离开吗？';
       if (!await confirmDiscard(message)) return false;
-      if (hasDrafts) updateDrafts(latestDrafts.current.map((draft, index) => index < emptySlots ? { ...draft, text: '' } : draft));
+      try {
+        await Promise.all([hasDrafts && waitLocal(), editing?.dirty && waitEditor.current?.()]);
+      } catch { return false; }
+      // Preserve recoverable cloud drafts. Discard only the visible legacy slots.
+      if (hasDrafts && !identity) updateDrafts(latestDrafts.current.map((draft, index) => index < emptySlots ? { ...draft, text: '' } : draft));
       if (editing?.dirty) setEditing(null);
       return true;
     });
-  }, [dirty, editing?.dirty, register, confirmDiscard, updateDrafts, emptySlots]);
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!editing?.dirty && !latestDrafts.current.slice(0, emptySlots).some(draft => draft.text.trim())) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => { unregister(); window.removeEventListener('beforeunload', warnBeforeUnload); };
+  }, [dirty, editing?.dirty, register, confirmDiscard, updateDrafts, emptySlots, waitLocal, identity]);
 
   const showToast = (msg: string, ok = true, draftId?: number) => {
     if (!mounted.current) return;
@@ -237,7 +288,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   };
 
   const handlePublish = async (draftId: number) => {
-    if (mutationInFlight.current || loading || listError || !notices) return;
+    if (mutationInFlight.current || loading || listError || !notices || cloud.busy || cloud.offered) return;
     const content = drafts.find(draft => draft.id === draftId)?.text.trim();
     if (!content) { showToast('公告内容不能为空', false, draftId); return; }
     if (notices.length >= MAX_ACTIVE_NOTICES) {
@@ -247,12 +298,17 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     mutationInFlight.current = true;
     setSaving(draftId);
     try {
+      const revision = cloud.cloud.identity ? await cloud.prepare(value) : null;
       const published = await publishNotice(content, adminEmail);
-      logAction(adminEmail, 'UPDATE_NOTICE', { content: content.slice(0, 50) });
+      logAction(adminEmail, 'UPDATE_NOTICE', { notice_id: published.id });
       if (!mounted.current) return;
       // Compact the remaining drafts before the number of visible slots shrinks.
       const blankDraft = { id: nextDraftId.current++, text: '' };
-      updateDrafts([...latestDrafts.current.filter(draft => draft.id !== draftId), blankDraft]);
+      const remaining = () => [...latestDrafts.current.filter(draft =>
+        draft.id !== draftId || draft.text.trim() !== content), blankDraft].slice(0, MAX_ACTIVE_NOTICES);
+      if (!remaining().some(item => item.text)) await cloud.complete(revision);
+      if (!mounted.current) return;
+      updateDrafts(remaining());
       setNotices(current => [...(current ?? []).filter(notice => notice.id !== published.id), toNoticeSummary(published)].slice(0, MAX_ACTIVE_NOTICES));
       showToast('公告已发布');
       await fetchNotices();
@@ -272,7 +328,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     setDeleting(true);
     try {
       await deactivateNotice(notice.id);
-      logAction(adminEmail, 'DELETE_NOTICE', { content: notice.contentPreview.slice(0, 50) });
+      logAction(adminEmail, 'DELETE_NOTICE', { notice_id: notice.id });
       if (!mounted.current) return;
       if (detailRequest.current?.id === notice.id) detailRequest.current.controller.abort();
       setDetail(current => current?.id === notice.id ? null : current);
@@ -289,8 +345,10 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     }
   };
 
-  const setDraft = (id: number, text: string) =>
+  const setDraft = (id: number, text: string) => {
+    setComposing(true);
     updateDrafts(latestDrafts.current.map(draft => draft.id === id ? { id, text } : draft));
+  };
 
   const actionsDisabled = saving !== null || deleting || loading || listError || !!editing || !!deleteTarget;
   const openEditor = (notice: NoticeSummary) => {
@@ -299,6 +357,13 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     closeDetail();
     setEditing({ notice, content });
   };
+  useDraftEntry('noticeEdit', request => {
+    if (actionsDisabled || mutationInFlight.current) return false;
+    const notice = notices?.find(row => row.id === request.parts[0]);
+    if (!notice) return false;
+    openEditor(notice);
+    return true;
+  });
   const noticeSaved = (updated: NoticeSummary) => {
     if (!mounted.current) return;
     setNotices(rows => rows?.map(row => row.id === updated.id ? updated : row) ?? null);
@@ -310,7 +375,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   return (
     <div className="relative w-full space-y-4">
       {editing && <EditNoticeDialog editing={editing} adminEmail={adminEmail} onClose={() => setEditing(null)}
-        lockRef={mutationInFlight} onDirtyChange={changed => setEditing({ ...editing, dirty: changed })}
+        lockRef={mutationInFlight} waitEditor={waitEditor} onDirtyChange={changed => setEditing({ ...editing, dirty: changed })}
         onSaved={noticeSaved} onConflict={() => void fetchNotices()} />}
       {deleteTarget && <Dialog open title="删除公告" size="sm" dismissible={!deleting}
         onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}
@@ -397,6 +462,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
             );
           })}
 
+          <FormDraftPanel draft={cloud} />
           {/* ── 空槽（可新增） ── */}
           {drafts.slice(0, emptySlots).map((draft, index) => {
             return (
@@ -406,6 +472,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                 </p>
                 <textarea
                   aria-label={`公告草稿 ${index + 1}`}
+                  onFocus={() => setComposing(true)}
                   value={draft.text}
                   disabled={saving === draft.id}
                   onChange={e => setDraft(draft.id, e.target.value)}
@@ -418,7 +485,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                     size="sm"
                     className="min-h-11 sm:min-h-8 pointer-coarse:min-h-11"
                     onClick={() => handlePublish(draft.id)}
-                    disabled={actionsDisabled || !draft.text.trim()}
+                    disabled={actionsDisabled || cloud.busy || cloud.offered || !draft.text.trim()}
                   >
                     {saving === draft.id ? '发布中...' : '发布公告'}
                   </Button>

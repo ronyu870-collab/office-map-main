@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -381,4 +383,28 @@ it('uses the saved revision, updates the card and keeps the same project on both
   expect(card).toHaveAccessibleDescription('交付检查 估计进度 85%');
   expect(fetchRoadmap.mock.calls[1][1].method).toBe('PATCH');
   expect(JSON.parse(fetchRoadmap.mock.calls[1][1].body)).toMatchObject({ expected_revision: previous, project_id: 'pitch-ppt', progress: 85 });
+});
+
+it('查看路线图不查草稿，编辑时同时恢复阶段状态、进度、工作重点和基准版本', async () => {
+  const ws = formHarness();
+  try {
+    const { ProjectManagementModal } = await import('./ProjectManagementModal');
+    const id = 'pitch-ppt';
+    const revision = crypto.randomUUID();
+    const save = vi.fn();
+    const data = { ...initialData.projects, [id]: { ...initialData.projects[id], overrideRevision: revision } };
+    ws.seed(formDraft('roadmap', id), { status: '核对交付', progress: '85', focus: '检查关键交付文件', base: revision });
+    const view = render(<ProjectManagementModal id={id} station={initialData.stations.find(station => station.projects.includes(id))!}
+      projects={data} inputs={[]} opener={document.createElement('button')} onSelect={vi.fn()} onClose={vi.fn()} onSave={save} />);
+    const edit = await screen.findByRole('button', { name: '编辑状态' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(edit);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText('状态', { exact: true })).toHaveValue('核对交付');
+    expect(screen.getByRole('spinbutton')).toHaveValue(85);
+    expect(screen.getByLabelText('阶段重点')).toHaveValue('检查关键交付文件');
+    expect(screen.getByRole('button', { name: '保存状态' })).toBeEnabled();
+    expect(save).not.toHaveBeenCalled();
+    view.unmount();
+  } finally { ws.restore(); }
 });

@@ -1,4 +1,5 @@
 /** Client events are supplementary observations; critical evidence lives in trusted transactions. */
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { supabase } from '../services/supabaseClient';
 import { getOrCreateDeviceId } from '../services/deviceIdentity';
@@ -6,7 +7,7 @@ import { getSessionIdFromAccessToken } from './authSession';
 import { AUDIT_ORIGIN_SCHEMA_VERSION, isAuditOriginCurrent } from './auditOrigin';
 import { auditPolicyGate } from './auditPolicy';
 import { auditDefinition, AUDIT_SCHEMA_VERSION } from './auditRegistry';
-import { sanitizeAuditPayload, sanitizeAuditDetails } from './auditSanitizer';
+import { auditSummaryLabel, isTourAudit, isDraftAudit, sanitizeAuditPayload, sanitizeAuditDetails, sanitizeAuditText } from './auditSanitizer';
 import { subscribeSupabaseMutations, setSupabaseMutationOrigin, type SupabaseMutationNotice } from './auditMutationBridge';
 const DB_NAME = 'colliers-audit-outbox-v1';
 const STORE_NAME = 'events';
@@ -16,6 +17,7 @@ const MAX_BACKOFF_MS = 60_000;
 const MAX_OUTBOX_EVENTS = 1500;
 const MAX_BUFFER_EVENTS = 200;
 const MAX_BATCH_BYTES = 30 * 1024;
+const STORAGE_TIMEOUT_MS = 3000;
 const AUTHORITY_OWNED_AUTH_ACTIONS = new Set(['LOGIN', 'LOGIN_FAILED', 'LOGOUT']);
 export interface AuditEvent {
   event_id: string;
@@ -50,9 +52,18 @@ let initialized = false;
 let contextRevision = 0;
 let currentAuditContext: AuditSessionContext | null = null;
 const pending: AuditEvent[] = [];
-const health = { stored: 0, acknowledged: 0, discarded: 0, stale: 0, storageFailures: 0, retries: 0, pressureDrops: 0, criticalSupplementDrops: 0, missingOrigin: 0 };
+// Only an initial page/module visit may predate an identified login. Bound observations are
+// scoped to the user whose session is resolving. A logout closes that window synchronously.
+let initializingUser: string | null | undefined;
+const initializing: { user?: string; event: AuditInput }[] = [];
+export function beginAuditSession(userId: string) {
+  if ((currentAuditContext && currentAuditContext.userId !== userId)
+      || (initializingUser && initializingUser !== userId)) clearAuditSessionContext();
+  initializingUser = userId;
+}
+const health = { malformed: 0, stored: 0, acknowledged: 0, discarded: 0, stale: 0, storageFailures: 0, retries: 0, pressureDrops: 0, criticalSupplementDrops: 0, missingOrigin: 0 };
 /** Local diagnostic snapshot, read only on demand by authorized admin UI. Never polled on normal routes. */
-export function getAuditQueueHealth() { return { ...health, buffered: pending.length, failureCount, isFlushing }; }
+export function getAuditQueueHealth() { return { ...health, buffered: pending.length, initializing: initializing.length, failureCount, isFlushing }; }
 function createEventId(): string { return crypto.randomUUID(); }
 function isAuthorityOwnedAuthAction(action: string) { return AUTHORITY_OWNED_AUTH_ACTIONS.has(action.trim().toUpperCase()); }
 export function setAuditSessionContext(params: { userId: string; accessToken?: string | null; authSessionId?: string | null }): void {
@@ -61,12 +72,24 @@ export function setAuditSessionContext(params: { userId: string; accessToken?: s
   if (currentAuditContext?.userId === params.userId && currentAuditContext.authSessionId === authSessionId) return;
   contextRevision += 1;
   auditPolicyGate.reset();
-  currentAuditContext = { userId: params.userId, authSessionId, deviceId: getOrCreateDeviceId() };
+  let deviceId: string | null = null;
+  try { deviceId = getOrCreateDeviceId(); } catch { health.storageFailures++; }
+  currentAuditContext = { userId: params.userId, authSessionId, deviceId };
   setSupabaseMutationOrigin({userId:params.userId,authSessionId});
+  initializingUser = params.userId;
+  const delayed = initializing.splice(0);
+  for (const item of delayed) {
+    if (item.user && item.user !== params.userId) { health.stale++; continue; }
+    logAuditEvent(item.event);
+  }
+  if (delayed.length) void flushAuditLogs();
 }
 export function clearAuditSessionContext(): void {
   contextRevision += 1;
   currentAuditContext = null;
+  initializingUser = null;
+  health.stale += initializing.length;
+  initializing.length = 0;
   setSupabaseMutationOrigin(null);
   auditPolicyGate.reset();
   if (flushTimer) clearTimeout(flushTimer);
@@ -84,23 +107,53 @@ export async function refreshAuditSessionContext(expectedUserId?: string): Promi
   ensureInit(); scheduleFlush();
 }
 export async function ensureAuditSessionContext(userId: string): Promise<void> {
+  beginAuditSession(userId);
   if (currentAuditContext?.userId !== userId) await refreshAuditSessionContext(userId);
 }
 function getDatabase(): Promise<IDBDatabase> {
   if (databasePromise) return databasePromise;
-  databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
+  databasePromise = withRequestTimeout(STORAGE_TIMEOUT_MS, undefined, signal => new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
+    let blocked = false;
     request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'event_id' });
+      try {
+        if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'event_id' });
+      } catch (error) { reject(error); }
     };
     request.onsuccess = () => {
-      request.result.onversionchange = () => { request.result.close(); databasePromise = null; };
-      resolve(request.result);
+      const db = request.result;
+      if (blocked || signal.aborted) { db.close(); return; }
+      db.onversionchange = () => { db.close(); databasePromise = null; };
+      db.onclose = () => { databasePromise = null; };
+      resolve(db);
     };
     request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('AUDIT_STORAGE_BLOCKED'));
-  }).catch(error => { databasePromise = null; throw error; });
+    request.onblocked = () => { blocked = true; reject(new Error('AUDIT_STORAGE_BLOCKED')); };
+  })).catch(error => { databasePromise = null; throw error; });
   return databasePromise;
+}
+
+// A browser may grant open() but stall a transaction indefinitely. Read keys and
+// values in one snapshot, and only count an operation after transaction commit.
+async function storageTransaction<T>(
+  mode: IDBTransactionMode, prepare: (store: IDBObjectStore, fail: (error: unknown) => void) => () => T,
+): Promise<T> {
+  const db = await getDatabase();
+  return withRequestTimeout(STORAGE_TIMEOUT_MS, undefined, signal => new Promise<T>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, mode);
+    const fail = (error: unknown) => {
+      try { tx.abort(); } catch { /* Already inactive. */ }
+      reject(error);
+    };
+    signal.addEventListener('abort', () => fail(signal.reason), {once:true});
+    tx.onabort = tx.onerror = () => reject(tx.error);
+    try {
+      const read = prepare(tx.objectStore(STORE_NAME), fail);
+      tx.oncomplete = () => {
+        try { resolve(read()); } catch (error) { reject(error); }
+      };
+    } catch (error) { fail(error); }
+  }));
 }
 /** One capacity read and one atomic transaction for a burst, including concurrent tabs. A observations are never capacity-dropped. */
 async function savePending(): Promise<void> {
@@ -111,23 +164,21 @@ async function savePending(): Promise<void> {
   const events = pending.splice(0, MAX_BUFFER_EVENTS);
   saving = (async () => {
     try {
-      const db = await getDatabase();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
+      const saved = await storageTransaction('readwrite', (store, fail) => {
         const count = store.count();
         let written = 0; let dropped = 0;
         count.onsuccess = () => {
-          let size = count.result;
-          for (const event of events) {
-            if (size >= MAX_OUTBOX_EVENTS && auditDefinition(event.action_type).tier !== 'A') { dropped++; continue; }
-            store.put(event); size++; written++;
-          }
+          try {
+            let size = count.result;
+            for (const event of events) {
+              if (size >= MAX_OUTBOX_EVENTS && auditDefinition(event.action_type).tier !== 'A') { dropped++; continue; }
+              store.put(event); size++; written++;
+            }
+          } catch (error) { fail(error); }
         };
-        tx.oncomplete = () => { health.stored += written; health.pressureDrops += dropped; resolve(); };
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
+        return () => ({written, dropped});
       });
+      health.stored += saved.written; health.pressureDrops += saved.dropped;
       scheduleFlush();
     } catch {
       health.storageFailures++;
@@ -142,21 +193,18 @@ async function savePending(): Promise<void> {
   })();
   await saving; saving = null;
 }
-async function getBatch(): Promise<AuditEvent[]> {
-  const db = await getDatabase();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction(STORE_NAME).objectStore(STORE_NAME).getAll(null, BATCH_SIZE);
-    request.onsuccess = () => resolve(request.result as AuditEvent[]);
-    request.onerror = () => reject(request.error);
+async function getBatch() {
+  return storageTransaction('readonly', store => {
+    const keys = store.getAllKeys(null, BATCH_SIZE);
+    const values = store.getAll(null, BATCH_SIZE);
+    return () => keys.result.map((key, index) => ({key, value: values.result[index] as unknown}));
   });
 }
-async function removeEvents(ids: string[]): Promise<void> {
+async function removeEvents(ids: IDBValidKey[]): Promise<void> {
   if (!ids.length) return;
-  const db = await getDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    for (const id of ids) tx.objectStore(STORE_NAME).delete(id);
-    tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);
+  await storageTransaction('readwrite', store => {
+    for (const id of ids) store.delete(id);
+    return () => undefined;
   });
 }
 function scheduleFlush(delay = FLUSH_DELAY_MS): void {
@@ -176,16 +224,43 @@ function ensureInit(): void {
   window.addEventListener('online', () => { if (!flushTimer) scheduleFlush(0); });
 }
 type AuditInput = Omit<AuditEvent, 'event_id' | 'occurred_at' | 'client_device_id' | 'origin_schema_version' | 'origin_user_id' | 'origin_auth_session_id'> & Partial<Pick<AuditEvent, 'occurred_at'>>;
-/** Snapshot origin synchronously. Never discover an identity after the event happened. */
-export function logAuditEvent(event: AuditInput): void {
+function sanitizedObservation(event: AuditInput, action: string): AuditInput {
+  const draft = isDraftAudit(action, event.target_table);
+  const summary = auditSummaryLabel(action, event.target_table, event.module);
+  const details = sanitizeAuditDetails(draft ? 'DRAFT_EVENT' : isTourAudit(action, event.target_table) ? 'PITCH_TOUR' : action, snapshotAuditValue(event.details || {}), event.module);
+  const snapshot = (data?: Record<string, unknown>) => !summary && data
+    ? sanitizeAuditPayload(snapshotAuditValue(data)) as Record<string, unknown> : undefined;
+  return {
+    action_type: action, details, occurred_at: event.occurred_at || new Date().toISOString(),
+    module: draft ? 'drafts' : sanitizeAuditText(event.module)?.slice(0, 100),
+    page_url: summary ? undefined : sanitizeAuditText(event.page_url?.split(/[?#]/)[0]) ?? undefined,
+    target_table: draft ? 'workspace_drafts' : sanitizeAuditText(event.target_table)?.slice(0, 100),
+    target_id: draft && !/^[0-9a-f-]{36}$/i.test(event.target_id || '') ? undefined : sanitizeAuditText(event.target_id)?.slice(0, 200),
+    target_name: summary ?? sanitizeAuditText(event.target_name)?.slice(0, 500),
+    old_values: snapshot(event.old_values), new_values: snapshot(event.new_values),
+    error_message: summary ? undefined : sanitizeAuditText(event.error_message) ?? undefined, duration_ms: event.duration_ms,
+  };
+}
+
+export function logAuditEvent(event: AuditInput, expectedUser?: string): void {
   if (typeof window === 'undefined') return;
   try {
     if (isImpersonationReadOnly()) return;
     const actionType = event.action_type.slice(0,100).trim().toUpperCase();
     if (isAuthorityOwnedAuthAction(actionType)) return;
-    if (!auditPolicyGate.shouldRecord(actionType, event.details || {})) return;
+    if (auditDefinition(actionType).tier === 'C') return;
     const context = currentAuditContext;
-    if (!context) { health.missingOrigin++; return; }
+    if (!context) {
+      const user = expectedUser || initializingUser || undefined;
+      const initialVisit = initializingUser === undefined && ['PAGE_VIEW', 'ENTER_MODULE'].includes(actionType);
+      if (!initialVisit && !user) { health.missingOrigin++; return; }
+      if (initializing.length >= MAX_BUFFER_EVENTS) { health.pressureDrops++; return; }
+      initializing.push({ user, event: sanitizedObservation(event, actionType) });
+      return;
+    }
+    if (expectedUser && expectedUser !== context.userId) { health.stale++; return; }
+    const snapshot = sanitizedObservation(event, actionType);
+    if (!auditPolicyGate.shouldRecord(actionType, snapshot.details)) return;
     if (pending.length >= MAX_BUFFER_EVENTS) {
       const expendable=auditDefinition(actionType).tier==='A'?pending.findIndex(item=>auditDefinition(item.action_type).tier!=='A'):-1;
       health.pressureDrops++;
@@ -193,10 +268,8 @@ export function logAuditEvent(event: AuditInput): void {
       pending.splice(expendable,1);
     }
     ensureInit();
-    pending.push({ request_source:'frontend',module:event.module?.slice(0,100),page_url:event.page_url?.slice(0,500),
-      target_table:event.target_table?.slice(0,100),target_id:event.target_id?.slice(0,200),target_name:event.target_name?.slice(0,500),
-      error_message:event.error_message?.slice(0,1000),duration_ms:event.duration_ms,
-      details:snapshotAuditValue(event.details),old_values:event.old_values?snapshotAuditValue(event.old_values):undefined,new_values:event.new_values?snapshotAuditValue(event.new_values):undefined, action_type: actionType, event_id: createEventId(), occurred_at: event.occurred_at?.slice(0,40) || new Date().toISOString(),
+    pending.push({ ...snapshot, request_source: 'frontend', event_id: createEventId(),
+      occurred_at: snapshot.occurred_at!.slice(0, 40),
       client_device_id: context.deviceId || undefined, origin_schema_version: AUDIT_ORIGIN_SCHEMA_VERSION,
       origin_user_id: context.userId, origin_auth_session_id: context.authSessionId });
     if (!saveTimer) saveTimer = setTimeout(() => { void savePending(); }, 20);
@@ -218,13 +291,42 @@ function snapshotAuditValue(value: Record<string, unknown>): Record<string, unkn
   };
   return (visit(value,0)||{}) as Record<string,unknown>;
 }
-function boundedEvent(event: AuditEvent): AuditEvent {
-  const bounded = (value: unknown): Record<string, unknown> => {
-    const sanitized = sanitizeAuditPayload(value) as Record<string, unknown>;
-    return JSON.stringify(sanitized || {}).length > 2000 ? { _truncated: true } : sanitized;
-  };
-  return { ...event,action_type:event.action_type.slice(0,100),module:event.module?.slice(0,100),target_table:event.target_table?.slice(0,100),error_message:event.error_message?.slice(0,1000),client_device_id:event.client_device_id?.slice(0,100), target_name:event.target_name?.slice(0,500),target_id:event.target_id?.slice(0,200),page_url:event.page_url?.slice(0,500),user_agent:undefined, details: { ...sanitizeAuditDetails(event.action_type,bounded(event.details),event.module), _schema_version: AUDIT_SCHEMA_VERSION, _evidence: 'client_reported' },
-    old_values: bounded(event.old_values), new_values: bounded(event.new_values) };
+/** Treat persisted browser data as an old, untrusted schema. Keep the original
+ * ID and origin or discard the malformed observation. Never spread a stored
+ * object into a request, even when its unknown fields are individually small.
+ */
+function boundedEvent(key: IDBValidKey, row: unknown): AuditEvent | null {
+  try {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const event = row as Partial<AuditEvent>;
+    if (typeof key !== 'string' || !key || key.length > 100 || key !== event.event_id
+        || typeof event.action_type !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(event.action_type)
+        || isAuthorityOwnedAuthAction(event.action_type)
+        || typeof event.origin_user_id !== 'string' || typeof event.origin_auth_session_id !== 'string'
+        || typeof event.origin_schema_version !== 'number') return null;
+    const text = (value: unknown, limit: number) => typeof value === 'string' ? value.slice(0,limit) : undefined;
+    const bounded = (value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+      const copy = snapshotAuditValue(value as Record<string, unknown>);
+      return JSON.stringify(copy).length > 2000 ? {_truncated:true} : copy;
+    };
+    const summary = sanitizedObservation({
+      action_type:event.action_type, details:bounded(event.details),
+      module:text(event.module,100), target_table:text(event.target_table,100),
+      target_id:text(event.target_id,200), target_name:text(event.target_name,500),
+      page_url:text(event.page_url,500), error_message:text(event.error_message,1000),
+      old_values:bounded(event.old_values), new_values:bounded(event.new_values),
+      duration_ms:typeof event.duration_ms === 'number' && Number.isFinite(event.duration_ms) ? event.duration_ms : undefined,
+    }, event.action_type);
+    return {
+      ...summary, event_id:key, request_source:'frontend',
+      occurred_at:text(event.occurred_at,40) || new Date().toISOString(),
+      client_device_id:text(event.client_device_id,100),
+      origin_user_id:event.origin_user_id, origin_auth_session_id:event.origin_auth_session_id,
+      origin_schema_version:event.origin_schema_version,
+      details:{...summary.details, _schema_version:AUDIT_SCHEMA_VERSION, _evidence:'client_observed'},
+    };
+  } catch { return null; }
 }
 /** Lifecycle only. HTTP success is insufficient; remove only explicit, in-batch acknowledgements. */
 export async function flushAuditLogs(): Promise<void> {
@@ -234,30 +336,56 @@ export async function flushAuditLogs(): Promise<void> {
   flushTimer = null;
   isFlushing = true;
   try {
+    const revision = contextRevision;
     await savePending();
     const events = await getBatch();
-    if (!events.length) { failureCount = 0; return; }
-    const revision = contextRevision;
-    const { data: { session } } = await supabase.auth.getSession();
     if (revision !== contextRevision) { scheduleFlush(); return; }
-    if (!session?.access_token || !session.user?.id) { queueFlushAfterFailure(); return; }
+    if (!events.length) { failureCount = 0; return; }
+    const malformed: IDBValidKey[] = [];
+    const valid: AuditEvent[] = [];
+    for (const {key,value} of events) {
+      const event = boundedEvent(key,value);
+      if (!event) malformed.push(key);
+      else valid.push(event);
+    }
+    await removeEvents(malformed); health.malformed += malformed.length;
+    if (!valid.length) {
+      // Progress is guaranteed here: this entire page was removed at commit.
+      if (events.length === BATCH_SIZE) scheduleFlush(FLUSH_DELAY_MS);
+      return;
+    }
+    if (revision !== contextRevision) { scheduleFlush(); return; }
+    const { data: { session } } = await withRequestTimeout(10_000, undefined, () => supabase.auth.getSession());
+    if (revision !== contextRevision) { scheduleFlush(); return; }
+    if (!session?.user?.id) { queueFlushAfterFailure(); return; }
     const sessionId = getSessionIdFromAccessToken(session.access_token);
     if (!sessionId) { queueFlushAfterFailure(); return; }
-    const current = events.filter(event => isAuditOriginCurrent(event, session.user.id, sessionId));
-    const stale = events.filter(event => !isAuditOriginCurrent(event, session.user.id, sessionId));
+    const current = valid.filter(event => isAuditOriginCurrent(event, session.user.id, sessionId));
+    const stale = valid.filter(event => !isAuditOriginCurrent(event, session.user.id, sessionId));
     await removeEvents(stale.map(event => event.event_id)); health.stale += stale.length;
+    if (revision !== contextRevision) { scheduleFlush(); return; }
     const batch: AuditEvent[] = [];
+    const encoder = new TextEncoder();
+    let bytes = encoder.encode('{"events":[]}').byteLength;
     for (const event of current) {
-      const next = boundedEvent(event);
-      if (new TextEncoder().encode(JSON.stringify({ events: [...batch, next] })).byteLength > MAX_BATCH_BYTES) break;
-      batch.push(next);
+      const size = encoder.encode(JSON.stringify(event)).byteLength + (batch.length ? 1 : 0);
+      if (bytes + size > MAX_BATCH_BYTES) break;
+      bytes += size;
+      batch.push(event);
     }
-    if (!batch.length) { if (events.length === BATCH_SIZE) scheduleFlush(0); return; }
-    const response = await fetch('/api/audit-events', { method: 'POST',
+    if (!batch.length) {
+      if (current.length) queueFlushAfterFailure();
+      else if (events.length === BATCH_SIZE) scheduleFlush(FLUSH_DELAY_MS);
+      return;
+    }
+    const result = await withRequestTimeout(10_000, undefined, async signal => {
+      if (revision !== contextRevision || isImpersonationReadOnly()) throw new Error('AUDIT_CONTEXT_CHANGED');
+      const response = await fetch('/api/audit-events', { method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-      body: JSON.stringify({ events: batch }), keepalive: true, signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) { queueFlushAfterFailure(); return; }
-    const result = await response.json();
+        body: JSON.stringify({ events: batch }), keepalive: true, signal });
+      if (!response.ok) throw new Error('AUDIT_DELIVERY_FAILED');
+      return response.json();
+    });
     const submitted = new Set(batch.map(event => event.event_id));
     const ids = (value: unknown): string[] => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && submitted.has(id)) : [];
     const accepted = ids(result.accepted_event_ids); const discarded = ids(result.discarded_event_ids);
@@ -274,7 +402,10 @@ function handleAutomaticMutation(notice: SupabaseMutationNotice): void {
   // This is an observation, never database proof. No time-window de-duplication of distinct requests.
   if ('origin' in notice && (!notice.origin || notice.origin.userId!==currentAuditContext?.userId || notice.origin.authSessionId!==currentAuditContext.authSessionId)) return;
   const page = window.location.pathname;
-  logAuditEvent({ action_type: 'CLIENT_MUTATION_OBSERVED', details: { table: notice.target, operation: notice.operation,
+  const action_type = notice.status === 0 ? 'CLIENT_MUTATION_UNCONFIRMED' :
+    notice.status === 401 || notice.status === 403 ? 'CLIENT_ACCESS_DENIED' :
+    notice.status >= 400 ? 'CLIENT_MUTATION_FAILED' : 'CLIENT_MUTATION_OBSERVED';
+  logAuditEvent({ action_type, details: { table: notice.target, operation: notice.operation,
     http_status: notice.status, coverage: 'automatic_fallback', outcome: 'observed' }, request_source: 'frontend',
     module: page.split('/')[1] || 'home', page_url: page, target_table: notice.kind === 'table' ? notice.target : undefined,
     target_name: notice.kind === 'rpc' ? notice.target : undefined, occurred_at: notice.occurredAt });
@@ -282,6 +413,10 @@ function handleAutomaticMutation(notice: SupabaseMutationNotice): void {
 if (typeof window !== 'undefined') subscribeSupabaseMutations(handleAutomaticMutation);
 /** 兼容已有调用；身份由服务端 JWT 决定，userId 不再直接写入数据库。 */
 export function logAction(_userId: string | undefined, actionType: string, details: Record<string, unknown> = {}): void {
+  try { recordLegacyAction(actionType, details); }
+  catch { health.storageFailures++; }
+}
+function recordLegacyAction(actionType: string, details: Record<string, unknown>) {
   if (isAuthorityOwnedAuthAction(actionType)) {
     if (actionType.trim().toUpperCase() === 'LOGIN') void refreshAuditSessionContext().catch(() => {});
     return;
@@ -313,5 +448,5 @@ export function logAction(_userId: string | undefined, actionType: string, detai
 /** 兼容接口仅安排辅助观察发送；A 类可靠性由可信事务／服务端负责。 */
 export async function logActionImmediate(userId: string | undefined, actionType: string, details: Record<string, unknown> = {}): Promise<void> {
   logAction(userId, actionType, details);
-  scheduleFlush(0);
+  try { scheduleFlush(0); } catch { health.storageFailures++; }
 }

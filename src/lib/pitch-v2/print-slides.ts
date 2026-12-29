@@ -1,5 +1,6 @@
 import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { PDFDocument } from 'pdf-lib';
+import { preservePrintedChinese } from './pdf-text';
 import { pitchChartPointColor, stackedLegendColors } from './commercial-graphics';
 import { boxStyle, displaySize, slideTextLayout } from './slide-style';
 import { pitchTextRuns, plainPitchText } from './emphasis';
@@ -180,6 +181,7 @@ async function printPages(pages: AsyncIterable<string>, title: string, language?
     if (!count) return;
     const batch = await PDFDocument.load(await print(html));
     if (batch.getPageCount() !== count) throw Error('PITCH_PRINT_PAGINATION');
+    preservePrintedChinese(batch, html);
     const copies = await doc.copyPages(batch, batch.getPageIndices());
     for (const page of copies) {
       page.setSize(pitchCanvas.width, pitchCanvas.height);

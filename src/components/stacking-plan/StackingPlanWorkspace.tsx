@@ -1,6 +1,11 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { editSteps, readSteps, type LeaseStepInput } from '@/src/lib/stacking-plan/leaseSteps';
 import Link from 'next/link';
 import { brokerReturn, mapBuildingHref } from '@/src/lib/broker/links';
 import { useUnsavedNavigation } from '@/src/lib/broker/useUnsavedNavigation';
@@ -124,7 +129,9 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
   const revealOverviewUnit = useRef(false);
   const closeAnimation = useRef<Animation | null>(null);
   const [closingUnit, setClosingUnit] = useState(false);
+  const [editRevision, setEditRevision] = useState(0);
   const [edit, setEdit] = useState({
+    steps: [] as LeaseStepInput[],
     tenant_name: '', occupancy_status: 'unknown' as OccupancyStatus, area_sqm: '', notes: '',
   });
   function reload() {
@@ -212,7 +219,21 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
     [floors, unitList, filter, search]);
   const selected = unitList.find(s => s.id === selectedId) ?? null;
   const modalDrawerOpen = mobileDrawer && selected !== null;
-  const dirty = Boolean(isEditing && selected && (edit.tenant_name !== (selected.tenant_name ?? '') || edit.occupancy_status !== selected.occupancy_status || edit.area_sqm !== (selected.area_sqm === null ? '' : String(selected.area_sqm)) || edit.notes !== (selected.notes ?? '')));
+  const stepsChanged = !!selected && JSON.stringify(edit.steps) !== JSON.stringify(editSteps(selected.lease_steps));
+  const dirty = Boolean(isEditing && selected && (stepsChanged || edit.tenant_name !== (selected.tenant_name ?? '') || edit.occupancy_status !== selected.occupancy_status || edit.area_sqm !== (selected.area_sqm === null ? '' : String(selected.area_sqm)) || edit.notes !== (selected.notes ?? '')));
+  const draft = useFormDraft({
+    enabled: !!selected && isEditing && allowed,
+    form: formDraft('stackingUnit', buildingId, selectedId ?? 'none'),
+    dirty, value: { revision: editRevision, edit },
+    onRecover: saved => {
+      setEdit(saved.edit);
+      setEditRevision(saved.revision);
+    },
+  });
+  const stale = !!selected && editRevision !== selected.revision;
+  const patchStep = (index: number, changes: Partial<LeaseStepInput>) => setEdit(old => ({
+    ...old, steps: old.steps.map((step, position) => position === index ? { ...step, ...changes } : step),
+  }));
   useUnsavedNavigation(dirty);
   useLayoutEffect(() => {
     if (!selectedId || !revealOverviewUnit.current) return;
@@ -284,7 +305,9 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
     returnToUnit.current = null;
     setSelectedId(space.id);
     setIsEditing(false);
+    setEditRevision(space.revision);
     setEdit({
+      steps: editSteps(space.lease_steps),
       tenant_name: space.tenant_name ?? '', occupancy_status: space.occupancy_status,
       area_sqm: space.area_sqm === null ? '' : String(space.area_sqm), notes: space.notes ?? '',
     });
@@ -315,6 +338,24 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
     setView('detail');
     selectUnit(space);
   }
+
+  useDraftEntry('stackingInit', target => {
+    const [id, mode] = target.parts;
+    if (!allowed || !payload || refreshing || id !== buildingId || getImpersonationTargetUserId() ||
+      (mode !== 'tower' && mode !== 'import')) return false;
+    setSetupMode(mode);
+    return true;
+  });
+  useDraftEntry('stackingUnit', target => {
+    if (!allowed || !payload || refreshing || target.parts[0] !== buildingId || getImpersonationTargetUserId()) return false;
+    const unit = payload.spaces.find(row => row.id === target.parts[1]);
+    const floor = payload.floors.find(row => row.id === unit?.floor_id);
+    const section = payload.towers.find(row => row.id === floor?.tower_id);
+    if (!unit || !section) return false;
+    openOverviewUnit(unit,section.code);
+    setIsEditing(true);
+    return true;
+  });
 
   function refreshData() {
     if (dirty && !window.confirm('当前编辑尚未保存，确定刷新数据吗？')) return;
@@ -349,23 +390,28 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
   }
 
   async function save() {
-    if (readOnly || !selected || saving) return;
+    if (readOnly || !selected || saving || stale) return;
+    const steps = readSteps(edit.steps);
+    if (stepsChanged && !steps.success) { setError('请核对租金阶段的日期、金额和面积'); return; }
     const parsedArea = edit.area_sqm.trim() ? Number(edit.area_sqm) : null;
     if (parsedArea !== null && (!Number.isFinite(parsedArea) || parsedArea <= 0 || parsedArea > 1000000)) {
       setError('请输入有效的单元面积'); return;
     }
     setSaving(true); setError(null); setFeedback(null);
     try {
+      const revision = await draft.prepare();
       const next = await authenticatedFetch('PATCH', {
-        space_id: selected.id, expected_revision: selected.revision,
+        space_id: selected.id, expected_revision: editRevision,
         patch: {
           tenant_name: edit.tenant_name.trim() || null, occupancy_status: edit.occupancy_status,
           area_sqm: parsedArea, notes: edit.notes,
+          ...(stepsChanged && steps.success ? { lease_steps: steps.data } : {}),
         },
       });
       setPayload(previous => previous && ({
         ...previous, spaces: previous.spaces.map(s => s.id === selected.id ? next.space as Space : s),
       }));
+      await draft.complete(revision);
       setIsEditing(false);
       setFeedback('草稿已保存');
     } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); }
@@ -540,7 +586,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
                 }}><FileUp size={16}/> 批量导入</button>
               </div>}
             </div>
-            {!readOnly && setupMode && <StackingPlanInitialization mode={setupMode} existing={payload}
+            {!readOnly && setupMode && <StackingPlanInitialization buildingId={buildingId} mode={!readOnly && setupMode} existing={payload}
               onClose={() => setSetupMode(null)}
               onSave={async operation => (await authenticatedFetch('POST', operation)).result}
               onSaved={result => {
@@ -738,12 +784,18 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
                       </div>) : <p className={styles.none}>—</p>}
 
                   {readOnly ? (selected.notes && <><h3>备注</h3><p className="whitespace-pre-wrap break-words">{selected.notes}</p></>) : !isEditing ? <>
-                    <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
+                    <button type="button" className={styles.editButton} disabled={saving} onClick={() => { selectUnit(selected); setIsEditing(true); }}>
                       <Edit3 size={16}/> 编辑信息 <ChevronRight size={15}/>
                     </button>
-                  </> : <fieldset disabled={saving} aria-label="编辑单元信息" className={styles.editPanel}>
+                  </> : <fieldset disabled={saving || draft.busy} aria-label="编辑单元信息" className={styles.editPanel}>
                     <div className={styles.editPanelHeader}><h3>编辑信息</h3><button type="button"
                       onClick={() => setIsEditing(false)}>取消编辑</button></div>
+                    <FormDraftPanel draft={draft} />
+                    {stale && <div role="alert">
+                      这份草稿基于较早记录。请先核对当前租户、租金和备注。
+                      <p>{selected.tenant_name || '租户未填'} · {fmt(selected.area_sqm)} ㎡ · {selected.notes || '无备注'}</p>
+                      <button type="button" onClick={() => setEditRevision(selected.revision)}>已核对，保留我的修改</button>
+                    </div>}
                     <div className={styles.field}><label htmlFor="sp-tenant">租户 / 用途</label>
                       <input id="sp-tenant" value={edit.tenant_name}
                         onChange={e => setEdit(v => ({ ...v, tenant_name: e.target.value }))}/></div>
@@ -755,10 +807,28 @@ function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }
                     <div className={styles.field}><label htmlFor="sp-area">单元面积（㎡）</label>
                       <input id="sp-area" inputMode="decimal" value={edit.area_sqm}
                         onChange={e => setEdit(v => ({ ...v, area_sqm: e.target.value }))}/></div>
+                    <details className={styles.field}>
+                      <summary>编辑租金阶段（{edit.steps.length}）</summary>
+                      {edit.steps.map((step, index) => <fieldset className={styles.stepFields} key={index}>
+                        <legend>第 {index + 1} 阶段</legend>
+                        {(['start', 'end'] as const).map(key => <label key={key}>{key === 'start' ? '起租日期' : '到期日期'}
+                          <input type="date" value={step[key] ?? ''} onChange={event => patchStep(index, { [key]: event.target.value || null })} />
+                        </label>)}
+                        {([['face_rent_monthly', '月租金（元/㎡）'], ['monthly_total_rent', '月总租金（元）'],
+                          ['area_sqm', '阶段面积（㎡）']] as const).map(([key, label]) =>
+                          <label key={key}>{label}<input inputMode="decimal" value={step[key] ?? ''}
+                            onChange={event => patchStep(index, { [key]: event.target.value })} /></label>)}
+                        <button type="button" onClick={() => setEdit(old => ({ ...old,
+                          steps: old.steps.filter((_, position) => position !== index) }))}>移除此阶段</button>
+                      </fieldset>)}
+                      <button type="button" disabled={edit.steps.length >= 100} onClick={() => setEdit(old => ({
+                        ...old, steps: [...old.steps, { start: null, end: null, currency: 'CNY' }],
+                      }))}>添加租金阶段</button>
+                    </details>
                     <div className={styles.field}><label htmlFor="sp-notes">备注</label>
                       <textarea id="sp-notes" rows={4} value={edit.notes}
                         onChange={e => setEdit(v => ({ ...v, notes: e.target.value }))}/></div>
-                    <button type="button" onClick={() => void save()} disabled={saving} className={styles.save}>
+                    <button type="button" onClick={() => void save()} disabled={saving || stale || draft.offered} className={styles.save}>
                       <Check size={16}/>{saving ? '正在保存…' : '保存修改'}
                     </button>
                   </fieldset>}

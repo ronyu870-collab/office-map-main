@@ -13,7 +13,10 @@ const auditCoverage = source('scripts/check-audit-coverage.mjs')+source('scripts
 describe('OSS authoritative audit contract', () => {
   it('persists create, delete, and move mutations from the authenticated server route', () => {
     expect(route).toContain("import { scheduleAuditBestEffort, withCriticalAudit } from '@/src/lib/serverAudit'");
-    expect(route).toContain('return await withCriticalAudit(verified.admin');
+    expect(route).toContain('const result = await withCriticalAudit(verified.admin, {user_id:verified.user.id,action_type:mutationAction');
+    expect(route).toContain("legacy ? false : 'after-response'");
+    expect(route).toContain('succeeded = result.ok;');
+    expect(route).toContain("await closeClaims(verified.admin, [reservation], succeeded ? 'success' : 'failed')");
     expect(route).toContain("authority: 'server'");
     expect(route).toContain("'OSS_CREATE_FOLDER'");
     expect(route).toContain("'OSS_DELETE'");

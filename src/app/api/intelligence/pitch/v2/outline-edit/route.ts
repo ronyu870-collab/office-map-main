@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto';
 import { pitchJson, pitchOutlineEditing, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { applyOutlineEdit, outlineEditBrief, outlineEditRequestSchema } from '@/src/lib/pitch-v2/outline-edit';
@@ -5,7 +6,7 @@ import { applyOutlineEdit, outlineEditBrief, outlineEditRequestSchema } from '@/
 export const runtime = 'nodejs';
 export const maxDuration = 80;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/outline-edit', withPitchRequest(async context => {
   const input = outlineEditRequestSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请补充大纲调整要求。' }, 400);
   const brief = outlineEditBrief(input.data);
@@ -16,4 +17,4 @@ export const POST = withPitchRequest(async context => {
   const result = applyOutlineEdit(input.data, proposal, randomUUID);
   if (!result) return pitchJson({ error: '本次未能调整大纲。原大纲已保留，可换个说法再试。' }, 422);
   return pitchJson(result);
-});
+}));

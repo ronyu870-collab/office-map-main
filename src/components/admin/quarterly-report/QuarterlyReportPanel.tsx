@@ -1,4 +1,5 @@
 'use client';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { AdminNavigationLink } from '../AdminSidebar';
 import { Checklist, EditLink, PublishQuarter, QuarterOverview, useQuarterQuery } from './ReviewWorkspace';
 import styles from './market.module.css';
@@ -161,6 +162,12 @@ export function QuarterlyReportPanel({
   });
   const [refresh, setRefresh] = React.useState(0);
   const { year, quarter, configured } = period;
+  useDraftEntry('quarterlyRestore', target => {
+    const [y, q, kind] = target.parts;
+    if (String(year) !== y || String(quarter) !== q || (kind !== 'stock' && kind !== 'future')) return false;
+    navigate({ ...viewChanges('audit'), kind: kind === 'future' ? 'future' : null }, true, true);
+    return true;
+  });
   const config = useSystemConfig();
   const allowed = evaluatePermission(usePermissionContext(), 'manage');
   const reload = React.useCallback(() => setRefresh(n => n + 1), []);

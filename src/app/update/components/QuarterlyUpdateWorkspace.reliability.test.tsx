@@ -103,6 +103,7 @@ vi.mock('@/src/components/ui', () => ({
   LoadingState: ({ label }: { label: string }) => <div>{label}</div>,
 }));
 import { QuarterlyUpdateWorkspace } from './QuarterlyUpdateWorkspace';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import { legacyReferencePreferenceKey } from '../quarterlyLegacyReferencePreference';
 
 function quoteInputs() { return [...document.querySelectorAll<HTMLInputElement>('input[data-quarterly-field="qQuote"]')]; }
@@ -160,6 +161,179 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
       fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
     }
+
+    it.each(['resolve', 'reject'])('隔离退出账号后才到达的季度回执 %s', async result => {
+      const { logAction } = await import('@/src/utils/audit');
+      vi.mocked(logAction).mockClear();
+      let finish!: () => void;
+      state.rpc.mockImplementation((name: string) => name === 'submit_quarterly_batch_v2'
+        ? new Promise(resolve => { finish = () => resolve(result === 'resolve'
+          ? {data:[{regular_count:1,future_count:0,submitted_at:'2026-12-26T12:34:00Z'}]}
+          : {error:Error('先前账号的提交错误')}); })
+        : Promise.resolve({data:[{revision:1,updated_at:'2026-12-26T12:30:00Z'}]}));
+      await submitVacancy();
+      await waitFor(() => expect(submissions()).toHaveLength(1));
+      state.loggedIn = false;
+      await act(async () => { state.authCallback?.('SIGNED_OUT', null); });
+      await act(async () => { finish(); });
+      expect(screen.queryByText('提交成功')).toBeNull();
+      expect(screen.queryByText(/先前账号的提交错误/)).toBeNull();
+      expect(logAction).not.toHaveBeenCalledWith(expect.anything(), 'SUBMIT_QUARTERLY_DATA', expect.anything());
+      if (result === 'resolve') expect(localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission')).toContain('"receipt"');
+    });
+
+    it('隔离损坏的旧草稿，保存无响应也能提交刚填的空置面积', async () => {
+      state.draftRead.mockResolvedValue({ ...draft('1'), data: { ...draft('1').data, draft_data: { 'synthetic-a': null } } });
+      state.rpc.mockImplementation((name: string) => name === 'submit_quarterly_batch_v2'
+        ? Promise.resolve({ data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-26T12:34:00Z' }] })
+        : new Promise(() => {}));
+      await submitVacancy();
+      await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(1);
+      expect(submissions()[0][1]).toMatchObject({p_regular_rows:[{building_id:'synthetic-a',vacant_area:11000}]});
+    });
+
+    it('存储配额耗尽且正式回执丢失，切分类后仍只核验原请求', async () => {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+      let sent = false;
+      state.rpc.mockImplementation(async (name: string) => {
+        if (name !== 'submit_quarterly_batch_v2') return { data: [{ revision: 1, updated_at: '2026-12-26T12:30:00Z' }] };
+        if (!sent) { sent = true; throw new Error('回执丢失'); }
+        return { data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-26T12:34:00Z' }] };
+      });
+      await submitVacancy();
+      await screen.findByRole('button', { name: '核验原提交' });
+      const original = submissions()[0][1];
+      expect(original.p_request_id).toBeTruthy();
+      expect(localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+      expect(screen.queryByRole('button', { name: '核验原提交' })).toBeNull();
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: '甲级' }));
+      fireEvent.click(await screen.findByRole('button', { name: '核验原提交' }));
+      await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(2);
+      expect(submissions()[1][1]).toEqual(original);
+    });
+
+    it('旧账号正式请求挂起不锁住新账号，迟到的回执也不能提前解锁新提交', async () => {
+      const finish: Array<() => void> = [];
+      state.rpc.mockImplementation((name: string) => name === 'submit_quarterly_batch_v2'
+        ? new Promise(resolve => finish.push(() => resolve({ data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-26T12:34:00Z' }] })))
+        : Promise.resolve({ data: [{ revision: 1, updated_at: '2026-12-26T12:30:00Z' }] }));
+      await submitVacancy();
+      await waitFor(() => expect(finish).toHaveLength(1));
+      state.userId = 'other-editor';
+      localStorage.setItem('quarterly-client-ack:20261008-v2:' + state.userId, 'saved-closed-legacy-pages');
+      await act(async () => { state.authCallback?.('SIGNED_IN', { user: { id: state.userId } }); });
+      await screen.findByRole('button', { name: '提交当前分类' });
+      expect(quoteInputs()[0].readOnly).toBe(false);
+      fireEvent.change(quoteInputs()[0], { target: { value: '475' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await waitFor(() => expect(finish).toHaveLength(2));
+      await act(async () => { finish[0](); });
+      expect(screen.queryByText('提交成功')).toBeNull();
+      expect(quoteInputs()[0].readOnly).toBe(true);
+      expect(quoteInputs()[0]).toHaveValue(475);
+      await act(async () => { finish[1](); });
+      await screen.findByText('提交成功');
+      expect(quoteInputs()[0].readOnly).toBe(false);
+      expect(submissions()[1][1]).toMatchObject({ p_user_id: 'other-editor', p_regular_rows: [{ asking_rent: 475 }] });
+    });
+
+    it('切账号后旧用户的未确认请求和未保存修改只保护原账号', async () => {
+      state.rpc.mockImplementation(async (name: string) => name === 'submit_quarterly_batch_v2'
+        ? { error: new Error('未返回回执') } : { data: [{ revision: 1, updated_at: '2026-12-26T12:30:00Z' }] });
+      await submitVacancy();
+      await screen.findByRole('button', { name: '核验原提交' });
+      fireEvent.change(quoteInputs()[0], { target: { value: '456' } });
+      const old = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+      const request = localStorage.getItem(old + ':submission');
+      expect(request).toContain('11000');
+      expect(localStorage.getItem(old)).toContain('456');
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+
+      state.userId = 'other-editor';
+      localStorage.setItem('quarterly-client-ack:20261008-v2:' + state.userId, 'saved-closed-legacy-pages');
+      await act(async () => { state.authCallback?.('SIGNED_OUT', null); });
+      await screen.findByRole('button', { name: '提交当前分类' });
+      expect(screen.queryByRole('button', { name: '核验原提交' })).toBeNull();
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+      const current = 'quarterly-draft:v1:other-editor:2026:Q4:GradeA';
+      await waitFor(() => expect(localStorage.getItem(current)).not.toBeNull());
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      openRecovery();
+      fireEvent.click(screen.getByRole('button', { name: '清除此账号的全部本机备份' }));
+      expect(localStorage.getItem(current)).toBeNull();
+      expect(localStorage.getItem(old + ':submission')).toEqual(request);
+      expect(localStorage.getItem(old)).toContain('456');
+    });
+
+    it.each(['损坏', '断网'])('管理员代改遇到旧稿%s和本机存储不可用，逐栋确认后可正式提交', async fault => {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+      state.formal = [{ id: 'review-a', building_id: 'synthetic-a', asking_rent: 430,
+        created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' }];
+      if (fault === '损坏') state.draftRead.mockResolvedValue({ data: { ...draft('1').data, draft_data: { 'synthetic-a': null } }, error: null });
+      else state.draftRead.mockRejectedValue(new Error('offline'));
+      render(<QuarterlyUpdateWorkspace />);
+      const dialog = await screen.findByText('管理员已更新本楼数据，是否同步新版');
+      expect(dialog).toHaveTextContent('430');
+      expect(quoteInputs()[0]).toHaveAttribute('readonly');
+      expect(submissions()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: fault === '损坏' ? '同步管理员新版' : '保留草稿核对' }));
+      expect(quoteInputs()[0]).toHaveValue(fault === '损坏' ? 430 : null);
+      fireEvent.change(quoteInputs()[0], { target: { value: '435' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(1);
+      expect(submissions()[0][1]).toMatchObject({ p_regular_rows: [
+        { building_id: 'synthetic-a', seen_override_id: 'review-a', asking_rent: 435 },
+      ] });
+      expect(quoteInputs()[0]).toHaveValue(435);
+      expect(state.rpc.mock.calls.some(([name]) => name === 'save_quarterly_draft_v2')).toBe(false);
+    });
+
+    it.each(['挂起', '损坏'])('乙级管理员代改的旧稿%s不妨碍甲级正常填报', async fault => {
+      state.formal = [{ id: 'review-b', building_id: 'synthetic-b', asking_rent: 430,
+        created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' }];
+      state.draftRead.mockImplementation(async tab => tab !== 'GradeB' ? { data: null, error: null } : fault === '挂起'
+        ? new Promise<never>(() => {}) : { data: { ...draft('1').data, draft_data: { 'synthetic-b': null } }, error: null });
+      await submitVacancy();
+      await screen.findByText('提交成功');
+      expect(state.draftRead).toHaveBeenCalledWith('GradeB');
+      expect(submissions()).toHaveLength(1);
+      expect(submissions()[0][1]).toMatchObject({ p_tab: 'GradeA', p_regular_rows: [{ building_id: 'synthetic-a', vacant_area: 11000 }] });
+    });
+
+    it.each([false, true])('只归档回执对应的季度草稿，另一个窗口有不同请求 %s', async other => {
+      const workspace = formHarness();
+      state.userId = workspace.owner;
+      localStorage.setItem('quarterly-client-ack:20261008-v2:' + workspace.owner, 'saved-closed-legacy-pages');
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      await screen.findAllByText('主档 100,000 ㎡');
+      fireEvent.change(document.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '11000' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      const confirm = await screen.findByRole('button', { name: '提交已填数据' });
+      if (other) {
+        localStorage.setItem('quarterly-draft:v1:' + workspace.owner + ':2026:Q4:GradeA:submission', JSON.stringify({
+          requestId: crypto.randomUUID(), batch: {
+            p_user_id: workspace.owner, p_user_name: '此前请求', p_year: 2026, p_quarter: 4,
+            p_tab: 'GradeA', p_regular_rows: [{ building_id: 'synthetic-a', vacant_area: 40 }], p_future_rows: [],
+          },
+        }));
+      }
+      fireEvent.click(confirm);
+      if (other) {
+        await screen.findByText(/本次修改仍保留/);
+        expect(screen.queryByText('提交成功')).not.toBeInTheDocument();
+      } else await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(1);
+      expect(workspace.first()).toMatchObject({ draft_id: 'quarter:2026:Q4:GradeA', status: other ? 'active' : 'archived' });
+      expect(workspace.actions.filter(item => item.action === 'archive')).toHaveLength(other ? 0 : 1);
+    });
 
     it('只超旧上限时先复核主档，调大后重算并经确认提交', async () => {
       state.latestArea = 150000;
@@ -431,8 +605,8 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       p_user_id: state.userId, p_user_name: 'Synthetic Person', p_year: 2026, p_quarter: 4, p_tab: 'GradeA',
       p_regular_rows: [{ building_id: 'synthetic-a', asking_rent: 198 }], p_future_rows: [],
     };
-    const requestId = 'original-request';
-    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission:request:original-request';
+    const requestId = crypto.randomUUID();
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission:request:' + requestId;
     window.localStorage.setItem(key, JSON.stringify({ requestId, batch }));
     state.rpc.mockResolvedValue({ data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-10-08T00:00:00.000Z' }], error: null });
     render(<QuarterlyUpdateWorkspace />);
@@ -752,8 +926,11 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     state.noTasks = noTasks;
     state.refreshBuildings.mockClear();
     state.analyze.mockResolvedValueOnce({
-      period: { year: 2026, quarter: 4 }, scope: 'all',
+      period: { year: 2026, quarter: 4 }, scope: 'all', workbookId: 'two-tabs',
+      capturedAt: null, scannedStock: 2, scannedFuture: 0, skippedMissingCount: 0,
       candidates: ['GradeA', 'GradeB'].map((tab, index) => ({
+        submarket: 'CBD', excelRowNumber: 8 + index, isNewSubmission: true, conflict: false,
+        liveExpectedId: null, exportedExpectedId: null,
         tab, kind: 'stock', key: 'stock:' + state.buildings[index].id, id: state.buildings[index].id,
         name: state.buildings[index].name, defaultSelected: true, errors: [], warnings: [],
         draft: { qQuote: '350' }, diffs: [{ field: 'asking_rent', label: '报价', before: '', after: '350' }],
@@ -762,12 +939,13 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     });
     state.fetch.mockImplementationOnce(async () => {
       state.formal = [{ id: 'saved', building_id: 'synthetic-a', asking_rent: 350, created_at: '2026-12-25T00:00:00Z' }];
-      return Response.json({ regular_count: 1, future_count: 0 });
+      return Response.json({ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' });
     }).mockResolvedValueOnce(Response.json({ error: '乙级面积有变化' }, { status: 409 }));
     render(<QuarterlyUpdateWorkspace />);
     const file = await screen.findByLabelText('选择要导入的季度总表 Excel 文件');
     await waitFor(() => expect(state.formalRead).toHaveBeenCalled());
     const readsBeforeImport = state.reads.length;
+    expect(file).toBeInTheDocument();
     fireEvent.change(file, { target: { files: [new File(['data'], '测试.xlsx')] } });
     fireEvent.click(await screen.findByRole('button', { name: '确认导入（2 项）' }));
     await screen.findByText(/乙级导入未完成/);
@@ -776,7 +954,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(refreshes()).toHaveLength(1);
     expect(state.fetch.mock.calls.map(([, request]) => JSON.parse(request.body).p_tab)).toEqual(['GradeA', 'GradeB']);
     if (!noTasks) await screen.findByText('本季已提交 1/1');
-    state.fetch.mockResolvedValueOnce(Response.json({ regular_count: 1, future_count: 0 }));
+    state.fetch.mockResolvedValueOnce(Response.json({ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' }));
     fireEvent.click(screen.getByRole('button', { name: '重试导入（1 项）' }));
     await screen.findByText('已导入更新 2 个项目的数据。');
     expect(state.refreshBuildings).toHaveBeenCalledTimes(2);
@@ -997,7 +1175,9 @@ describe('recovery boundary regressions', () => {
     state.draftRead.mockResolvedValue({ data: { draft_data, revision: 0, record_year: 2026, record_quarter: 3, updated_at: '2026-10-08T00:00:00Z' }, error: null });
     render(<QuarterlyUpdateWorkspace />); await ready();
     await screen.findAllByText(/云端草稿格式异常/);
-    expect(quoteInputs().every((input) => input.readOnly && input.value === '')).toBe(true);
+    expect(quoteInputs().every((input) => !input.readOnly && input.value === '')).toBe(true);
+    fireEvent.change(quoteInputs()[0],{target:{value:'350'}});
+    expect(quoteInputs()[0].value).toBe('350');
     expect(screen.queryByRole('button', { name: '保存草稿' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '载入草稿' })).not.toBeInTheDocument();
     openRecovery();
@@ -1300,7 +1480,7 @@ describe('legacy reference banner choices', () => {
     render(<QuarterlyUpdateWorkspace />); await ready(); await screen.findAllByText(/云端草稿格式异常/);
     expect(screen.queryByRole('status', { name: '原草稿快捷入口' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '暂不恢复' })).not.toBeInTheDocument();
-    expect(quoteInputs().every((input) => input.readOnly)).toBe(true);
+    expect(quoteInputs().every((input) => !input.readOnly)).toBe(true);
     openRecovery();
     expect(screen.getByText('草稿无法读取')).toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();

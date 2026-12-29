@@ -17,6 +17,17 @@ export const tourSlotLabels = {
   flexible: ['时间灵活', 'Flexible'],
 } as const;
 
+// The retry cache holds only opaque keys and random operation IDs. Include the
+// link in the digest, and use the same field order for restore and submit.
+export async function tourAttemptKey(share: string, fields: {
+  buildings: string[]; slot: FormDataEntryValue | null; name: string; company?: string; contact: string;
+}) {
+  const value = JSON.stringify([share, [...fields.buildings].sort(), fields.slot,
+    fields.company?.trim() || '', fields.name.trim(), fields.contact.trim()]);
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
+}
+
 const contactText = (min: number, max: number) => z.string().trim().min(min).max(max)
   .refine(value => !/\p{Cc}/u.test(value));
 export const tourBuildingSchema = contactText(1, 100);

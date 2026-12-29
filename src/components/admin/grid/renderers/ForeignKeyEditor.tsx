@@ -9,15 +9,16 @@ import { useGridCellEditor } from 'ag-grid-react'
  */
 export function ForeignKeyEditor(props: CustomCellEditorProps) {
   const { value, onValueChange, stopEditing } = props
-  const fk = (props.colDef as any)?.cellEditorParams?.foreignKey as string
-  const optionsMap = (props.colDef as any)?.cellEditorParams?.options as Record<string, string> ?? {}
+  const params: { options?: Record<string, string> } | undefined = props.colDef?.cellEditorParams
+  const optionsMap = params?.options
 
   const options = useMemo(
-    () => Object.entries(optionsMap).map(([val, label]) => ({ value: val, label })),
+    () => Object.entries(optionsMap ?? {}).map(([val, label]) => ({ value: val, label })),
     [optionsMap],
   )
 
-  const [query, setQuery] = useState('')
+  const field = props.colDef?.field ?? ''
+  const [query, setQuery] = useState<string>(() => props.context?.draftQuery?.(field) ?? '')
   const [open, setOpen] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -33,20 +34,22 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
     : options
 
   const select = useCallback((val: string) => {
+    props.context?.saveQuery?.(field, '')
     onValueChange(val)
     setOpen(false)
     stopEditing()
-  }, [onValueChange, stopEditing])
+  }, [onValueChange, stopEditing, props.context, field])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
+      props.context?.saveQuery?.(field, '')
       stopEditing(true) // cancel
     } else if (e.key === 'Enter' && filtered.length === 1) {
       select(filtered[0].value)
     }
-  }, [stopEditing, filtered, select])
+  }, [stopEditing, filtered, select, props.context, field])
 
-  const displayLabel = optionsMap[String(value ?? '')] ?? ''
+  const displayLabel = optionsMap?.[String(value ?? '')] ?? ''
 
   return (
     <div
@@ -59,11 +62,11 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
         type="text"
         value={open ? query : displayLabel}
         onChange={e => {
+          props.context?.saveQuery?.(field, e.target.value)
           setQuery(e.target.value)
           setOpen(true)
         }}
         onFocus={() => {
-          setQuery('')
           setOpen(true)
         }}
         placeholder="搜索..."

@@ -1,5 +1,8 @@
 'use client';
 
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel, DraftPicker } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import { supabase } from '@/src/services/supabaseClient';
 import { logAction } from '@/src/utils/audit';
@@ -97,6 +100,18 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
   const [detailState, setDetailState] = React.useState<'loading' | 'error' | 'ready'>('ready');
   const [form, setForm] = React.useState<FormData>(EMPTY_FORM);
   const [showForm, setShowForm] = React.useState(false);
+  const [task, setTask] = React.useState('');
+  const [dirty, setDirty] = React.useState(false);
+  const cloud = useFormDraft({
+    form: formDraft('changelog', editing ? 'edit' : 'new', editing?.id ?? task),
+    enabled: showForm && detailState === 'ready', value: form, dirty,
+    onRecover: value => {
+      if (typeof value.title !== 'string' || typeof value.description !== 'string' ||
+        !Object.hasOwn(STATUS_CONFIG, value.status) || !Object.hasOwn(CATEGORY_CONFIG, value.category)) throw Error('更新日志草稿需要核对。');
+      setForm(value);
+      setDirty(true);
+    },
+  });
   const [saving, setSaving] = React.useState(false);
   const [toast, setToast] = React.useState<{ msg: string; ok: boolean } | null>(null);
   const [filterStatus, setFilterStatus] = React.useState<string>('planned');
@@ -137,8 +152,10 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
 
   React.useEffect(() => {
     mounted.current = true;
-    void fetchEntries();
+    let active = true;
+    queueMicrotask(() => { if (active) void fetchEntries(); });
     return () => {
+      active = false;
       mounted.current = false;
       listRequest.current?.abort();
       detailRequest.current?.abort();
@@ -169,7 +186,9 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
 
   /* ── 表单操作 ── */
 
-  const openNew = () => {
+  const openNew = (id?: string) => {
+    setTask(id ?? crypto.randomUUID());
+    setDirty(false);
     detailRequest.current?.abort();
     setEditing(null);
     setDetailState('ready');
@@ -184,6 +203,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
   };
 
   const openEdit = async (entry: ListEntry) => {
+    setDirty(false);
     detailRequest.current?.abort();
     const request = new AbortController();
     detailRequest.current = request;
@@ -207,6 +227,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
 
   const closeForm = () => {
     detailRequest.current?.abort();
+    setDirty(false);
     setShowForm(false);
     setEditing(null);
     setForm(EMPTY_FORM);
@@ -217,6 +238,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
     if (!form.title.trim()) { showToast('标题不能为空', false); return; }
     setSaving(true);
     try {
+      const revision = await cloud.prepare(form);
       const payload = {
         code: form.code || null,
         title: form.title,
@@ -239,7 +261,8 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
         logAction(adminEmail || 'unknown', 'CHANGELOG_CREATE', { code: payload.code, title: payload.title });
         showToast('已创建');
       }
-      closeForm();
+      if (await cloud.completeIfCurrent(revision)) closeForm();
+      else showToast('已保存，后续修改仍保留在编辑器。');
       await fetchEntries();
     } catch (error) {
       showToast('保存失败: ' + errorMessage(error), false);
@@ -308,6 +331,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
   return (
     <div className="relative flex h-full overflow-hidden w-full">
       {/* Toast */}
+      {!showForm && <DraftPicker prefix={formDraft('changelog', 'new')} onSelect={id => openNew(id.split(':').at(-1))} />}
       {toast && (
         <div className={`fixed right-4 top-4 z-50 rounded-lg px-4 py-2.5 text-sm font-medium text-white shadow-lg ${toast.ok ? 'bg-emerald-600' : 'bg-red-600'}`}>
           {toast.msg}
@@ -323,7 +347,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
             <p className="mt-0.5 text-[11px] text-zinc-400">按模块管理系统的功能更新记录</p>
           </div>
           <button
-            onClick={openNew}
+            onClick={() => openNew()}
             disabled={loading || listError || saving}
             className="flex min-h-11 items-center gap-1.5 rounded-lg bg-[var(--cd-color-brand)] px-3 py-1.5 text-xs font-medium text-white transition-[color,background-color,border-color,opacity] motion-reduce:transition-none hover:bg-[var(--cd-color-brand-hover)] disabled:opacity-50 lg:min-h-0"
           >
@@ -513,6 +537,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
             </button>
           </div>
 
+          <FormDraftPanel draft={cloud} />
           {detailState === 'loading' ? (
             <p role="status" className="px-5 py-4 text-sm text-zinc-500">正在读取记录…</p>
           ) : detailState === 'error' && editing ? (
@@ -535,7 +560,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
             <Field label="标题" required>
               <input
                 value={form.title}
-                onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
+                onChange={e => { setDirty(true); setForm(f => ({ ...f, title: e.target.value })); }}
                 placeholder="如：新增楼宇对比功能"
                 className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
               />
@@ -544,7 +569,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
             <Field label="描述">
               <textarea
                 value={form.description}
-                onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                onChange={e => { setDirty(true); setForm(f => ({ ...f, description: e.target.value })); }}
                 rows={4}
                 placeholder="详细描述更新内容…"
                 className="w-full resize-none rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
@@ -555,7 +580,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
             <Field label="所属模块">
               <select
                 value={form.module}
-                onChange={e => setForm(f => ({ ...f, module: e.target.value }))}
+                onChange={e => { setDirty(true); setForm(f => ({ ...f, module: e.target.value })); }}
                 className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
               >
                 {MODULE_ORDER.map(m => {
@@ -570,7 +595,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
               <Field label="状态">
                 <select
                   value={form.status}
-                  onChange={e => setForm(f => ({ ...f, status: e.target.value as FormData['status'] }))}
+                  onChange={e => { setDirty(true); setForm(f => ({ ...f, status: e.target.value as FormData['status'] })); }}
                   className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
                 >
                   <option value="planned">即将更新</option>
@@ -581,7 +606,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
               <Field label="分类">
                 <select
                   value={form.category}
-                  onChange={e => setForm(f => ({ ...f, category: e.target.value as FormData['category'] }))}
+                  onChange={e => { setDirty(true); setForm(f => ({ ...f, category: e.target.value as FormData['category'] })); }}
                   className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
                 >
                   <option value="feature">新功能</option>
@@ -596,7 +621,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
               <Field label="版本号">
                 <input
                   value={form.version ?? ''}
-                  onChange={e => setForm(f => ({ ...f, version: e.target.value || null }))}
+                  onChange={e => { setDirty(true); setForm(f => ({ ...f, version: e.target.value || null })); }}
                   placeholder="v2.1"
                   className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
                 />
@@ -605,7 +630,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
                 <input
                   type="date"
                   value={form.released_at ?? ''}
-                  onChange={e => setForm(f => ({ ...f, released_at: e.target.value || null }))}
+                  onChange={e => { setDirty(true); setForm(f => ({ ...f, released_at: e.target.value || null })); }}
                   className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
                 />
               </Field>
@@ -615,7 +640,7 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
               <input
                 type="number"
                 value={form.sort_order}
-                onChange={e => setForm(f => ({ ...f, sort_order: Number(e.target.value) }))}
+                onChange={e => { setDirty(true); setForm(f => ({ ...f, sort_order: Number(e.target.value) })); }}
                 className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-800 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/10"
               />
               <p className="mt-1 text-[11px] text-zinc-400">数值越大越靠前</p>

@@ -1,5 +1,8 @@
 'use client';
 
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react';
 import { useLeaseExpiryAccess } from '@/src/components/lease/useLeaseExpiryAccess';
 import Link from 'next/link';
@@ -14,6 +17,9 @@ const blankDraft = { status: 'pending' as ReviewStatus, notes: '', evidence_refe
 function draftOf(item: Candidate) {
   return item.review ? { status: item.review.status, notes: item.review.notes, evidence_reference: item.review.evidence_reference } : blankDraft;
 }
+const reviewBase = (item: Candidate) => ({
+  expected_revision: item.review?.revision ?? 0, source_fingerprint: item.source_fingerprint,
+});
 const candidateKey = (item: Candidate) => `${item.source_kind}:${item.source.id}`;
 const sourceLabel = (item: Candidate) => item.source_kind === 'live' ? '日常填报' : '历史导入';
 const value = (text: unknown) => text === null || text === undefined || text === '' ? '—' : String(text);
@@ -36,11 +42,14 @@ export function LeaseExpiryWorkspace() {
 
 // Exported for isolated synthetic browser/component verification; never bypasses API authorization.
 export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: string; readOnly?: boolean }) {
+  const canEdit = !readOnly;
   const [data, setData] = React.useState<CandidatePage | null>(null);
   const [query, setQuery] = React.useState('');
   const [filter, setFilter] = React.useState({ query: '', scope: 'window', page: 1 });
   const [selected, setSelected] = React.useState<Candidate | null>(null);
   const [draft, setDraft] = React.useState(blankDraft);
+  const [editing, setEditing] = React.useState(false);
+  const [base, setBase] = React.useState<ReturnType<typeof reviewBase>>();
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -53,6 +62,20 @@ export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: str
   const panelRef = React.useRef<HTMLDivElement>(null);
   const accessEpoch = React.useRef(0);
   const dirty = selected !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(selected));
+  const latest = selected && data?.items.find(row => candidateKey(row) === candidateKey(selected));
+  const stale = !!base && !!selected && (!latest || !latest.source_available ||
+    base.source_fingerprint !== latest.source_fingerprint || base.expected_revision !== (latest.review?.revision ?? 0));
+  const reviewValue = { ...draft, base };
+  const protection = useFormDraft({
+    form: formDraft('expiryReview', selected?.source_kind ?? 'none', selected?.source.id ?? 'none'),
+    enabled: canEdit && !!selected?.source_available && !blocked && (editing || dirty), value: reviewValue, dirty,
+    onRecover: restored => {
+      if (!restored.base || !Object.hasOwn(reviewStatusLabels, restored.status)) throw new Error('请核对线索。');
+      setBase({ expected_revision: restored.base.expected_revision, source_fingerprint: restored.base.source_fingerprint });
+      setDraft({ status: restored.status, notes: restored.notes, evidence_reference: restored.evidence_reference });
+      attempt.current = null;
+    },
+  });
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const fail = React.useCallback((reason: unknown) => {
     if (!mounted.current) return;
@@ -61,17 +84,24 @@ export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: str
       // Authorization loss clears data and invalidates any older in-flight save.
       if (reason.status !== 503) { accessEpoch.current++; setData(null); setSelected(null); setDraft(blankDraft); setBlocked(true); }
     }
-    if (reason instanceof LeaseReviewError && reason.status === 409) setConflict(true);
+    if (reason instanceof LeaseReviewError && reason.status === 409) { setConflict(true); setReload(n => n + 1); }
   }, []);
+  const fetchList = React.useCallback((signal: AbortSignal) =>
+    listLeaseReviews(token, filter.page, filter.query, filter.scope, signal), [token, filter]);
+  const [listRequest, setListRequest] = React.useState({ fetchList, reload });
+  if (listRequest.fetchList !== fetchList || listRequest.reload !== reload) {
+    setListRequest({ fetchList, reload });
+    setLoading(true);
+    if (!conflict) setError('');
+  }
   React.useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setLoading(true); setError('');
-    void listLeaseReviews(token, filter.page, filter.query, filter.scope, controller.signal).then(result => {
+    void listRequest.fetchList(controller.signal).then(result => {
       if (active) { setData(result); setBlocked(false); }
     }).catch(reason => { if (active) fail(reason); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [token, filter, reload, fail]);
+  }, [listRequest, fail]);
   React.useEffect(() => {
     // Recheck on return to the tab and every minute; never replaces an open draft.
     const refresh = () => { if (document.visibilityState === 'visible') setReload(n => n + 1); };
@@ -91,18 +121,24 @@ export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: str
   const choose = (item: Candidate) => {
     if (!canLeave()) return;
     panelRef.current?.parentElement?.scrollTo?.({ top: 0 });
-    setSelected(item); setDraft(draftOf(item)); setConflict(false); setError(''); setNotice(''); attempt.current = null;
+    setEditing(false); setBase(reviewBase(item)); setSelected(item); setDraft(draftOf(item)); setConflict(false); setError(''); setNotice(''); attempt.current = null;
   };
   async function save() {
-    if (readOnly || !selected || !selected.source_available || saving || blocked || conflict) return;
-    const body = { source_kind: selected.source_kind, source_id: selected.source.id, source_fingerprint: selected.source_fingerprint, expected_revision: selected.review?.revision ?? 0, ...draft };
+    if (!canEdit || !selected || !selected.source_available || saving || blocked || conflict || stale || protection.offered || protection.busy || !base) return;
+    const body = { source_kind: selected.source_kind, source_id: selected.source.id, ...draft,
+      expected_revision: base.expected_revision, source_fingerprint: base.source_fingerprint };
     const signature = JSON.stringify(body);
     if (attempt.current?.body !== signature) attempt.current = { body: signature, input: { ...body, request_id: crypto.randomUUID() } };
     const epoch = accessEpoch.current;
     setSaving(true); setError(''); setNotice('');
     try {
+      const revision = await protection.prepare(reviewValue);
+      if (!mounted.current || epoch !== accessEpoch.current) return;
       const review = await saveLeaseReview(token, attempt.current.input);
       if (!mounted.current || epoch !== accessEpoch.current) return;
+      await protection.complete(revision);
+      if (!mounted.current || epoch !== accessEpoch.current) return;
+      setBase(reviewBase({ ...selected, review }));
       setSelected({ ...selected, review }); setDraft({ status: review.status, notes: review.notes, evidence_reference: review.evidence_reference });
       setData(previous => previous && { ...previous, items: previous.items.map(item => candidateKey(item) === candidateKey(selected) ? { ...item, review } : item) });
       setNotice('补充记录已保存。'); attempt.current = null;
@@ -150,7 +186,10 @@ export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: str
       </section>}
       {data && !selected && <nav aria-label="候选分页" className="flex items-center justify-between gap-3"><Button variant="secondary" className="min-h-11" disabled={loading || saving || filter.page <= 1} onClick={() => { if (canLeave()) { setSelected(null); setFilter({ ...filter, page: filter.page - 1 }); } }}>上一页</Button><span>第 {data.page} 页</span><Button variant="secondary" className="min-h-11" disabled={loading || saving || filter.page * data.page_size >= data.total} onClick={() => { if (canLeave()) { setSelected(null); setFilter({ ...filter, page: filter.page + 1 }); } }}>下一页</Button></nav>}
       {selected && <section aria-label="线索详情" className="space-y-4 rounded-md border border-[var(--cd-color-border)] bg-white p-4 sm:p-5">
-        <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => { if (canLeave()) setSelected(null); }}>返回清单</Button>
+        <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => {
+          if (protection.cloud.identity) void protection.waitLocal().then(() => setSelected(null)).catch(() => setError('本机未能保存，请先导出草稿。'));
+          else if (canLeave()) setSelected(null);
+        }}>返回清单</Button>
         <h2 className="break-words text-lg font-semibold">{value(selected.source.company)} · 预计到期</h2>
         <div className="space-y-2">
           {estimateAvailable && <p>预计到期区间：{selected.proxy_start} — {selected.proxy_end}</p>}
@@ -172,18 +211,27 @@ export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: str
           <div><dt>核实状态</dt><dd>{selected.review ? reviewStatusLabels[selected.review.status] : '尚未核实'}</dd></div>
           {selected.review?.evidence_reference && <div><dt>依据定位</dt><dd className="break-words">{selected.review.evidence_reference}</dd></div>}
           {selected.review?.notes && <div><dt>补充备注</dt><dd className="whitespace-pre-wrap break-words">{selected.review.notes}</dd></div>}
-        </dl> : <details key={candidateKey(selected)} className="border-t border-[var(--cd-color-border)] pt-2">
+        </dl> : <details key={candidateKey(selected)} onToggle={event => { if (event.currentTarget.open) setEditing(true); }} className="border-t border-[var(--cd-color-border)] pt-2">
           <summary className="min-h-11 cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]">补充资料或标记问题（可选）</summary>
           <div className="space-y-4 pt-2">
+        <FormDraftPanel draft={protection} />
+        {stale && <div role="alert">原成交或跟进记录已更新。已保留你的备注，请核对最新记录后继续。
+          {latest?.source_available && <>
+            <p>最新备注：{latest.review?.notes || '无'} · 依据：{latest.review?.evidence_reference || '无'}</p>
+            <Button variant="secondary" onClick={() => {
+              setSelected(latest); setBase(reviewBase(latest)); setConflict(false); setError(''); attempt.current = null;
+            }}>已核对，保留我的修改</Button>
+          </>}
+        </div>}
         {selected.review && <p>最近补充于 {new Date(selected.review.updated_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p>}
-        <fieldset disabled={saving || !selected.source_available} className="space-y-4">
+        <fieldset disabled={!canEdit || saving || protection.busy || !selected.source_available} className="space-y-4">
           <label className="block">资料标记<select className={control} value={draft.status} onChange={e => setDraft({ ...draft, status: e.target.value as ReviewStatus })}>{Object.entries(reviewStatusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label className="block">依据定位<input className={control} value={draft.evidence_reference} maxLength={1000} placeholder="选填：已有资料位置或沟通记录" onChange={e => setDraft({ ...draft, evidence_reference: e.target.value })} /></label>
           <label className="block">补充备注<textarea className={`${control} min-h-32 resize-y`} value={draft.notes} maxLength={4000} placeholder="选填：跟进中发现的新情况、资料缺口或来源差异" onChange={e => setDraft({ ...draft, notes: e.target.value })} /></label>
         </fieldset>
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" className="min-h-11" loading={saving} loadingLabel="正在保存…" disabled={!selected.source_available || saving || conflict || (draft.status !== 'pending' && !draft.notes.trim())} onClick={() => void save()}>保存补充记录</Button>
-          {dirty && <span>有未保存的修改</span>}
+          <Button variant="primary" className="min-h-11" loading={saving} loadingLabel="正在保存…" disabled={!canEdit || !selected.source_available || saving || conflict || stale || protection.offered || protection.busy || (draft.status !== 'pending' && !draft.notes.trim())} onClick={() => void save()}>保存补充记录</Button>
+          {dirty && <span>尚未正式提交</span>}
           {conflict && <Button variant="secondary" className="min-h-11" onClick={() => { if (canLeave()) { setSelected(null); setConflict(false); setReload(n => n + 1); } }}>放弃当前输入并重新载入</Button>}
         </div>
           </div>

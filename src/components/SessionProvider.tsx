@@ -109,8 +109,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [allowHomeNavigation, setAllowHomeNavigation] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState(120);
   const [session, setResolvedSession] = useState<AuthSessionResult | null>(null);
+  // Remount open editors when the operator changes. A token refresh for the
+  // same login must preserve in-progress input and must not refetch the page.
+  const [workspaceGeneration, setWorkspaceGeneration] = useState(0);
   const publishedSessionRef = useRef<AuthSessionResult | null>(null);
   const setSession = useCallback((value: AuthSessionResult | null) => {
+    const previous = publishedSessionRef.current;
+    if (previous && (previous.session?.user?.id !== value?.session?.user?.id ||
+        previous.user.id !== value?.user.id ||
+        (previous.sessionId && value?.sessionId && previous.sessionId !== value.sessionId))) {
+      setWorkspaceGeneration(generation => generation + 1);
+    }
     publishedSessionRef.current = value;
     setResolvedSession(value);
   }, []);
@@ -343,7 +352,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         remainingSeconds={remainingSeconds}
         onContinue={handleContinue}
       />
-      <HomeNavigationContext.Provider value={status === 'loading' && allowHomeNavigation && !isImpersonationReadOnly()}>
+      <HomeNavigationContext.Provider key={handlesSignOutInPlace ? 0 : workspaceGeneration} value={status === 'loading' && allowHomeNavigation && !isImpersonationReadOnly()}>
         {children}
       </HomeNavigationContext.Provider>
     </AppSessionContext.Provider>

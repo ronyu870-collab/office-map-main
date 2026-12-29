@@ -145,7 +145,7 @@ export function DevPlansWorkspace() {
           </ul>}
         </div>
       </section>
-      {editing && <DevPlanEditor key={selectedId} initialPlan={selected} defaultProject={project} onSaved={saved} onBack={() => open()}
+      {editing && <DevPlanEditor key={selectedId} initialPlan={selected} plans={plans ?? []} defaultProject={project} onSaved={saved} onBack={() => open()}
         onRemove={plan => { setPlans(list => list?.filter(item => item.id !== plan.id) ?? []); router.replace(devPlanHref(undefined, project)); }}
         onAction={action} />}
     </div>

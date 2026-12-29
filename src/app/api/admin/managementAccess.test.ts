@@ -41,7 +41,7 @@ beforeEach(() => {
   mock.getUserById.mockResolvedValue({data:{user:{id:'target',app_metadata:{},email:'new@example.test'}}})
   mock.updateUserById.mockResolvedValue({})
   mock.createUser.mockResolvedValue({data:{user:{id:'target'}}})
-  mock.insert.mockResolvedValue({})
+  mock.insert.mockImplementation((row: object) => ({select: async () => ({data:[{ ...row,state:'pending' }]})}))
   mock.upsert.mockResolvedValue({})
 })
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs() })
@@ -67,6 +67,27 @@ it('generates distinct strong credentials on the server, forces rotation and exc
 
 const expectedImpact = { stock_assignment_count: 5, future_assignment_count: 2, review_version: 'a'.repeat(32) }
 const offboard = { action: 'offboard', userId: 'target', expectedImpact }
+
+it.each(['missing','wrong-id','wrong-actor','wrong-operation','wrong-table','wrong-target','wrong-state','extra'])(
+  'stops account changes on a %s audit intent before changing either account or assignments', async fault => {
+    mock.insert.mockImplementationOnce((row: Record<string, unknown>) => ({
+      select: async () => {
+        const changed: Record<string,unknown> = {...row,state:fault === 'wrong-state' ? 'success' : 'pending'}
+        if (fault === 'wrong-id') changed.id = 'another'
+        if (fault === 'wrong-actor') changed.actor_id = 'another'
+        if (fault === 'wrong-operation') changed.action_type = 'other'
+        if (fault === 'wrong-table') changed.target_table = 'other'
+        if (fault === 'wrong-target') changed.target_id = 'another'
+        return {error:null, data:fault === 'missing' ? [] : fault === 'extra' ? [changed, changed] : [changed]}
+      },
+    }))
+    expect((await patch(req(offboard))).status).toBe(503)
+    expect(mock.insert).toHaveBeenCalledOnce()
+    expect(mock.rpc).not.toHaveBeenCalledWith('offboard_user_and_release_assignments_v1', expect.anything())
+    expect(mock.updateUserById).not.toHaveBeenCalled()
+    expect(mock.upsert).not.toHaveBeenCalled()
+  },
+)
 it('atomically bans and releases using the real operator JWT and never bypasses audit with dryRun', async () => {
   expect((await patch(req({...offboard, dryRun:true}))).status).toBe(400)
   expect(mock.updateUserById).not.toHaveBeenCalled()

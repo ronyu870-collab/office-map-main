@@ -1,3 +1,7 @@
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { directEdit } from '@/src/app/update/quarterlyEditLinks';
 import * as React from 'react';
 import styles from './market.module.css';
@@ -26,10 +30,10 @@ export function useQuarterQuery() {
     }
     return '/admin?' + next;
   }
-  function navigate(changes: Changes, replace = false) {
+  function navigate(changes: Changes, replace = false, resumeDraft = false) {
     const url = href(changes);
     if (url === window.location.pathname + window.location.search) return;
-    writeWorkspaceLocation(url, replace);
+    writeWorkspaceLocation(url + (resumeDraft ? '#my-draft' : ''), replace);
   }
   return { query, href, navigate };
 }
@@ -254,6 +258,23 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   const discardReason = useAdminDirtyGuard(!!reason.trim() || busy, '放弃已填写的回滚原因？', busy);
   const label = periodLabel(report.period);
   const status = state.data;
+  const rollback = confirm?.action === 'rollback' && confirm.periodKey === key ? confirm : undefined;
+  const rollbackDraft = useFormDraft({
+    enabled: !!rollback && status?.published === true && rollback.snapshotId === status.snapshotId && !state.error,
+    form: formDraft('quarterlyRollback', year, quarter, rollback?.snapshotId ?? 'inactive'),
+    value: { reason }, dirty: !!reason.trim(), paused: busy,
+    onRecover: value => {
+      if (typeof value.reason !== 'string' || value.reason.length > 500) throw new Error('请重新核对回滚原因。');
+      setReason(value.reason);
+    },
+  });
+  useDraftEntry('quarterlyRollback', target => {
+    if (!status?.published || !status.snapshotId || !status.snapshots[0] || state.error || busy || confirm ||
+        target.draft_id !== formDraft('quarterlyRollback', report.period.year, report.period.quarter, status.snapshotId).draftId) return false;
+    setConfirm({ action: 'rollback', periodKey: key, snapshotId: status.snapshotId,
+      latest: status.snapshots[0], expectedMetricsFingerprint: status.metricsFingerprint });
+    return true;
+  });
   const invalid = report.latest.filter((d) => d.values.issues.length).length;
   const warningCount = report.latest.filter((d) => d.warnings.length).length;
   const latest = new Map(report.latest.map((d) => [d.source.building_id, d]));
@@ -296,7 +317,11 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   }
 
   async function cancel() {
-    if (busy || !await discardReason()) return;
+    if (busy || rollbackDraft.busy || !await discardReason()) return;
+    if (rollbackDraft.cloud.identity) {
+      try { await rollbackDraft.waitLocal(); }
+      catch { setError('本机草稿未保存，请先导出。'); return; }
+    }
     setConfirm(undefined);
     setReason('');
     setError('');
@@ -309,7 +334,8 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
       const { action, expectedIds, expectedEventId, expectedMetricsFingerprint } = confirm;
       body = { action, expectedIds, expectedEventId, expectedMetricsFingerprint };
     } else if (confirm.action === 'rollback') {
-      if (!snapshotId || !reason.trim()) return;
+      if (!snapshotId || !published || snapshotId !== confirm.snapshotId || !reason.trim()
+        || rollbackDraft.busy || rollbackDraft.offered) return;
       body = { action: 'rollback', snapshotId: confirm.snapshotId, expectedEventId: confirm.latest.id,
         expectedMetricsFingerprint: confirm.expectedMetricsFingerprint, reason: reason.trim() };
     } else {
@@ -325,6 +351,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
     setBusy(true);
     setError('');
     try {
+      const revision = body.action === 'rollback' ? await rollbackDraft.prepare({ reason }) : null;
       const receipt = await authFetch(endpoint, {
         method: 'POST', cache: 'no-store', body: JSON.stringify({ year, quarter, ...body }),
       });
@@ -332,6 +359,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
       if (receipt.action !== body.action || !Array.isArray(receipt.snapshotIds) || receipt.snapshotIds.length !== count) {
         throw new Error('操作未确认，请刷新后核对');
       }
+      if (body.action === 'rollback') await rollbackDraft.complete(revision);
       setConfirm(undefined);
       setReason('');
       clearMapReadCache();
@@ -353,7 +381,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
           footer={<>
             <Button variant="secondary" onClick={() => void cancel()} disabled={busy}>取消</Button>
             <Button variant={confirm.action === 'rollback' ? 'danger' : 'primary'} onClick={apply}
-              disabled={busy || (confirm.action === 'rollback' && !reason.trim())}>
+              disabled={busy || (confirm.action === 'rollback' && (!reason.trim() || rollbackDraft.busy || rollbackDraft.offered))}>
               {busy ? '提交中…' : ({ publish: '确认发布', rollback: '确认回滚', patch_buildings: '确认同步' })[confirm.action]}
             </Button>
           </>}>
@@ -364,6 +392,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
               {confirm.latest.snapshot_kind === 'single_patch' && (
                 <p>最近一次单栋勘误为 {snapshotLabel(confirm.latest.published_at)}，也将撤销。</p>
               )}
+              <FormDraftPanel draft={rollbackDraft} />
               <label className="block">回滚原因
                 <textarea required maxLength={500} className="mt-1 block w-full rounded-lg border border-slate-300 p-2"
                   disabled={busy} value={reason} onChange={event => setReason(event.target.value)} />

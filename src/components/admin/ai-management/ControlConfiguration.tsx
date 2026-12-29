@@ -1,11 +1,13 @@
 'use client';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import * as React from 'react';
 import { TOOL_GROUPS, TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
 import { controlConfigSchema, DEEP_CHAT_TIMEOUT_MS, SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
 import type { ManagementRead } from '@/src/lib/intelligence/control/managementView';
 import type { ControlAction } from './common';
 import { labels } from './common';
-import { useControlDraft } from './useControlDraft';
+import { useConfigurationEditor } from './useControlDraft';
+export { restoredControlConfiguration } from './useControlDraft';
 
 type Props={read:ManagementRead;initial:ControlConfig|null;onDirty:(dirty:boolean)=>void;act:ControlAction;busy:boolean;budgetOnly?:boolean;availableTools?:string[];hardLimits?:{tokens:number;usd:number;outputTokens:number;timeoutMs:number;deepTimeoutMs?:number}};
 export function defaultConfiguration(model:RegisteredModel,hard?:Props['hardLimits'],quickModel = model):ControlConfig{
@@ -15,12 +17,39 @@ export function defaultConfiguration(model:RegisteredModel,hard?:Props['hardLimi
  const quick={...policy,model:quickModel.id,limits:{...policy.limits,outputTokens:Math.min(1800,quickModel.outputLimit??Infinity,policy.limits.outputTokens)}};
  return controlConfigSchema.parse({protocol:'ai-control-config/1',modes:{quick,professional:policy,deep},purposes:{semantic_intent:null,synthesis:null},budget:{kind:'observe',dailyUsd:1,monthlyUsd:10,testDailyUsd:0,warningPercent:[85],providerLimits:{deepseek:null,openai:null},modelLimits:{}},disabledTools:[]});
 }
+function BudgetLimits({ config, models, canBudget, edit }: {
+  config: ControlConfig; models: ManagementRead['models']; canBudget: boolean; edit: (next: ControlConfig) => void;
+}) {
+  const { budget } = config;
+  return <details><summary>供应商及模型独立预算</summary>
+    {['deepseek', 'openai', ...models.map(model => model.id)].map(key => {
+      const provider = key === 'deepseek' || key === 'openai';
+      const value = provider ? budget.providerLimits[key] : budget.modelLimits[key];
+      const change = (next: { dailyUsd: number; monthlyUsd: number } | null) => {
+        const limits = provider ? { providerLimits: { ...budget.providerLimits, [key]: next } }
+          : { modelLimits: next ? { ...budget.modelLimits, [key]: next }
+            : Object.fromEntries(Object.entries(budget.modelLimits).filter(([id]) => id !== key)) };
+        edit({ ...config, budget: { ...budget, ...limits } });
+      };
+      return <div className="cc-row" key={key}>
+        <label><input disabled={!canBudget} type="checkbox" checked={!!value} onChange={e =>
+          change(e.target.checked ? { dailyUsd: budget.dailyUsd, monthlyUsd: budget.monthlyUsd } : null)} />{key}</label>
+        {value && (['dailyUsd', 'monthlyUsd'] as const).map(field => <label key={field}>
+          {field === 'dailyUsd' ? '日 USD' : '月 USD'}
+          <input disabled={!canBudget} type="number" step="0.001" value={value[field]}
+            onChange={e => change({ ...value, [field]: Number(e.target.value) })} />
+        </label>)}
+      </div>;
+    })}
+  </details>;
+}
+
 export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=false,availableTools=[],hardLimits}:Props){
  const eligible=read.models.filter(m=>m.enabled&&m.verification!=='unverified'&&m.tools&&m.streaming);
  const first=eligible.find(m=>m.model==='deepseek-v4-pro')??eligible[0];
  const quick=eligible.find(m=>m.model==='deepseek-flash');
  const [modelSearch,setModelSearch]=React.useState(''),[provider,setProvider]=React.useState('');
- const editor = useControlDraft({
+ const editor = useConfigurationEditor({
   read, initial: initial ?? (first ? defaultConfiguration(first, hardLimits, quick) : null),
   budgetOnly, act, busy, onDirty,
  });
@@ -50,7 +79,8 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
     : [...new Set([...config.disabledTools, ...tools])];
   edit({ ...config, disabledTools });
  }
- return <section aria-label="配置编辑">
+ return <section aria-label="配置编辑" onFocusCapture={() => editor.focus()}>
+  <FormDraftPanel draft={editor.workspace} />
   <p>{budgetOnly ? '仅调整预算和单次请求上限，保留线上模型、路由和工具设置。' : '发布后，新请求使用新配置。'}</p>
   {editor.outdated && <div role="alert" className="cc-alert-banner">
    <span>线上配置或已保存的草稿已变更。已保留本页内容，请核对差异后重新编辑。</span>
@@ -92,11 +122,7 @@ export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=f
     {invalidThresholds && <span role="alert">请填写 1 至 5 个介于 1 和 100 之间的整数。</span>}
    </label>
   </div>
-  <details><summary>供应商及模型独立预算</summary>{(['deepseek','openai',...models.map(m=>m.id)]).map(key=>{
-   const provider=key==='deepseek'||key==='openai';const value=provider?config.budget.providerLimits[key]:config.budget.modelLimits[key];
-   const change=(next:{dailyUsd:number;monthlyUsd:number}|null)=>edit({...config,budget:{...config.budget,...(provider?{providerLimits:{...config.budget.providerLimits,[key]:next}}:{modelLimits:next?{...config.budget.modelLimits,[key]:next}:Object.fromEntries(Object.entries(config.budget.modelLimits).filter(([k])=>k!==key))})}});
-   return <div className="cc-row" key={key}><label><input disabled={!canBudget} type="checkbox" checked={!!value} onChange={e=>change(e.target.checked?{dailyUsd:config.budget.dailyUsd,monthlyUsd:config.budget.monthlyUsd}:null)} />{key}</label>{value&&(['dailyUsd','monthlyUsd'] as const).map(k=><label key={k}>{k==='dailyUsd'?'日 USD':'月 USD'}<input disabled={!canBudget} type="number" step="0.001" value={value[k]} onChange={e=>change({...value,[k]:Number(e.target.value)})} /></label>)}</div>;
-  })}</details></fieldset>
+  <BudgetLimits config={config} models={models} canBudget={canBudget} edit={edit} /></fieldset>
   {(canModels || canBudget) && <>
    <label>发布原因<input value={reason} maxLength={500} onChange={e=>editor.changeReason(e.target.value)} /></label>
    <div className="cc-row">

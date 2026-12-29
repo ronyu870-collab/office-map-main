@@ -83,16 +83,50 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   });
 
-  it('blocks before sending when durable storage is unavailable', async () => {
-    const send = vi.fn(); const attempt = new QuarterlySubmissionAttempt(identity, null);
-    await expect(attempt.submit(batch(), send)).rejects.toThrow('恢复凭据');
-    expect(send).not.toHaveBeenCalled(); expect(attempt.hasPending()).toBe(false);
+  it.each(['disabled','quota','read-error'])('uses a stable in-memory request ID when storage is %s', async failure => {
+    const { storage } = memoryStorage();
+    if (failure === 'quota') vi.mocked(storage.setItem).mockImplementation(() => { throw new Error('quota'); });
+    if (failure === 'read-error') vi.mocked(storage.getItem).mockImplementation(() => { throw new Error('blocked'); });
+    const send = vi.fn().mockRejectedValueOnce(Error('timeout')).mockResolvedValue(receipt);
+    const attempt = new QuarterlySubmissionAttempt(identity, failure === 'disabled' ? null : storage);
+    await expect(attempt.submit(batch(), send)).rejects.toThrow('timeout');
+    expect(attempt.hasPending()).toBe(true);
+    await expect(attempt.submit(null, send)).resolves.toEqual(receipt);
+    await expect(attempt.submit(batch(), send)).resolves.toEqual(receipt);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   });
 
-  it('blocks before sending when storage quota prevents saving the request ID', async () => {
-    const { storage } = memoryStorage(); vi.mocked(storage.setItem).mockImplementation(() => { throw new Error('quota'); });
-    const send = vi.fn(); const attempt = new QuarterlySubmissionAttempt(identity, storage);
-    await expect(attempt.submit(batch(), send)).rejects.toThrow('恢复凭据'); expect(send).not.toHaveBeenCalled();
+  it.each([{}, {...receipt, submitted_at:'2026-02-31T12:00:00Z'}, {...receipt,p_user_id:'other'}, {...receipt, regular_count:2}, {...receipt, submitted_at:'bad-date'}, {...receipt, submitted_at:7}])(
+    're-verifies a damaged cached receipt without issuing another ID %j',async broken => {
+      const { storage } = memoryStorage();
+      const key = draftCacheKey(identity) + ':submission';
+      storage.setItem(key, '{');
+      storage.setItem(key + ':request:bad', 'null');
+      const id = crypto.randomUUID();
+      storage.setItem(key + ':request:' + id, JSON.stringify({requestId:id, batch:batch(),receipt:broken}));
+      const attempt = new QuarterlySubmissionAttempt(identity,storage);
+      const send = vi.fn().mockResolvedValue(receipt);
+      expect(attempt.hasPending()).toBe(true);
+      expect(await attempt.submitWithOutcome(batch(111),send)).toEqual({receipt,reused:false});
+      expect(send).toHaveBeenCalledExactlyOnceWith(batch(),id);
+      expect(storage.getItem(key)).toBe('{');
+    });
+
+  it.each(['throws','denied','hangs'])('degrades safely when browser lock access %s', async failure => {
+    let delayed: (()=>Promise<unknown>) | undefined;
+    vi.stubGlobal('navigator',{get locks(){
+      if (failure==='throws') throw new Error('blocked');
+      return {request:(_key:string,callback:()=>Promise<unknown>)=>{
+        if (failure==='denied') return Promise.reject(new Error('denied'));
+        delayed=callback;
+        return new Promise<never>(()=>{});
+      }};
+    }});
+    const send=vi.fn().mockResolvedValue(receipt);
+    expect(await new QuarterlySubmissionAttempt(identity,null).submit(batch(),send)).toEqual(receipt);
+    await delayed?.();
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('returns the stored receipt for identical repeats before and after reload', async () => {
@@ -141,10 +175,45 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   });
 
-  it('rejects a cross-account cached record instead of sending it', () => {
+  it.each([{requestId:'broken', batch:batch()}, {requestId:crypto.randomUUID(), batch:{...batch(), p_user_name:null}}])(
+    'isolates a legacy request that cannot be sent to the deployed RPC %#', async record => {
+      const {storage}=memoryStorage();
+      const key=draftCacheKey(identity)+':submission';
+      storage.setItem(key,JSON.stringify(record));
+      const attempt=new QuarterlySubmissionAttempt(identity,storage);
+      expect(attempt.hasPending()).toBe(false);
+      const send=vi.fn().mockResolvedValue(receipt);
+      await attempt.submit(batch(411),send);
+      expect(send).toHaveBeenCalledExactlyOnceWith(batch(411),expect.any(String));
+      expect(storage.getItem(key)).toEqual(JSON.stringify(record));
+    });
+
+  it('limits old arguments and asks the server to settle contradictory local state',async()=>{
+    const {storage}=memoryStorage();
+    const id=crypto.randomUUID();
+    const rejected={code:'22023',message:'submission_request_payload_mismatch'};
+    storage.setItem(draftCacheKey(identity)+':submission',JSON.stringify({
+      requestId:id,batch:{...batch(),obsolete:true},receipt,rejected,
+    }));
+    const attempt=new QuarterlySubmissionAttempt(identity,storage);
+    expect(attempt.hasPending()).toBe(true);
+    const send=vi.fn().mockRejectedValueOnce(rejected).mockResolvedValue(receipt);
+    await expect(attempt.submit(null,send)).rejects.toEqual(rejected);
+    expect(send).toHaveBeenCalledExactlyOnceWith(batch(),id);
+    expect(attempt.hasPending()).toBe(false);
+    await attempt.submit(batch(333),send);
+    expect(send.mock.calls[1][0]).toEqual(batch(333));
+    expect(send.mock.calls[1][1]).not.toEqual(id);
+  });
+
+  it('isolates a cross-account cached record and sends only current input', async () => {
     const { storage } = memoryStorage();
     storage.setItem(`${draftCacheKey(identity)}:submission`, JSON.stringify({ requestId: 'synthetic-request', batch: { ...batch(), p_user_id: 'other-account' } }));
-    expect(() => new QuarterlySubmissionAttempt(identity, storage)).toThrow('恢复副本无效');
+    const attempt = new QuarterlySubmissionAttempt(identity,storage);
+    expect(attempt.hasPending()).toBe(false);
+    const send=vi.fn().mockResolvedValue(receipt);
+    await attempt.submit(batch(111),send);
+    expect(send).toHaveBeenCalledExactlyOnceWith(batch(111),expect.any(String));
   });
   it('keeps a terminal SQL rejection record and sends corrected edits with a new request ID', async () => {
     const { storage, values } = memoryStorage();
@@ -185,8 +254,8 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
   it('discovers and reconciles every immutable pending request even after the shared pointer was overwritten', async () => {
     const { storage, values } = memoryStorage();
     const key = `${draftCacheKey(identity)}:submission`;
-    const first = { requestId: 'synthetic-first-request', batch: batch(100) };
-    const second = { requestId: 'synthetic-second-request', batch: batch(200) };
+    const first = { requestId: crypto.randomUUID(), batch: batch(100) };
+    const second = { requestId: crypto.randomUUID(), batch: batch(200) };
     storage.setItem(`${key}:request:${first.requestId}`, JSON.stringify(first));
     storage.setItem(`${key}:request:${second.requestId}`, JSON.stringify(second));
     storage.setItem(key, JSON.stringify(second));
@@ -277,4 +346,24 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+});
+
+it('重开并核验超时请求时，回执仍只绑定原先提交的私人草稿版本', async () => {
+  const { storage } = memoryStorage();
+  const pending = new QuarterlySubmissionAttempt(identity, storage);
+  const first = { id: crypto.randomUUID(), version: 3 };
+  const failed = vi.fn().mockRejectedValue(Error('timeout'));
+  await expect(pending.submitWithOutcome(batch(222), failed, first)).rejects.toThrow('timeout');
+  expect(pending.confirmedDraft()).toBeUndefined();
+  const resume = new QuarterlySubmissionAttempt(identity, storage);
+  const retry = vi.fn().mockResolvedValue(receipt);
+  const newer = { ...first, version: 4 };
+  await resume.submitWithOutcome(batch(444), retry, newer);
+  expect(retry).toHaveBeenCalledExactlyOnceWith(batch(222), failed.mock.calls[0][1]);
+  expect(resume.confirmedDraft()).toEqual(first);
+  const restart = new QuarterlySubmissionAttempt(identity, storage);
+  expect(restart.confirmedDraft()).toEqual(first);
+  await restart.submitWithOutcome(batch(444), retry, newer);
+  expect(restart.confirmedDraft()).toEqual(newer);
+  expect(retry).toHaveBeenCalledTimes(2);
 });

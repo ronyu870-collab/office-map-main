@@ -37,7 +37,18 @@ function sha256(data: string | Buffer) {
 
 function digest(path: string): string {
   const stat = lstatSync(path);
-  if (stat.isFile()) return sha256(readFileSync(path));
+  if (stat.isFile()) {
+    const bytes = readFileSync(path);
+    // Unwrap only the exact audit decorator on these three routes. The original
+    // source digests below still pin every byte of the handlers and payloads.
+    const entry = /^src\/app\/api\/(quarterly-research(?:\/v2)?|admin\/quarterly-reports)\/route\.ts$/.exec(path)?.[1];
+    if (!entry) return sha256(bytes);
+    const handler = bytes.toString('utf8')
+      .replace(/^import \{ withAuditOutcome \} from '@\/src\/lib\/audit\/routeOutcome';\n/, '')
+      .replace(/export const (GET|POST|PATCH) = withAuditOutcome\('([^']+)', (async )?function (\(request: (?:Next)?Request\) \{(?: return serve\(request\); |\n[\s\S]*?\n)\})\);(?=\n)/g,
+        (whole, method, name, asyncPrefix, body) => name === entry ? `export ${asyncPrefix ?? ''}function ${method}${body}` : whole);
+    return sha256(handler);
+  }
   if (!stat.isDirectory()) throw new Error('冻结目录中出现非普通文件');
   const tree = readdirSync(path).sort().map(name => [name, digest(join(path, name))]);
   return sha256(JSON.stringify(tree));

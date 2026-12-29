@@ -89,14 +89,17 @@ it('locks an alert during save and advances the expected revision from the actua
   const act = vi.fn(async () => ({ allowed: true, result: { id: rule.id, revision: updated } }));
   render(<DiagnosticsPanel busy={false} canEdit act={act} data={{ allowed: true, asOf: new Date().toISOString(),
     rules: [{ id: rule.id, definition: rule, revision }], alerts: [], errors: [], toolsHealth: [] }} />);
-  fireEvent.click(screen.getByText(/告警规则/));
+  fireEvent.click(screen.getByText(/^告警规则（最多/));
   fireEvent.click(screen.getByRole('button', { name: /synthetic/ }));
   for (const [expectedRevision, threshold] of [[revision, 12], [updated, 18]] as const) {
     fireEvent.change(screen.getByLabelText('阈值'), { target: { value: String(threshold) } });
-    fireEvent.change(screen.getByLabelText('告警操作原因'), { target: { value: '更新提醒' } });
+    fireEvent.change(screen.getByLabelText('告警操作原因'), { target: { value: '独立处理原因' } });
+    expect(screen.getByRole('button', { name: '保存规则' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('规则变更原因'), { target: { value: '更新提醒' } });
     fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
     expect(screen.getByLabelText('阈值')).toBeDisabled();
     await waitFor(() => expect(screen.getByLabelText('阈值')).toBeEnabled());
+    expect(screen.getByLabelText('告警操作原因')).toHaveValue('独立处理原因');
     expect(act).toHaveBeenLastCalledWith({ action: 'alert_rule', rule: { ...rule, threshold },
       expectedRevision, reason: '更新提醒' });
   }

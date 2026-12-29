@@ -6,7 +6,7 @@ import { readPlanImage } from '@/src/services/devPlanApi';
 import type { PlanImage } from '@/src/lib/admin/dev-plans/model';
 import { fieldClass } from './PlanSelect';
 
-export type DraftImage = { id: string; caption: string; file?: File; saved?: PlanImage };
+export type DraftImage = { id: string; caption: string; file?: File; saved?: PlanImage; pending?: boolean };
 
 export function PlanImageCard({ image, planId, index, size, disabled, onMove, onCaption, onRemove, onPreview }: {
   image: DraftImage; planId: string; index: number; size: number; disabled: boolean;
@@ -18,6 +18,7 @@ export function PlanImageCard({ image, planId, index, size, disabled, onMove, on
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
   useEffect(() => {
+    if (!image.file && !image.saved) return;
     const controller = new AbortController();
     let url: string | undefined;
     const file = image.file ? Promise.resolve(image.file) : readPlanImage(planId, image.id, controller.signal);
@@ -27,7 +28,7 @@ export function PlanImageCard({ image, planId, index, size, disabled, onMove, on
       setSource({ id: image.id, src: url });
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [image.file, image.id, planId, attempt]);
+  }, [image.file, image.id, image.saved, planId, attempt]);
   const src = source?.id === image.id ? source.src : null;
 
   return <li className="min-w-0">
@@ -36,7 +37,7 @@ export function PlanImageCard({ image, planId, index, size, disabled, onMove, on
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={image.caption || label} className="aspect-video w-full object-contain" />
     </button> : <div className="flex aspect-video items-center justify-center rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] text-sm">
-      {failed ? <Button variant="ghost" onClick={() => { setFailed(false); retry(attempt + 1); }}>重试预览</Button> : '正在读取截图'}
+      {failed ? <Button variant="ghost" onClick={() => { setFailed(false); retry(attempt + 1); }}>重试预览</Button> : image.pending && !image.file ? '正在找回草稿截图' : '正在读取截图'}
     </div>}
     <input aria-label={'图 ' + (index + 1) + ' 图注'} className={fieldClass + ' mt-2'} placeholder="添加图注" maxLength={240} value={image.caption} onChange={event => onCaption(event.target.value)} disabled={disabled} />
     <div className="flex flex-wrap gap-x-1">

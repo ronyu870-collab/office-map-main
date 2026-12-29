@@ -1,6 +1,6 @@
 'use client';
-
 import { formatLeaseStartMonth } from '../leaseEntryModel';
+
 import { useLeaseTableScroll } from './useLeaseTableScroll';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
@@ -363,10 +363,12 @@ export function SubmissionDetailTable({
   }, [activeMenu, filters, submissions]);
   const filteredSubmissions = React.useMemo(() => queryLeaseTable(submissions, filters, sort), [submissions, filters, sort]);
 
-  React.useEffect(() => {
+  const [pagedRows, setPagedRows] = React.useState(filteredSubmissions);
+  if (pagedRows !== filteredSubmissions) {
+    setPagedRows(filteredSubmissions);
     setCurrentPage(1);
     setExpandedId(null);
-  }, [filteredSubmissions]);
+  }
 
   const updateFilter = (key: LeaseColumnKey, filter: LeaseColumnFilter) => {
     setFilters((previous) => {
@@ -413,7 +415,7 @@ export function SubmissionDetailTable({
   </div>;
   return (
     <>
-      {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
+      {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease key={voidRow.id} id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
       <div className={outerClass}>
       {/* ── 工具栏 ── */}
       <div className={`shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-3 sm:px-5 ${isFullscreen ? '' : 'rounded-t-lg'}`}>

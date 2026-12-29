@@ -1,16 +1,35 @@
 import { supabase } from '@/src/services/supabaseClient';
-import { fields, version, type Drafts, type Building } from './model';
+import { isDraftObject } from '@/src/lib/drafts/form';
+import { editableFields, fields, version, type Drafts, type Building } from './model';
 
 export type CloudState = 'local' | 'saving' | 'saved' | 'offline' | 'conflict';
 export type CloudSnapshot = { revision?: number; drafts?: Drafts };
 type Scope = { p_actor: string; p_year: number; p_quarter: number; p_admin: boolean };
 
+export function readableBackfill(drafts: unknown): Drafts {
+  if (!isDraftObject(drafts)) return {};
+  const result: Drafts = {};
+  for (const [id, value] of Object.entries(drafts)) {
+    if (!isDraftObject(value) || typeof value.version !== 'string' || !isDraftObject(value.patch)) continue;
+    if (['__proto__', 'constructor', 'prototype'].includes(id)) continue;
+    const patch: Drafts[string]['patch'] = {};
+    for (const field of editableFields) {
+      const text = value.patch[field];
+      if (typeof text === 'string') patch[field] = text;
+      else if (typeof text === 'number' && Number.isFinite(text)) patch[field] = String(text);
+    }
+    if (Object.keys(patch).length) result[id] = { version: value.version, patch };
+  }
+  return result;
+}
+
 // Keep independent blanks when another operator has meanwhile filled a cell.
 export function reconcile(rows: Building[], drafts: Drafts) {
   const valid: Drafts = {};
   let stale = false;
+  const source = readableBackfill(drafts);
   for (const row of rows) {
-    const saved = drafts[row.id];
+    const saved = source[row.id];
     if (!saved) continue;
     if (saved.version === version(row)) {
       valid[row.id] = saved;
@@ -30,7 +49,7 @@ export function reconcile(rows: Building[], drafts: Drafts) {
     ));
     if (Object.keys(patch).length) valid[row.id] = { version: version(row), patch };
   }
-  return { valid, stale: stale || Object.keys(valid).length !== Object.keys(drafts).length };
+  return { valid, stale: stale || Object.keys(valid).length !== Object.keys(drafts ?? {}).length };
 }
 
 // One queue per mounted account/period. A delayed response can never mark a
@@ -45,10 +64,14 @@ export function draftQueue(scope: Scope, initial: number, notify: (s: CloudState
   async function drain(): Promise<boolean> {
     while (pending && !stopped) {
       const saving = pending;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
-        const { data, error } = await supabase.rpc('save_quarterly_backfill_drafts_v1', {
-          ...scope, p_revision: revision, p_drafts: saving,
-        });
+        const { data, error } = await Promise.race([
+          supabase.rpc('save_quarterly_backfill_drafts_v1', {
+            ...scope, p_revision: revision, p_drafts: saving,
+          }),
+          new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(Error('offline')), 900); }),
+        ]);
         if (stopped) return false;
         if (error?.message?.includes('BACKFILL_DRAFT_CONFLICT')) {
           conflict = true;
@@ -62,7 +85,7 @@ export function draftQueue(scope: Scope, initial: number, notify: (s: CloudState
       } catch {
         if (!stopped) notify('offline', revision);
         return false;
-      }
+      } finally { clearTimeout(deadline); }
     }
     if (!stopped) notify('saved', revision);
     return !stopped;

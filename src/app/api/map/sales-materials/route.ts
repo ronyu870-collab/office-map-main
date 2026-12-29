@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -66,7 +67,7 @@ async function audit(admin: SupabaseClient, identity: EffectiveRequestIdentity, 
   }, `map/sales-materials/${action.toLowerCase()}`);
 }
 
-export async function GET(request: Request): Promise<Response> {
+export const GET = withAuditOutcome('map/sales-materials', async function (request: Request): Promise<Response> {
   try {
     const auth = await authorize(request);
     if ('response' in auth) return auth.response;
@@ -79,7 +80,7 @@ export async function GET(request: Request): Promise<Response> {
     console.error('[map/sales-materials] GET failed', error);
     return json({ error: '销控资料读取失败，请稍后重试' }, 500);
   }
-}
+});
 
 async function readMaterials(request: Request, { admin, identity }: Exclude<Authorized, { response: NextResponse }>): Promise<Response> {
   const params = new URL(request.url).searchParams;

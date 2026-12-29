@@ -2,6 +2,8 @@ import { cleanup, createEvent, fireEvent, render, screen, within } from '@testin
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from '@/src/lib/pitch-v2/types';
+import { CanvasDraft } from '../CanvasDraft';
+import type { PitchCanvasInput } from '@/src/lib/pitch-v2/draft-store';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
 afterEach(cleanup);
@@ -229,4 +231,29 @@ describe('提案页面与演讲备注', () => {
     fireEvent.keyDown(screen.getByRole('dialog', { name: '选择页面模板' }), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+});
+
+it('未失焦的临时圆环数值重开后仍可补全，合法图表未被覆盖', () => {
+  const chart: PitchChart = { type: 'donut', unit: '份', categories: ['甲'], series: [{ name: '报价', values: [3] }] };
+  const slide = { ...getSlide('chart-insight'), chart };
+  const onDeckChange = vi.fn();
+  const changes: PitchCanvasInput[] = [];
+  const mount = (inputs: PitchCanvasInput[]) => render(
+    <CanvasDraft.Provider value={{ slideId: slide.id, inputs, change: input => changes.push(input) }}>
+      <PitchStudioV2Preview initialDeck={{ ...sample, slides: [slide] }} onDeckChange={onDeckChange} />
+    </CanvasDraft.Provider>);
+  const first = mount([]);
+  onDeckChange.mockClear();
+  disclosure('编辑图表');
+  change('甲 · 报价', '0');
+  const provisional = changes.find(row => row.chart);
+  expect(provisional?.chart?.series[0].values).toEqual([0]);
+  expect(onDeckChange).not.toHaveBeenCalled();
+  first.unmount();
+  mount([provisional!]);
+  disclosure('编辑图表');
+  expect(screen.getByRole('alert')).toHaveTextContent('已恢复编辑中的图表');
+  expect((screen.getByLabelText('甲 · 报价') as HTMLInputElement).value).toBe('0');
+  change('甲 · 报价', '9');
+  expect(onDeckChange.mock.lastCall?.[0].slides[0].chart.series[0].values).toEqual([9]);
 });

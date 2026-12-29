@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { managementClient } from '@/src/app/api/admin/managementAccess'
 import { mutationResult, unavailable } from '@/src/app/api/lease-submission/adminResult'
@@ -13,6 +14,7 @@ const fields = {
   owner: z.string().nullish(), property_management: z.string().nullish(), master_expected: master.nullish(),
 }
 const schema = z.strictObject({
+  p_draft: z.strictObject({ draft_pk: z.uuid(), operation_id: z.uuid(), version: z.int().positive(), final: z.boolean().optional() }).optional(),
   p_request_id: id, p_reason: z.string().trim().min(1).max(2000).nullish(),
   p_year: z.int().min(2020).max(2100), p_quarter: z.int().min(1).max(4), p_tab: z.enum(['GradeA','GradeB','BP']),
   p_regular_rows: z.array(z.looseObject({ building_id: z.uuid(), ...fields })),
@@ -22,7 +24,7 @@ const schema = z.strictObject({
   const restore = !!input.p_restore_version_id
   const rows = [...input.p_regular_rows, ...input.p_future_rows]
   if (restore) {
-    if (rows.length !== 1 || !id.safeParse(rows[0].expected_id).success
+    if (input.p_draft || rows.length !== 1 || 'master' in rows[0] || !id.safeParse(rows[0].expected_id).success
         || input.p_sync_master === undefined || input.p_expected_master === undefined
         || input.p_sync_master !== Boolean(input.p_expected_master)) return false
   } else if (input.p_sync_master !== undefined || input.p_expected_master !== undefined) return false
@@ -42,7 +44,7 @@ const schema = z.strictObject({
   })
 })
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('update/admin-override', async function (request: Request) {
   try {
     const client = await managementClient(request)
     if (!client) return Response.json({ error: '需要管理员身份' }, { status: 403 })
@@ -51,10 +53,15 @@ export async function POST(request: Request) {
     const params = input.data.p_restore_version_id
       ? { ...input.data, p_reason: input.data.p_reason ?? null }
       : input.data
-    const { data, error } = await client.rpc('submit_quarterly_admin_override_v1', params)
-    if (error?.message === 'quarterly_master_conflict' || error?.message === 'quarterly_master_intent_required') {
+    // Formal writes with master notes still need their before-value checks
+    // when draft storage is unavailable. Restores use the historical writer.
+    const hasMaster = [...params.p_regular_rows, ...params.p_future_rows].some(row => 'master' in row)
+    const { data, error } = params.p_draft || hasMaster
+      ? await client.rpc('submit_quarterly_admin_override_draft_v1', { ...params, p_draft: params.p_draft ?? null })
+      : await client.rpc('submit_quarterly_admin_override_v1', params)
+    if (error?.message === 'master_conflict' || error?.message === 'quarterly_master_conflict' || error?.message === 'quarterly_master_intent_required') {
       return Response.json({ error: '主档或最新楼书已变化，请刷新后重新核对业主和物业。' }, { status: 409 })
     }
     return mutationResult(data, error, 'admin-override')
   } catch { return unavailable() }
-}
+});

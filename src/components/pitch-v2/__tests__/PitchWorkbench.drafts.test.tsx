@@ -411,7 +411,7 @@ it.each(['brief', 'interview', 'outline', 'deck'] as const)('从 %s 一步回首
     await waitFor(()=>expect(new URLSearchParams(window.location.search).get('draft')).toBe('resume-draft'));
     const steps = within(await screen.findByRole('navigation', { name: '制作步骤' }));
     expect(steps.getByRole('button', { name: label, current: 'step' })).toBeVisible();
-    if (step === 'interview') { expect(screen.queryByText(question.prompt)).toBeNull(); expect(screen.getByRole('button',{name:'生成大纲'})).toBeEnabled(); }
+    if (step === 'interview') { expect(screen.getByText(question.prompt)).toBeVisible(); expect(screen.getByRole('button',{name:'继续'})).toBeEnabled(); }
   };
   await open();
   await check();
@@ -484,7 +484,7 @@ it('浏览器前进和后退可在首页与草稿间切换，删除的草稿不�
 
   fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  fireEvent.click(await screen.findByRole('button', { name: '删除 历史位置' }));
+  fireEvent.click(await screen.findByRole('button', { name: '归档 历史位置' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: '继续编辑 历史位置' })).not.toBeInTheDocument());
   await act(async () => { window.history.back(); });
   expect(await screen.findByRole('alert')).toHaveTextContent('未找到这份草稿');
@@ -508,3 +508,46 @@ it('离线保存不发送请求，恢复网络后仅确认写入成功的当前�
     expect(cloud.write.mock.calls[0][0].draft?.prompt).toBe('离线编辑稿');
   } finally { online.mockRestore(); }
 });
+
+it('中断标签的内容已单独归档时，可以从提示直接找回副本', async () => {
+  const owner = crypto.randomUUID();
+  const original = createPitchDraftStore(owner);
+  const draft = { id: 'two-tabs', title: '共同版本', scenario: 'site-selection' as const, step: 'brief' as const, prompt: '测试需求' };
+  await original.saveDraft(draft);
+  await original.loadDraft(draft.id);
+  original.stageRecovery({ ...draft, title: '未落盘的提案标题' });
+  await createPitchDraftStore(owner).deleteDraft(draft.id);
+  render(<PitchWorkbench userId={owner} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看中断的编辑' }));
+  const dialog = await screen.findByRole('dialog', { name: '已归档草稿' });
+  expect(await within(dialog).findByText('未落盘的提案标题')).toBeVisible();
+});
+
+it.each([
+  ['list-500', 'private'], ['list-timeout', 'quota'], ['write-500', 'quota'],
+  ['write-timeout', 'private'], ['write-timeout', 'silent'],
+] as const)('草稿 %s 与本地 %s 同时失败，仍发出全部九页请求并能编辑标题', async (failure, storage) => {
+  const cloud = cloudFixture([]);
+  const stuck = () => new Promise<never>(() => {});
+  if (failure === 'list-500') cloud.list.mockRejectedValue(new Error('500'));
+  if (failure === 'list-timeout') cloud.list.mockImplementation(stuck);
+  if (failure === 'write-500') cloud.write.mockRejectedValue(new Error('500'));
+  if (failure === 'write-timeout') cloud.write.mockImplementation(stuck);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  const unavailable = () => { throw new DOMException('storage', storage === 'private' ? 'SecurityError' : 'QuotaExceededError'); };
+  vi.stubGlobal('indexedDB', { open: storage === 'silent' ? () => ({}) : unavailable });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(unavailable);
+  if (storage === 'private') vi.spyOn(Storage.prototype, 'getItem').mockImplementation(unavailable);
+  render(<PitchWorkbench userId="owner" />);
+  await screen.findByRole('textbox', { name: '演示需求' }, { timeout: 3000 });
+  await choosePreset('site-selection', pitchPresets[0].title);
+  const pages = vi.mocked(pitchRequest).mock.calls.filter(([path]) => path === 'generate-slide')
+    .map(([, body]) => (body as { index: number }).index);
+  expect(pages.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(cloud.list).toHaveBeenCalled();
+  if (failure.startsWith('write')) expect(cloud.write).toHaveBeenCalled();
+  const title = screen.getByRole('textbox', { name: '方案标题' });
+  fireEvent.change(title, { target: { value: '成稿上的新输入' } });
+  expect(title).toHaveValue('成稿上的新输入');
+  expect(screen.queryByText(/已同步到云端/)).not.toBeInTheDocument();
+}, 15000);

@@ -21,6 +21,8 @@ const modules = {
   '../buildingPhotosClient': compile('src/services/buildingPhotosClient.ts'),
   '../salesMaterialsClient': compile('src/services/salesMaterialsClient.ts'),
   '@/src/services/impersonationHeaders': compile('src/services/impersonationHeaders.ts'),
+  './impersonationState': compile('src/services/impersonationState.ts'),
+  '@/src/types/auth': compile('src/types/auth.ts'),
   gallery: compile('src/services/map/buildingPhotoGallery.ts'),
 };
 const bootstrap = `

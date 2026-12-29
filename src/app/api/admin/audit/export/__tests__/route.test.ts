@@ -33,10 +33,11 @@ it('rejects viewers and impersonated administrators before any data or receipt a
 it('uses server-side current filters and exports only explicit sanitized summary columns',async()=>{
  const response=await POST(request('json',{view:'all',targetTable:'buildings',targetId:'object-id',operationId:'request-id'}));
  expect(response.status).toBe(200);expect(response.headers.get('cache-control')).toContain('no-store');
- const result=await response.json();expect(result.count).toBe(1);expect(result.records[0].business_outcome).toBe('partial');expect(result.records[0].error_message).toBe('Bearer [REDACTED]');
+ const result=await response.json();expect(result.count).toBe(1);expect(result.records[0].business_outcome).toBe('partial');expect(result.records[0].error_message).toBeNull();expect(result.records[0].target_name).toBe('AI 任务摘要');
  expect(JSON.stringify(result)).not.toMatch(/restricted AI original|private-token|password/);
- expect(fixture.calls).toContainEqual(['audit_logs','eq','target_id','object-id']);
- expect(fixture.calls).toContainEqual(['audit_logs','or','details->>operation_id.eq.request-id,details->>request_id.eq.request-id,details->>correlation_id.eq.request-id,details->>event_group.eq.request-id,event_id.eq.request-id']);
+ expect(fixture.calls).toContainEqual(['audit_logs','or','and(object_type.eq.building,object_id.eq.object-id),and(object_id.is.null,or(and(target_table.eq.buildings,target_id.eq.object-id),details->>building_id.eq.object-id))']);
+ expect(fixture.calls).toContainEqual(['audit_logs','or','operation_id.eq.request-id,batch_id.eq.request-id,event_id.eq.request-id,and(operation_id.is.null,or(details->>operation_id.eq.request-id,details->>request_id.eq.request-id,details->>correlation_id.eq.request-id,details->>event_group.eq.request-id))']);
+ expect(fixture.calls.find(c=>c[0]==='audit_logs'&&c[1]==='select')?.[2]).toContain('object_type,object_id,object_name,quarter,batch_id,operation_id');
  expect(fixture.calls.find(c=>c[0]==='audit_logs'&&c[1]==='select')?.[2]).not.toContain('*');
  expect(fixture.complete).toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_state:'success'}));
 });
@@ -48,6 +49,8 @@ it('refuses delivery when durable intent, final persistence, reads, or live auth
 });
 it('bounds the result and neutralizes CSV formulas while generating a readable Excel workbook',async()=>{
  fixture.rows.push({id:2});expect((await POST(request('json',{},1))).status).toBe(413);fixture.rows.pop();
+ // Verify CSV injection mitigation on a non-restricted business object.
+ fixture.rows[0].action_type='VIEW_BUILDING';
  const csv=await POST(request('csv'));expect(await csv.text()).toContain("\"'=HYPERLINK");
  const excel=await POST(request('xlsx'));expect(excel.status).toBe(200);
  const book = createWorkbook();

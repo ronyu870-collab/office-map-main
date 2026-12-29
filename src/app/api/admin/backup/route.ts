@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import JSZip from 'jszip'
 import { z } from 'zod'
 import { Readable } from 'node:stream'
@@ -68,5 +69,5 @@ async function handle(request: Request, write: boolean) {
     return Response.json({ error: '未能完整导出业务表快照，请稍后重试' }, { status: 503 })
   }
 }
-export const GET = (request: Request) => handle(request, false)
-export const POST = (request: Request) => handle(request, true)
+export const GET = withAuditOutcome('admin/backup', (request: Request) => handle(request, false))
+export const POST = withAuditOutcome('admin/backup', (request: Request) => handle(request, true))

@@ -1,6 +1,8 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { NoticeManager } from '../NoticeManager';
 import { AdminEditProtection } from '../admin/AdminEditProtection';
 import { noticeDraftKey } from '../admin/noticeDraftStorage';
@@ -27,7 +29,7 @@ const published = { id: 'notice-1', content: '已发布公告', updated_by: 'adm
 const summary = { id: published.id, contentPreview: published.content, hasMore: false, updated_by: published.updated_by, updated_at: published.updated_at };
 
 beforeEach(() => { sessionStorage.clear(); vi.clearAllMocks(); api.getActiveNoticeSummaries.mockResolvedValue([]); api.publishNotice.mockResolvedValue(published); api.deactivateNotice.mockResolvedValue(undefined); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 async function open(draftStorageKey?: string) { await act(async () => { render(<NoticeManager adminEmail="admin@example.test" draftStorageKey={draftStorageKey} />); }); }
 function drafts() { return screen.getAllByRole('textbox') as HTMLTextAreaElement[]; }
 function fill(values: string[]) { values.forEach((value, index) => fireEvent.change(drafts()[index], { target: { value } })); }
@@ -136,6 +138,34 @@ describe('notice draft preservation', () => {
 });
 
 describe('编辑已生效公告', () => {
+  it('恢复已有公告的草稿不会发布，核对正文和新版本后仅归档对应草稿', async () => {
+    const ws = formHarness();
+    api.getActiveNoticeSummaries.mockResolvedValue([summary]);
+    ws.seed(formDraft('noticeEdit', summary.id), { text: '待审正文', originalUpdatedAt: summary.updated_at });
+    await open();
+    fireEvent.click(screen.getByText('编辑公告'));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('textbox', { name: '公告正文' })).toHaveValue('待审正文');
+    expect(editor.update).not.toHaveBeenCalled();
+    editor.maybeSingle.mockResolvedValueOnce({ data: { ...published, updated_at: '2026-10-16T01:00:00Z', content: '待审正文' }, error: null });
+    fireEvent.click(screen.getByText('保存并更新首页'));
+    await waitFor(() => expect(ws.first().status).toBe('archived'));
+    expect(editor.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一条公告在草稿之后被修改时，保留旧稿但不以新版本覆盖', async () => {
+    const ws = formHarness();
+    api.getActiveNoticeSummaries.mockResolvedValue([summary]);
+    ws.seed(formDraft('noticeEdit', summary.id), { text: '另一版正文', originalUpdatedAt: '2026-10-11T00:00:00Z' });
+    await open();
+    fireEvent.click(screen.getByText('编辑公告'));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('textbox', { name: '公告正文' })).toHaveValue('另一版正文');
+    expect(screen.getByText('保存并更新首页').closest('button')).toBeDisabled();
+    expect(editor.update).not.toHaveBeenCalled();
+    expect(ws.first().status).toBe('active');
+  });
+
   it('离开只询问一次，同时保护已发布正文的修改和新草稿', async () => {
     const key = noticeDraftKey('editor', 'editing-both');
     api.getActiveNoticeSummaries.mockResolvedValue([summary]);
@@ -165,7 +195,7 @@ describe('编辑已生效公告', () => {
     const rows = [{ ...summary, hasMore: true }, { ...summary, id: 'notice-2' }, { ...summary, id: 'notice-3' }];
     api.getActiveNoticeSummaries.mockResolvedValue(rows);
     api.getActiveNoticeContent.mockResolvedValueOnce(full);
-    editor.maybeSingle.mockResolvedValueOnce({ data: { ...published, content: edited }, error: null });
+    editor.maybeSingle.mockResolvedValueOnce({ data: { ...published, updated_at: '2026-10-15T01:00:00Z', content: edited }, error: null });
     await open();
     await act(async () => fireEvent.click(screen.getAllByRole('button', { name: '编辑公告' })[0]));
     expect(api.getActiveNoticeContent).toHaveBeenCalledWith(summary.id, expect.any(AbortSignal));

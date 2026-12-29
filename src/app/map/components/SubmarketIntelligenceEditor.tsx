@@ -82,6 +82,7 @@ export function SubmarketIntelligenceEditor({ name, research, buildings, disable
 
   return <fieldset className="submarket-intelligence-editor" disabled={disabled}>
     <legend>结构化研究</legend>
+    {/* The parent owns the private draft, including sources, guide and loaded editions. */}
     {research ? <>
       <Field label="市场定位" value={research.positioning} onChange={positioning => onChange({ ...research, positioning })} />
       <Field label="研究更新日期" value={research.updatedOn} onChange={updatedOn => onChange({ ...research, updatedOn })} />

@@ -50,3 +50,18 @@ it('整稿列表可独立翻页，保留当前账号与调用筛选', async () =
   });
   expect(await response.json()).toMatchObject({ jobs: [], job_total: 7 });
 });
+
+it('复盘草稿请求让服务端定位反馈所在页，不接受冲突筛选或非法编号', async () => {
+  const feedback = '3e80d38e-75b9-4e42-9c68-225723b1b56e';
+  rpc.mockResolvedValueOnce({ data: permissionFixture() })
+    .mockResolvedValueOnce({ data: { summary: {}, feedback: [{ id: feedback }], feedback_page: 2, runs: [] } })
+    .mockResolvedValue({ data: permissionFixture() });
+  const response = await GET(requestFor(url + '?feedback_id=' + feedback));
+  expect(response.status).toBe(200);
+  expect(rpc).toHaveBeenLastCalledWith('admin_ai_trace_draft_v1', {
+    p_feedback_id: feedback, p_actor: null, p_days: 7, p_run_page: 0, p_job_page: 0,
+  });
+  expect(await response.json()).toMatchObject({ feedback_page: 2 });
+  expect((await GET(requestFor(url + '?feedback_id=' + feedback + '&status=pending'))).status).toBe(400);
+  expect((await GET(requestFor(url + '?feedback_id=invalid'))).status).toBe(400);
+});

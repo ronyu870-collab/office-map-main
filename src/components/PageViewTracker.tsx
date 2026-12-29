@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
+import { useAppSession } from './SessionProvider';
 import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
-import { getSessionFast } from '@/src/services/Auth';
 import { AuditService } from '@/src/services/auditService';
 
 /**
@@ -13,27 +13,31 @@ import { AuditService } from '@/src/services/auditService';
 export function PageViewTracker() {
   const pathname = usePathname();
 
+  const { session, status } = useAppSession();
+  const id = session?.session?.user?.id;
+  const userId = typeof id === 'string' && id.trim() ? id : undefined;
+  const visit = useRef<{ path: string; actor?: string } | null>(null);
+  const signedOut = useRef(false);
   useEffect(() => {
-    // 跳过静态资源和 API 路由
-    if (pathname.startsWith('/api/') || pathname.startsWith('/_next/')) {
-      return;
-    }
-
-    // 异步获取用户信息并记录
-    const trackPageView = async () => {
-      try {
-        const session = await getSessionFast();
-        if (session?.user?.id && !isImpersonationReadOnly()) {
-          AuditService.setCurrentUser(session.user.id, session.user.email);
-          AuditService.pageView(pathname);
-        }
-      } catch {
-        // 静默失败
+    try {
+      if (isImpersonationReadOnly() || status === 'unauthenticated' || (status === 'authenticated' && !userId)) {
+        visit.current = null;
+        signedOut.current = true;
+        AuditService.clearCurrentUser();
+        return;
       }
-    };
-
-    trackPageView();
-  }, [pathname]);
-
+      if (!pathname || pathname.startsWith('/api/') || pathname.startsWith('/_next/')) return;
+      if (status === 'authenticated' && userId) {
+        signedOut.current = false;
+        AuditService.setCurrentUser(userId);
+      } else if (signedOut.current) return;
+      const previous = visit.current;
+      // Queue a visit before Auth settles. The ready transition binds it once.
+      if (previous?.path !== pathname || (previous.actor && userId && previous.actor !== userId)) {
+        AuditService.pageView(pathname);
+      }
+      visit.current = { path: pathname, actor: userId };
+    } catch { /* Auxiliary tracking cannot unmount the page or its live form. */ }
+  }, [pathname, status, userId]);
   return null;
 }

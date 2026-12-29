@@ -3,6 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OSSManager } from '../OSSManager';
 import type { ResearchLibraryItem } from '../oss/libraryModel';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { draftStore } from '@/src/lib/drafts/localStore';
+import * as attachments from '@/src/lib/drafts/attachments';
+import * as account from '@/src/components/SessionProvider';
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
@@ -12,7 +17,7 @@ vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => ({ role: aut
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => auth.token
   ? { status: 'authenticated', session: { role: auth.role, user: { id: auth.userId }, session: sdkSession() } }
   : { status: 'unauthenticated', session: null } }));
-vi.mock('@/src/services/impersonationHeaders', () => ({ getImpersonationRequestHeaders: () => ({}) }));
+vi.mock('@/src/services/impersonationHeaders', () => ({ getImpersonationRequestHeaders: () => ({}), getImpersonationTargetUserId: () => null }));
 const getSession = vi.hoisted(() => vi.fn());
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { getSession } } }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
@@ -425,7 +430,7 @@ it.each(['confirm','cancel','lost'])('renews a slow upload every four minutes an
       if (end==='cancel') fireEvent.click(screen.getByRole('button',{name:'取消上传 slow.pdf'}));
     });
     await advance(12);
-    expect(calls).toEqual(end==='confirm' ? [...renewals,'confirm-upload/slow'] : renewals);
+    expect(calls).toEqual(end==='lost' ? renewals : [...renewals,'confirm-upload/slow']);
     expect(aborts).toBe(end==='confirm' ? 0 : 1);
     if (end==='lost') expect(screen.getByText(/上传位置无法继续保留/)).toBeVisible();
   } finally { vi.useRealTimers(); }
@@ -592,7 +597,7 @@ it.each(['cancel','throw'])('releases only the unused permit when a pre-send ren
   expect(requests).toEqual([['renew-upload',unused],['release-upload',unused]]);
 });
 
-it('cancels queued and in-flight files individually and completes the other upload', async () => {
+it.each(['confirmed', 'absent', 'pending'])('cancels queued and in-flight files independently and reconciles %s results', async outcome => {
   const active = new Map<string, EventTarget>();
   const confirmations: string[] = [];
   const releases: unknown[] = [];
@@ -604,7 +609,14 @@ it('cancels queued and in-flight files individually and completes the other uplo
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()+600_000,files:['A.pdf','B.pdf','C.pdf'].map(name=>({file_name:name,operation_id:name}))});
     if (url.includes('release-upload')) { releases.push(JSON.parse(String(init.body))); return Response.json({status:'success'}); }
-    if (url.includes('confirm-upload')) { confirmations.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
+    if (url.includes('confirm-upload')) {
+      const operation = JSON.parse(String(init.body)).operation_id;
+      confirmations.push(operation);
+      if (operation === 'A.pdf' && outcome === 'absent') return Response.json({code:'OBJECT_ABSENT'}, {status:404});
+      if (operation === 'A.pdf' && outcome === 'pending' && confirmations.filter(id => id === operation).length === 1)
+        return Response.json({code:'CONFIRMATION_PENDING'}, {status:409});
+      return Response.json({status:'success'});
+    }
     return response([folder]);
   });
   const view = render(<OSSManager userEmail="admin@example.test" />);
@@ -616,8 +628,17 @@ it('cancels queued and in-flight files individually and completes the other uplo
   await act(async()=> { active.get('B.pdf')!.dispatchEvent(new Event('load')); });
   expect(await screen.findByText('上传完成')).toBeVisible();
   expect(screen.getByText('已取消')).toBeVisible();
-  expect(screen.getByText('已停止传输')).toBeVisible();
-  expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
+  expect(confirmations.sort()).toEqual(['A.pdf','B.pdf']);
+  if (outcome === 'pending') {
+    expect(screen.getByText('传输已中断，请重试核对上传结果。')).toBeVisible();
+    const retry = screen.getByRole('button', {name: '重试 A.pdf'});
+    await waitFor(() => expect(retry).toBeEnabled());
+    await act(async () => fireEvent.click(retry));
+    expect(confirmations).toEqual(['A.pdf','B.pdf','A.pdf']);
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes('prepare-upload'))).toHaveLength(1);
+  }
+  expect(await screen.findByText(outcome === 'absent' ? '已停止传输' : '停止前已上传完成')).toBeVisible();
+  expect([...active.keys()]).toEqual(['A.pdf','B.pdf']);
   // A.pdf may still land in storage after xhr.abort(). Only C.pdf was never sent.
   expect(releases).toEqual([{operation_id:'C.pdf',unused:true}]);
 });
@@ -741,5 +762,133 @@ describe('资料库目录和文件安全', () => {
     const after = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
+  });
+});
+
+
+it('登录过期时保留目录重试和登录入口，重试成功后收起登录入口', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ status: 'error', message: '登录已过期' }, { status: 401 }));
+  await open();
+  expect(screen.getByRole('link', { name: '回到登录' })).toHaveAttribute('href', '/login');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '重试' })));
+  expect(screen.queryByRole('link', { name: '回到登录' })).not.toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: '甲目录' }).length).toBeGreaterThan(0);
+});
+
+describe('资料库云端草稿', () => {
+  let ws: ReturnType<typeof formHarness>;
+  let originalId: string;
+  beforeEach(() => {
+    ws = formHarness();
+    originalId = auth.userId;
+    auth.userId = ws.owner;
+    vi.mocked(account.useAppSession).mockReturnValue({
+      ...ws.account, session: { ...ws.account.session!, session: sdkSession() },
+    } as ReturnType<typeof account.useAppSession>);
+    getSession.mockImplementation(async () => ({ data: { session: sdkSession() } }));
+    vi.spyOn(draftStore, 'original').mockImplementation(async (_identity, _slot, input) => input);
+    vi.spyOn(attachments, 'attachmentTransfer').mockImplementation((identity, item, _request, _upload, intent) => async () => {
+      const id = intent!.prepare;
+      return { file_id: id, name: item.name, size: item.size, media_type: item.type,
+        object_path: [identity.owner_id, ws.first().id, id].join('/') };
+    });
+  });
+  afterEach(() => { cleanup(); auth.userId = originalId; ws.restore(); });
+
+  it.each([{ name: '甲目录/新名.pdf' }, { name: '新名.pdf', prefix: '甲目录/' }])(
+    '恢复已有路径或分开的目标目录并重新查重，确认前不移动文件 %j', async draft => {
+      ws.seed(formDraft('ossRename', 'file/待整理.pdf'), { source: '待整理.pdf', ...draft });
+      fetchMock.mockResolvedValueOnce(response([folder, file('待整理.pdf')]))
+        .mockResolvedValueOnce(response([file('甲目录/新名.pdf')]));
+      await open();
+      fireEvent.click(screen.getAllByRole('button', { name: '重命名' })[0]);
+      fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+      const modal = within(await screen.findByRole('dialog', { name: '移动文件' }));
+      expect(modal.getByRole('textbox', { name: '文件名' })).toHaveValue('新名.pdf');
+      expect(await modal.findByText(/目标目录已有同名文件/)).toBeVisible();
+      const confirm = modal.getByRole('button', { name: '确认移动' });
+      expect(confirm).toBeDisabled();
+      expect(fetchMock.mock.calls.every(([url]) => url.includes('get-list'))).toBe(true);
+      fireEvent.change(modal.getByRole('textbox', { name: '文件名' }), { target: { value: '可用名.pdf' } });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(ws.first().status).toBe('archived'));
+      const moves = fetchMock.mock.calls.filter(([url]) => url.includes('action=move'));
+      expect(moves).toHaveLength(1);
+      expect(JSON.parse(moves[0][1].body)).toEqual({ oldKey: '待整理.pdf', newKey: '甲目录/可用名.pdf' });
+    });
+
+  it('恢复已停止的上传后只核实回执，没有原件也不会重传', async () => {
+    const id = crypto.randomUUID(), operation = crypto.randomUUID();
+    ws.seed(formDraft('ossUpload', 'research'), {
+      prefix: '', jobs: [{ id, operation, progress: 30, status: 'error', stopRequested: true }],
+      originals: [{ slot: id, completion: crypto.randomUUID(), name: '中断.pdf', size: 27 * 1024 * 1024, media_type: 'application/pdf' }],
+    });
+    fetchMock.mockImplementation(async (url: string) => url.includes('confirm-upload')
+      ? Response.json({ code: 'OBJECT_ABSENT' }, { status: 404 }) : response([folder]));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: '继续上传草稿' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const retry = await screen.findByRole('button', { name: '重试 中断.pdf' });
+    expect(retry).toHaveTextContent('重试确认');
+    fireEvent.click(retry);
+    expect(await screen.findByText('已停止传输')).toBeVisible();
+    const checks = fetchMock.mock.calls.filter(([url]) => url.includes('-upload'));
+    expect(checks).toHaveLength(1);
+    expect(JSON.parse(checks[0][1].body)).toEqual({ operation_id: operation });
+    await waitFor(() => expect(ws.first().status).toBe('archived'));
+  });
+
+  it.each(['取消', '换号'])('双通道首字节前记录预留号，排队项%s时只释放未发送的预留', async mode => {
+    const now = Date.now();
+    using clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const names = ['甲.pdf', '乙.pdf', '丙.pdf'];
+    const files = names.map(file_name => ({ file_name, operation_id: crypto.randomUUID() }));
+    const replacement = { file_name: names[2], operation_id: crypto.randomUUID() };
+    const transfers = new Map<string, EventTarget>();
+    const checked: unknown[] = [];
+    const released: unknown[] = [];
+    vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+      status = 200;
+      upload = new EventTarget();
+      open() {}
+      send(body: FormData) {
+        const queue = ws.first().data.form as { jobs: { operation: string }[] };
+        checked.push(queue.jobs.map(item => item.operation));
+        transfers.set(String(body.get('key')), this);
+      }
+      abort() { this.dispatchEvent(new Event('abort')); }
+    });
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.includes('prepare-upload')) return Response.json({
+        status: 'success', expires_at: Date.now() + 600_000,
+        files: JSON.parse(String(init.body)).files.length === 1 ? [replacement] : files,
+      });
+      if (url.includes('release-upload')) released.push(JSON.parse(String(init.body)));
+      if (url.includes('-upload')) return Response.json({ status: 'success' });
+      return response([folder]);
+    });
+    await open();
+    fireEvent.change(document.querySelector('input[type=file]')!, {
+      target: { files: names.map(name => new File(['doc'], name, { type: 'application/pdf' })) },
+    });
+    await waitFor(() => expect(transfers.size).toBe(2));
+    const ids = files.map(item => item.operation_id);
+    expect(checked).toEqual([ids, ids]);
+    if (mode === '取消') fireEvent.click(screen.getByRole('button', { name: '取消上传 丙.pdf' }));
+    await act(async () => {
+      for (const transfer of transfers.values()) transfer.dispatchEvent(new Event('load'));
+      // The two sent files have landed, but the remaining reservation
+      // expires while their confirmations are in flight.
+      if (mode === '换号') clock.mockReturnValue(now + 13 * 60_000);
+    });
+    await waitFor(() => expect(released).toEqual([{ operation_id: ids[2], unused: true }]));
+    if (mode === '换号') {
+      await waitFor(() => expect(transfers.size).toBe(3));
+      expect(checked.at(-1)).toEqual([replacement.operation_id]);
+      await act(async () => { transfers.get(names[2])!.dispatchEvent(new Event('load')); });
+    }
+    expect(screen.getAllByText('上传完成')).toHaveLength(mode === '取消' ? 2 : 3);
+    await waitFor(() => expect(ws.first().status).toBe('archived'));
   });
 });

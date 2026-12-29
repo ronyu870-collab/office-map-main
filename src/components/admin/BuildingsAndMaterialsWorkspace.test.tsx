@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { BuildingMedia } from './buildings/BuildingMedia'
 import { KnowledgeLedger } from './buildings/KnowledgeLedger'
 import { buildingReceipt } from './buildings/identity'
@@ -571,6 +573,47 @@ it('does not claim automatic retention when a name was already present or a save
   expect(buildingReceipt({ ...prior, former_names: [] })).toBe('楼宇已更名为「新楼」。')
 })
 
+it('打开知识台账不读私稿，编辑时恢复关联原件的十万字 Markdown 和版本', async () => {
+  const ws = formHarness()
+  const body = ('楼宇资料正文\n').repeat(14285).padEnd(100000, '甲')
+  try {
+    ws.seed(formDraft('knowledge', material.id, 'edit'), {
+      content: body, filename: material.markdown_filename, building_id: material.building_id,
+      base: material.revision, bodySlot: '', originalSlot: '', originals: [],
+    })
+    const page = workspace('library')
+    const edit = await screen.findByText('查看与编辑')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(edit)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect((await screen.findByDisplayValue(body, { normalizer: text => text })).tagName).toBe('TEXTAREA')
+    expect(mock.fetch.mock.calls.filter(([, options]) => !!options?.body)).toHaveLength(0)
+    page.unmount()
+  } finally { ws.restore() }
+})
+
+
+it('楼宇实景照片按楼宇编号找回，未点击继续上传不写入正式照片库', async () => {
+  const ws = formHarness()
+  try {
+    const { draftOriginal, sourceMetadata } = await import('@/src/hooks/useFileFormDraft')
+    const { draftStore } = await import('@/src/lib/drafts/localStore')
+    const photo = new File(['test-photo'], '楼宇实景.png', { type: 'image/png' })
+    const original = draftOriginal(photo)
+    vi.spyOn(draftStore, 'original').mockImplementation(async (_owner, slot) => slot === original.slot ? photo : undefined)
+    ws.seed(formDraft('buildingMedia', 'stock'), { buildingId: 'stock', originals: [sourceMetadata(original)] })
+    const view = render(<SWRConfig value={{ provider: () => new Map() }}><BuildingMedia id="stock" /></SWRConfig>)
+    const resume = await screen.findByRole('button', { name: '找回未上传照片' })
+    expect(ws.actions).toEqual([])
+    fireEvent.click(resume)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText('楼宇实景.png')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: '继续上传照片' })).toBeEnabled())
+    expect(mock.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+    view.unmount()
+  } finally { ws.restore() }
+})
+
 it('expands every group explicitly when there are more than six markets', async () => {
   mock.fetch.mockResolvedValue({ buildings: Array.from({ length: 8 }, (_, i) => ({
     ...row, id: String(i), submarket: '商圈' + i, name: '测试项目' + i,
@@ -736,4 +779,59 @@ it('does not transfer edits or explicit clears to a replacement suggestion', asy
   const body = JSON.parse(mock.fetch.mock.calls[1][1].body)
   expect(body.expected_versions).toEqual(fresh)
   expect(body).not.toHaveProperty('overrides')
+})
+
+it('楼宇待核验草稿只恢复同一建议，部分采纳后保留手工清空项', async () => {
+  const ws = formHarness()
+  const open = () => {
+    const view = render(<DataEnrichmentDashboard buildings={[pendingRow]} people={[]} onMutate={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /AI 待核验队列/ }))
+    return view
+  }
+  const owner = () => screen.getByLabelText('中环大厦 业主方 待采纳值')
+  const developer = () => screen.getByLabelText('中环大厦 开发商 待采纳值')
+  try {
+    const first = open()
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.focus(owner())
+    fireEvent.change(owner(), { target: { value: '' } })
+    fireEvent.change(developer(), { target: { value: '人工核对开发商' } })
+    await waitFor(() => expect(ws.first()?.data.form).toMatchObject({
+      changes: expect.arrayContaining([expect.objectContaining({ field: 'developer', value: '人工核对开发商' })]),
+    }), { timeout: 4000 })
+    first.unmount()
+    const second = open()
+    fireEvent.focus(owner())
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    await waitFor(() => expect(developer()).toHaveValue('人工核对开发商'))
+    expect(owner()).toHaveValue('')
+    expect(mock.fetch).not.toHaveBeenCalled()
+    mock.fetch.mockResolvedValueOnce({ building_id: 'stock', action: 'accept', fields: ['developer', 'building_height'], count: 2 })
+    fireEvent.click(screen.getByRole('button', { name: '整栋一键采纳' }))
+    await waitFor(() => expect(ws.first()?.data.form).toMatchObject({
+      changes: [{ field: 'owner', value: '' }],
+    }), { timeout: 4000 })
+    expect(ws.first().status).toBe('active')
+    expect(mock.fetch).toHaveBeenCalledTimes(1)
+    second.unmount()
+  } finally { ws.restore() }
+})
+
+it('新生成的待核验建议不加载相同楼宇的旧版人工值', async () => {
+  const ws = formHarness()
+  try {
+    const original = ws.seed(formDraft('buildingReview', pendingRow.id), {
+      changes: [{ field: 'owner', candidate: JSON.stringify([pendingRow.id, 'owner', '旧版', suggestions.owner.pending_value]), value: '旧版核对值' }],
+    })
+    const view = render(<DataEnrichmentDashboard buildings={[pendingRow]} people={[]} onMutate={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /AI 待核验队列/ }))
+    const input = screen.getByLabelText('中环大厦 业主方 待采纳值')
+    fireEvent.focus(input)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText(/无法恢复这份草稿/)).toBeVisible()
+    expect(input).toHaveValue(suggestions.owner.pending_value)
+    expect(ws.first()).toEqual(original)
+    expect(mock.fetch).not.toHaveBeenCalled()
+    view.unmount()
+  } finally { ws.restore() }
 })

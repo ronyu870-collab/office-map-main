@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Building2, Images, MapPin, Sparkles, X } from 'lucide-react'
 import { summarizeBuildingEnrichment } from '@/src/lib/buildings/enrichment'
@@ -49,7 +49,7 @@ export function BuildingDetailDrawer({
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSection, setActiveSection] = useState<BuildingFormSection>(initialSection)
-  // Freeze building, brochure and assignment revisions and the uncontrolled form defaults while local edits exist.
+  // Freeze building, brochure and assignment revisions and the form values while local edits exist.
   // A late directory refresh must not replace the draft or advance its write lock.
   const [draftBase, setDraftBase] = useState<Building | null>(null)
   const dirty = draftBase !== null
@@ -61,17 +61,24 @@ export function BuildingDetailDrawer({
   const aiOp = useOperation()
   const formId = useId()
   const titleId = useId()
+  const closeGuard = useRef<() => Promise<void>>(null)
+  const [closeError, setCloseError] = useState('')
+  const close = useCallback(async () => {
+    if (busy || aiOp.busy) return
+    try { if (dirty) await closeGuard.current?.(); onClose() }
+    catch { setCloseError('本机草稿保存失败，请先导出本机草稿。') }
+  }, [busy, aiOp.busy, dirty, onClose])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !aiOp.busy) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !busy && !aiOp.busy) {
         event.preventDefault()
-        onClose()
+        void close()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busy, aiOp.busy, onClose])
+  }, [busy, aiOp.busy, close])
 
   function handleDirty(next: boolean) {
     setDraftBase(previous => next ? previous ?? building : null)
@@ -110,7 +117,7 @@ export function BuildingDetailDrawer({
     <div
       className={s.drawerBackdrop}
       onMouseDown={e => {
-        if (e.target === e.currentTarget && !busy && !aiOp.busy) onClose()
+        if (e.target === e.currentTarget && !busy && !aiOp.busy) void close()
       }}
     >
       <aside className={s.drawerPanel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -163,7 +170,7 @@ export function BuildingDetailDrawer({
             className={s.drawerCloseBtn}
             aria-label="关闭楼宇档案"
             disabled={busy || aiOp.busy}
-            onClick={onClose}
+            onClick={() => void close()}
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -214,8 +221,10 @@ export function BuildingDetailDrawer({
               {aiOp.error}
             </p>
           )}
+          {closeError && <p role="alert" className={s.alertBanner}>{closeError}</p>}
           <BuildingForm
-            key={[formBuilding.id, formBuilding.revision, formBuilding.brochure_revision, formBuilding.assignment_version].join(':')}
+            closeGuard={closeGuard}
+            key={[formBuilding.id, formBuilding.revision, formBuilding.brochure_revision, formBuilding.assignment_version, JSON.stringify(formBuilding.field_provenance ?? {})].join(':')}
             row={formBuilding}
             aiBusy={aiOp.busy}
             onReviewNotice={setAiNotice}
@@ -246,7 +255,7 @@ export function BuildingDetailDrawer({
             )}
           </div>
           <div className={s.drawerFooterActions}>
-            <button type="button" className={s.ghostBtn} disabled={busy || aiOp.busy} onClick={onClose}>
+            <button type="button" className={s.ghostBtn} disabled={busy || aiOp.busy} onClick={() => void close()}>
               关闭
             </button>
             {(activeSection !== 'media' || dirty) && (

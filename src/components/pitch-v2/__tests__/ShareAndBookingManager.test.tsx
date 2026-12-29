@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ShareManagementSnapshot } from '@/src/lib/pitch-v2/share-management';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { ShareAndBookingManager } from '../ShareAndBookingManager';
 
 const mocks = vi.hoisted(() => ({ role: 'admin', request: vi.fn() }));
@@ -96,4 +98,20 @@ describe('ShareAndBookingManager', () => {
     expect(screen.queryByLabelText('负责顾问 · 陈女士')).not.toBeInTheDocument();
     expect(screen.getByLabelText('跟进状态 · 陈女士')).toBeEnabled();
   });
+});
+
+it('打开带看记录本身没有草稿请求，展开备注后恢复但不替顾问提交', async () => {
+  const ws = formHarness();
+  try {
+    ws.seed(formDraft('pitchFollowUp', bookingId), { note: '周一再联系' });
+    const page = render(<ShareAndBookingManager requestId={bookingId} />);
+    const heading = await screen.findByRole('heading', { name: '陈女士' });
+    const row = within(heading.closest('li')!);
+    expect(ws.actions).toHaveLength(0);
+    fireEvent.click(row.getByText('跟进备注'));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(row.getByLabelText('跟进备注 · 陈女士')).toHaveValue('周一再联系');
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    page.unmount();
+  } finally { ws.restore(); }
 });
