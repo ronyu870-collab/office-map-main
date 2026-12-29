@@ -195,8 +195,9 @@ async function replay(impersonation = false) {
           private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to public;`);
       sql(readFileSync('supabase/tests/impersonation/legacy_feedback.sql','utf8'));
       sql(readFileSync('supabase/tests/impersonation/legacy_assignments.sql','utf8'));
-      const changes = all.filter(name => name >= '20261227');
-      assert.deepEqual([...baseline, ...upgrades, ...changes], all);
+      const changes = all.filter(name => name >= '20261227' && name < '20261228021000');
+      const leaseStart = ['20261228021000_add_lease_start_month.sql'];
+      assert.deepEqual([...baseline, ...upgrades, ...changes, ...leaseStart], all);
       assert.deepEqual(changes.map(name => name.slice(0, 14)),
         ['20261227010100', '20261227010200', '20261227010300', '20261227020100', '20261227020200',
           '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000', '20261228020000']);
@@ -217,7 +218,6 @@ async function replay(impersonation = false) {
         assert.deepEqual(first.split('\n').filter(line => /(?<!SELECT )(private\.is_admin|auth\.uid)\(\)/i.test(line)), []);
         apply(changes.slice(-1));
         assert.equal(policies(), first, 'RLS optimization must be idempotent');
-        if (round === 1) console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
         // The second session migration would silently install protection on
         // tables created later in round one. Verify the first deployment too.
         sql(readFileSync('supabase/tests/impersonation/admin_integration.sql', 'utf8'));
@@ -226,6 +226,9 @@ async function replay(impersonation = false) {
         console.log('Backup identity preflight passed, round ' + round);
         console.log('Admin migration round ' + round + ': ' + changes.length + '/12');
       }
+      // The lease schema extension runs once, after both admin idempotency rounds.
+      apply(leaseStart);
+      console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
       for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
         const fixture = join('supabase/tests/impersonation', name + '.sql');
         try {
