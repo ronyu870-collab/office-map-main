@@ -1,7 +1,9 @@
+import { clearImpersonationView } from './impersonationState';
 import { clearQuestionHandoffs } from '@/src/features/colliers-ai/client/drafts';
 
 /** Remove tab-local session state while leaving account-owned recovery drafts alone. */
 export function clearBrowserSessionResidue() {
+  clearImpersonationView();
   clearQuestionHandoffs();
   try {
     sessionStorage.removeItem('__impersonation_state');

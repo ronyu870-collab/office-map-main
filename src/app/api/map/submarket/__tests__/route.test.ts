@@ -7,7 +7,9 @@ import { GET, PUT } from '../route';
 
 const mocks = vi.hoisted(() => ({
   identity: vi.fn(),
-  intentError:false,completionError:false,receipt:null as Record<string,unknown>|null,
+  tasks: [] as Array<() => Promise<void>>,
+  audit: 'ok',
+  receipt:null as Record<string,unknown>|null,
   from: vi.fn(),
   profileAvailable: false,
   profileRow: null as null | Record<string, unknown>,
@@ -16,6 +18,13 @@ const mocks = vi.hoisted(() => ({
   metricError: null as null | { message: string },
   calls: [] as Array<{ table: string; action: string; args: unknown[] }>,
 }));
+vi.mock('next/server', async original => ({
+  ...await original<typeof import('next/server')>(),
+  after: (task: () => Promise<void>) => mocks.tasks.push(task),
+}));
+async function drainAudit() {
+  for (const task of mocks.tasks.splice(0)) await task();
+}
 vi.mock('@/src/lib/server/impersonationAuth', () => ({
   resolveEffectiveRequestIdentity: mocks.identity,
   denyImpersonatedMutation: (identity: { isImpersonating: boolean }) =>
@@ -23,7 +32,8 @@ vi.mock('@/src/lib/server/impersonationAuth', () => ({
 }));
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({ from: mocks.from,rpc:async(_name:string,args:{p_details:Record<string,unknown>;p_state:string})=>{
-    if(mocks.completionError)return {error:{code:'offline'}};
+    if(mocks.audit === 'completion') return {error:{code:'offline'}};
+    if(mocks.audit === 'completion stalled') return new Promise(() => {});
     const details=args.p_details;
     mocks.inserts.push({table:'audit_logs',values:{...mocks.receipt,...details,details:{...(mocks.receipt?.details as object),outcome:args.p_state}}});
     return {data:true,error:null};
@@ -59,7 +69,7 @@ beforeEach(() => {
   mocks.calls.length = 0;
   mocks.inserts.length = 0;
   mocks.upserts.length = 0;
-  mocks.intentError=false;mocks.completionError=false;mocks.receipt=null;
+  mocks.tasks = []; mocks.audit = 'ok'; mocks.receipt = null;
   mocks.profileAvailable = false;
   mocks.profileRow = null;
   mocks.metricError = null;
@@ -68,7 +78,7 @@ beforeEach(() => {
   mocks.identity.mockResolvedValue(getIdentity());
 
   mocks.from.mockImplementation((table: string) => {
-    const chain: Record<string, any> = {};
+    const chain: Record<string, unknown> = {};
     for (const op of ['select', 'eq', 'or', 'in', 'gte', 'order', 'range']) {
       chain[op] = (...args: unknown[]) => {
         mocks.calls.push({ table, action: op, args });
@@ -87,7 +97,12 @@ beforeEach(() => {
     };
     chain.single = () => Promise.resolve({ data: mocks.upserts.at(-1), error: null });
     chain.insert = (values: Record<string, unknown>) => {
-      if(table==='audit_operation_receipts'){mocks.receipt=values;return Promise.resolve({error:mocks.intentError?{code:'offline'}:null});}
+      if (table === 'audit_operation_receipts') {
+        mocks.receipt = values;
+        if (mocks.audit === 'intent throws') throw new Error('offline');
+        if (mocks.audit === 'intent stalled') return new Promise(() => {});
+        return Promise.resolve({error:mocks.audit === 'intent' ? {code:'offline'} : null});
+      }
       mocks.inserts.push({ table, values });
       return Promise.resolve({ error: null });
     };
@@ -261,6 +276,7 @@ describe('admin submarket editorial write', () => {
     const body = await (await PUT(request(draft))).json();
     expect(body.profilePublished).toBe(true);
     expect(mocks.upserts[0]).toMatchObject({ is_published: true, published_by: user.id });
+    await drainAudit();
     expect(mocks.inserts[0].values.details).toMatchObject({ operation: 'publish_submarket_profile' });
   });
 
@@ -276,6 +292,8 @@ describe('admin submarket editorial write', () => {
     expect(await response.json()).toMatchObject({ saved: true, profile: { headline: '新版介绍' } });
     expect(mocks.upserts).toHaveLength(1);
     expect(mocks.upserts[0]).toMatchObject({ submarket: 'CBD', headline: '新版介绍', updated_by: user.id });
+    expect(mocks.receipt).toBeNull();
+    await drainAudit();
     expect(mocks.inserts).toHaveLength(1);
     expect(mocks.inserts[0].table).toBe('audit_logs');
     expect(mocks.inserts[0].values).toMatchObject({
@@ -285,8 +303,52 @@ describe('admin submarket editorial write', () => {
   });
 });
 
-it('does not mutate editorial data if a critical receipt cannot be persisted',async()=>{
- mocks.identity.mockResolvedValue(getIdentity('admin'));mocks.profileAvailable=true;mocks.profileRow=emptySubmarketProfile();mocks.intentError=true;
- const req=new NextRequest(baseUrl,{method:'PUT',body:JSON.stringify({...emptySubmarketProfile(),headline:'blocked'})});
- expect((await PUT(req)).status).toBe(503);expect(mocks.upserts).toHaveLength(0);
+it.each(['intent', 'intent throws', 'intent stalled', 'completion', 'completion stalled'])(
+  '保存商圈先返回，审计 %s 不阻塞也不重放业务', async fault => {
+    mocks.identity.mockResolvedValue(getIdentity('admin'));
+    mocks.profileAvailable = true;
+    mocks.profileRow = emptySubmarketProfile();
+    mocks.audit = fault;
+    const response = await PUT(new NextRequest(baseUrl, {
+      method: 'PUT', body: JSON.stringify({...emptySubmarketProfile(), headline:'正常保存'}),
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({saved:true,profile:{headline:'正常保存'}});
+    expect(mocks.upserts).toHaveLength(1);
+    expect(mocks.receipt).toBeNull();
+    expect(mocks.tasks).toHaveLength(1);
+    vi.useFakeTimers();
+    try {
+      const work = drainAudit();
+      await vi.advanceTimersByTimeAsync(3000);
+      await work;
+      expect(mocks.receipt).toMatchObject({actor_id:user.id});
+      expect(mocks.upserts).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+it.each([
+  ['viewer',false,200,403], ['editor',false,200,403], ['admin',true,200,403], ['expired',false,401,401],
+] as const)('商圈审计停机时保留读写边界，角色 %s，模拟 %s', async (role, simulated, read, write) => {
+  mocks.audit = 'intent stalled';
+  mocks.profileAvailable = true;
+  mocks.profileRow = { ...emptySubmarketProfile(), headline: '未发布的草案', is_published: false };
+  if (role === 'expired') {
+    mocks.identity.mockImplementation(async () => ({response: NextResponse.json({error:'登录已失效'}, {status:401})}));
+  } else mocks.identity.mockResolvedValue(getIdentity(role,simulated));
+
+  const response = await GET(new NextRequest(baseUrl));
+  expect(response.status).toBe(read);
+  if (read === 200) {
+    const visible = await response.json();
+    expect(visible.stockCount).toBe(2);
+    expect(visible.draftProfile).toBeUndefined();
+    expect(JSON.stringify(visible)).not.toContain('未发布的草案');
+  }
+  const result = await PUT(new NextRequest(baseUrl,{method:'PUT',body:JSON.stringify(emptySubmarketProfile())}));
+  expect(result.status).toBe(write);
+  expect(mocks.upserts).toHaveLength(0);
+  expect(mocks.receipt).toBeNull();
+  if (role === 'expired') expect(mocks.from).not.toHaveBeenCalled();
 });

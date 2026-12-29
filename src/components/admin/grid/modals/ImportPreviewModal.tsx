@@ -6,16 +6,18 @@ import type { useXlsxImport } from '../useXlsxImport'
 
 type Import = ReturnType<typeof useXlsxImport>
 type Props = Pick<Import, 'cancelImport' | 'confirmImport' | 'uploading'> & {
+  children?: React.ReactNode; blocked?: boolean
   preview: NonNullable<Import['preview']>; config: TableConfig; dicts: DictBundle
 }
 
-export function ImportPreviewModal({ preview, config, dicts, uploading, cancelImport, confirmImport }: Props) {
+export function ImportPreviewModal({ children, blocked, preview, config, dicts, uploading, cancelImport, confirmImport }: Props) {
   return <Dialog soft open title="导入预检预览" size="md" onOpenChange={open => { if (!open) cancelImport() }}
         footer={<div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={cancelImport}>取消</Button>
-          <Button disabled={!preview.entries.length || uploading} onClick={confirmImport}>仅导入通过校验的 {preview.entries.length} 条</Button>
+          <Button variant="secondary" disabled={uploading} onClick={cancelImport}>关闭</Button>
+          <Button disabled={!preview.entries.length || uploading || blocked} onClick={confirmImport}>仅导入通过校验的 {preview.entries.length} 条</Button>
         </div>}>
         <div className="space-y-4 text-sm text-slate-800">
+          {children}
           <p className="rounded-lg bg-blue-50 p-3 font-semibold">将新增 {preview.inserted} 条、更新 {preview.updated} 条、错误 {preview.invalid} 行</p>
           {!!preview.invalid && <ul className="max-h-[32dvh] space-y-2 overflow-y-auto break-all text-red-800">
             {preview.errors.map((error, i) => <li key={i}>{error}</li>)}

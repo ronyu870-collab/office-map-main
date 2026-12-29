@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react';
 import { Download } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -40,6 +44,10 @@ function leadKey(item: ExpiryCandidate) {
   return `${item.source_kind}:${item.source.id}`;
 }
 
+function assignmentRef(item: ExpiryCandidate) {
+  return { source_kind: item.source_kind, source_id: item.source.id, expected_revision: item.review?.revision ?? 0,
+    source_fingerprint: item.source_fingerprint };
+}
 function errorMessage(reason: unknown, fallback: string) {
   return reason instanceof LeaseReviewError ? reason.message : fallback;
 }
@@ -52,6 +60,18 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   const [reload, setReload] = React.useState(0);
   const [selected, setSelected] = React.useState<string[]>([]);
   const [openRow, setOpenRow] = React.useState('');
+  const [editing, setEditing] = React.useState(false);
+  useDraftEntry('expiryAssign', target => {
+    const position = Number(target.parts[2]);
+    if (target.parts[0] !== source || (initialAssignee || 'all') !== target.parts[1] ||
+      !Number.isSafeInteger(position) || position < 1 || position > 10000) return false;
+    setPage(position);
+    setEditing(true);
+    return true;
+  });
+  const [batchOwner, setBatchOwner] = React.useState('choose');
+  const [rowOwner, setRowOwner] = React.useState('choose');
+  const [bases, setBases] = React.useState<Record<string, ReturnType<typeof assignmentRef>>>({});
   const [working, setWorking] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const [notice, setNotice] = React.useState('');
@@ -89,17 +109,36 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   const assignees = data?.result.assignees ?? [];
   const checked = visible?.items.filter(item => item.source_available && selected.includes(leadKey(item))) ?? [];
 
+  const assignmentValue = { selected, openRow, batchOwner, rowOwner, bases };
+  const protection = useFormDraft({
+    form: formDraft('expiryAssign', source, assignedTo || 'all', page),
+    enabled: !!visible?.can_assign && editing,
+    value: assignmentValue, dirty: !!(selected.length || openRow),
+    onRecover: value => {
+      setSelected(value.selected); setOpenRow(value.openRow); setBatchOwner(value.batchOwner); setRowOwner(value.rowOwner);
+      setBases(value.bases ?? {}); receipt.current = null;
+    },
+  });
+  const changed = [...new Set([...selected, ...(openRow ? [openRow] : [])])].filter(key => {
+    const row = visible?.items.find(item => leadKey(item) === key);
+    return !row?.source_available || !bases[key] || bases[key].expected_revision !== (row.review?.revision ?? 0)
+      || bases[key].source_fingerprint !== row.source_fingerprint;
+  });
+  const disabled = working || protection.busy || protection.offered || !!changed.length;
+  function remember(item: ExpiryCandidate) {
+    setEditing(true);
+    setBases(old => selected.includes(leadKey(item)) || openRow === leadKey(item) ? old : { ...old, [leadKey(item)]: assignmentRef(item) });
+  }
   function changePage(nextPage: number) {
+    setEditing(false); setBases({}); setBatchOwner('choose'); setRowOwner('choose');
     setSelected([]);
     setOpenRow('');
     setPage(nextPage);
   }
 
   async function assign(items: ExpiryCandidate[], assignee: string) {
-    const references = items.map(item => ({
-      source_kind: item.source_kind, source_id: item.source.id,
-      expected_revision: item.review?.revision ?? 0, source_fingerprint: item.source_fingerprint,
-    }));
+    if (disabled || !visible?.can_assign || !items.length) return;
+    const references = items.map(assignmentRef);
     const signature = JSON.stringify([assignee, references]);
     const input: AssignExpiry = receipt.current?.signature === signature ? receipt.current.input : {
       action: 'assign', assigned_to: assignee || null,
@@ -110,10 +149,21 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
     setActionError('');
     setNotice('');
     try {
+      const revision = await protection.prepare(assignmentValue);
       await assignLeaseExpiries(token, input);
+      const submitted = new Set(items.map(leadKey));
+      const remaining = selected.filter(key => !submitted.has(key));
+      const row = submitted.has(openRow) ? '' : openRow;
+      if (!remaining.length && !row) {
+        await protection.complete(revision);
+        setEditing(false);
+      }
+      setBases(Object.fromEntries(Object.entries(bases).filter(([key]) => remaining.includes(key) || row === key)));
+      if (!remaining.length) setBatchOwner('choose');
+      if (!row) setRowOwner('choose');
       receipt.current = null;
-      setSelected([]);
-      setOpenRow('');
+      setSelected(remaining);
+      setOpenRow(row);
       setNotice(assignee ? `已分派 ${items.length} 条线索` : `已清除 ${items.length} 条线索的分派`);
       setReload(value => value + 1);
     } catch (reason) {
@@ -163,10 +213,17 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
         <Download size={16} aria-hidden="true" />导出到期线索清单 Excel
       </Button>
     </div>
+    {visible?.can_assign && !editing && <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>继续分派草稿</Button>}
+    <FormDraftPanel draft={protection} />
+    {!!changed.length && <div role="alert">{changed.length} 条线索已更新或不在当前清单，请重新选择。
+      <Button variant="secondary" onClick={() => {
+        setSelected(ids => ids.filter(key => !changed.includes(key))); if (changed.includes(openRow)) setOpenRow('');
+      }}>移除已变更线索</Button>
+    </div>}
     {visible?.can_assign && checked.length > 0 && <div className={styles.batch}>
       <span>已选 {checked.length} 条线索</span>
       <AssignmentForm assignees={assignees} requiresHistory={checked.some(item => item.source_kind === 'history')}
-        busy={working} label="批量跟进顾问" onSave={assignee => assign(checked, assignee)} />
+        busy={disabled} value={batchOwner} setValue={setBatchOwner} label="批量跟进顾问" onSave={assignee => assign(checked, assignee)} />
     </div>}
     {notice && <p className={styles.notice} role="status">{notice}</p>}
     {actionError && <p className={styles.notice} role="alert">{actionError}</p>}
@@ -190,7 +247,8 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
             return <div className={styles.row} role="row" key={key}>
               <LeaseDetails item={item} selection={selectable ? <label className={styles.selection}>
                 <input type="checkbox" aria-label={`选择${company}`} checked={selected.includes(key)} disabled={working}
-                  onChange={event => setSelected(event.target.checked ? [...selected, key] : selected.filter(id => id !== key))} />
+                  onChange={event => { if (event.target.checked) remember(item);
+                    setSelected(event.target.checked ? [...selected, key] : selected.filter(id => id !== key)); }} />
               </label> : undefined} />
               <div className={styles.plot} role="cell">
                 {bar && <span aria-hidden="true" className={`${styles.bar} ${bar.point ? styles.point : ''} ${bar.after ? styles.continued : ''}`} style={{ left: `${bar.left}%`, width: bar.point ? '7px' : `${bar.width}%` }} />}
@@ -200,9 +258,9 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
                 <span className={styles.mobileDateLabel}>跟进顾问</span>
                 <strong>{item.assigned_name || (item.review?.assigned_to ? '已分派' : '未分派')}</strong>
                 {selectable && openRow !== key && <Button variant="ghost" size="sm" disabled={working}
-                  aria-label={`分派${company}`} onClick={() => setOpenRow(key)}>{item.review?.assigned_to ? '改派' : '分派'}</Button>}
+                  aria-label={`分派${company}`} onClick={() => { remember(item); setRowOwner('choose'); setOpenRow(key); }}>{item.review?.assigned_to ? '改派' : '分派'}</Button>}
                 {selectable && openRow === key && <AssignmentForm assignees={assignees} requiresHistory={item.source_kind === 'history'}
-                  current={item.review?.assigned_to ?? ''} busy={working} label={`${company}的跟进顾问`}
+                  current={item.review?.assigned_to ?? ''} busy={disabled} value={rowOwner} setValue={setRowOwner} label={`${company}的跟进顾问`}
                   onSave={assignee => assign([item], assignee)} onCancel={() => setOpenRow('')} />}
               </div>
             </div>;
@@ -221,11 +279,10 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   </>;
 }
 
-function AssignmentForm({ assignees, requiresHistory, current, busy, label, onSave, onCancel }: {
-  assignees: ExpiryAssignee[]; requiresHistory: boolean; current?: string; busy: boolean; label: string;
+function AssignmentForm({ value, setValue, assignees, requiresHistory, current, busy, label, onSave, onCancel }: {
+  value: string; setValue: (value: string) => void; assignees: ExpiryAssignee[]; requiresHistory: boolean; current?: string; busy: boolean; label: string;
   onSave: (assignee: string) => Promise<void>; onCancel?: () => void;
 }) {
-  const [value, setValue] = React.useState('choose');
   const eligible = assignees.filter(person => !requiresHistory || person.canReadHistory);
   const allowed = value === '' || eligible.some(person => person.id === value);
   return <form className={styles.assignment} onSubmit={event => { event.preventDefault(); if (allowed) void onSave(value); }}>

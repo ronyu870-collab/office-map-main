@@ -57,7 +57,7 @@ it('本地即时可读，后台联网后可在另一个浏览器恢复大纲、�
   useBrowser();
   const other = createPitchDraftStore(owner, cloud, true);
   expect((await other.restoreDrafts()).drafts).toEqual([]);
-  expect((await other.syncCloud())?.drafts[0]).toMatchObject({ id: brief.id, deck, plan, refineHistory: turns });
+  expect((await other.syncCloud())?.drafts[0]).toMatchObject(JSON.parse(JSON.stringify({ id: brief.id, deck, plan, refineHistory: turns })));
   expect((await other.loadDraft(brief.id))?.deck?.slides.length).toBe(deck.slides.length);
   expect(cloud.write).toHaveBeenCalledTimes(1);
 });
@@ -239,7 +239,8 @@ it('云请求带账号绑定与私有传输，拒绝无法核实的版本回执'
   await expect(client.write({ id: brief.id, organizationId, operationId: crypto.randomUUID(), revision: 2 })).rejects.toThrow();
   const [url, init] = request.mock.calls[0];
   expect(url).toBe('/api/intelligence/pitch/v2/drafts');
-  expect(init).toMatchObject({ method: 'DELETE', cache: 'no-store' });
+  expect(init).toMatchObject({ method: 'PATCH', cache: 'no-store' });
+  expect(JSON.parse(String(init?.body))).toMatchObject({ action: 'archive', revision: 2 });
   expect(new Headers(init?.headers).get('x-pitch-draft-owner')).toBe(owner);
 });
 
@@ -296,4 +297,139 @@ it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返�
   await store.saveDraft(brief);
   for (let i = 0; i < 2; i++) expect(await store.syncCloud()).toMatchObject({ rejections: [brief.id], reasons: { [brief.id]: reason } });
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('超过容量时优先留住正在上传、有冲突和离线未发出的全部内容', async () => {
+  const { cloud } = fakeCloud();
+  const store=createPitchDraftStore(owner,cloud,true);
+  await store.syncCloud();
+  await store.saveDraft({ ...brief, id:'uploading',pendingOriginalIds:[crypto.randomUUID()] });
+  await store.pushPendingCloud();
+  cloud.write.mockResolvedValueOnce('conflict');
+  await store.saveDraft({ ...brief,id:'collision' });
+  await store.pushPendingCloud();
+  cloud.write.mockRejectedValue(new Error('offline'));
+  for(let i=0;i<25;i++) await store.saveDraft({ ...brief,id:'pending-'+i });
+  await store.pushPendingCloud();
+  const restored = await createPitchDraftStore(owner,cloud,true).syncCloud();
+  expect(restored?.drafts).toHaveLength(27);
+  expect(restored?.conflicts).toContain('collision');
+  expect(restored?.drafts.find(row=>row.id==='uploading')?.pendingOriginalIds).toHaveLength(1);
+  expect(restored?.pending).toHaveLength(25);
+  expect(restored?.uploads).toContain('uploading');
+  expect(restored?.confirmed).not.toContain('uploading');
+});
+
+it('标签中断仅留下临时记录，其他标签先完成云同步也应保留中断版本', async () => {
+  const { cloud, rows } = fakeCloud();
+  const first = createPitchDraftStore(owner, cloud);
+  await first.saveDraft(brief);
+  await first.syncCloud();
+  const second = createPitchDraftStore(owner, cloud);
+  await second.loadDraft(brief.id);
+  await first.loadDraft(brief.id);
+  expect(first.stageRecovery({ ...brief, title: '休眠前未落盘' })).toBeDefined();
+  await second.saveDraft({ ...brief, title: '其他标签已同步' });
+  await second.pushPendingCloud();
+  expect(rows.get(brief.id)?.payload.title).toBe('其他标签已同步');
+  const reopening = createPitchDraftStore(owner, cloud);
+  const result = await reopening.restoreDrafts();
+  expect(result.archivedInput).toBe(true);
+  expect(result.cloudStatus?.conflicts).toEqual([]);
+  const archive = await reopening.listLocalArchives();
+  expect(archive.map(row => row.draft.title)).toContain('休眠前未落盘');
+  expect((await reopening.loadDraft(brief.id))?.title).toBe('其他标签已同步');
+  expect(rows.get(brief.id)?.payload.title).toBe('其他标签已同步');
+  await reopening.restoreDrafts();
+  expect(await reopening.listLocalArchives()).toHaveLength(1);
+  const copy = await reopening.recoverLocalArchive(brief.id, archive[0].archivedAt);
+  expect(copy?.id).not.toBe(brief.id);
+  expect(copy?.title).toBe('休眠前未落盘');
+  await reopening.syncCloud();
+  expect(rows.get(copy!.id)?.payload.title).toBe('休眠前未落盘');
+  expect(rows.get(brief.id)?.payload.title).toBe('其他标签已同步');
+});
+
+it.each(['first', 'list', 'archived', 'read', 'write', 'restore'])(
+  '草稿 %s 阶段挂起时，授权与响应正文使用同一截止时间', async stage => {
+    vi.useFakeTimers();
+    try {
+      const stuck = () => new Promise<never>(() => {});
+      const transport = vi.fn().mockResolvedValue({ ok: true, status: 200, json: stuck });
+      vi.stubGlobal('fetch', transport);
+      const cloud = createPitchDraftCloud(owner, stage === 'first' ? stuck : async () => ({}));
+      const mutation = { id: brief.id, organizationId, revision: 1, operationId: crypto.randomUUID() };
+      const request = stage === 'archived' ? cloud.archived!() : stage === 'read' ? cloud.read(brief.id, organizationId)
+        : stage === 'write' ? cloud.write(mutation) : stage === 'restore' ? cloud.restore!(mutation) : cloud.list();
+      const failed = expect(request).rejects.toMatchObject({ name: 'TimeoutError' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await failed;
+      expect(transport.mock.calls.length).toBe(stage === 'first' ? 0 : 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+it('旧索引坏行不隐藏可用草稿，不误将漏列的本地工作归档', async () => {
+  const { cloud } = fakeCloud();
+  const store = createPitchDraftStore(owner, cloud);
+  await store.saveDraft(brief);
+  await store.pushPendingCloud();
+  const valid = { draft_id: 'sibling', revision: 2, updated_at: new Date().toISOString() };
+  const data = { organizationId, items: [{ draft_id: brief.id, revision: 'bad' }, valid, valid, null] };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(data)));
+  const partial = await createPitchDraftCloud(owner, async () => ({})).list();
+  expect(partial).toEqual({ organizationId, items: [valid], partial: true });
+  cloud.list.mockResolvedValue(partial);
+  await store.syncCloud();
+  expect((await store.loadDraft(brief.id))?.prompt).toBe(brief.prompt);
+});
+
+it('旧草稿缺少展示元数据仍可恢复，正文编号不匹配仍拒绝', async () => {
+  const updated_at = new Date().toISOString();
+  const item = { draft_id: brief.id, revision: 1, updated_at, payload: { id: brief.id, prompt: brief.prompt, scenario: brief.scenario } };
+  const transport = vi.fn().mockResolvedValueOnce(Response.json({ organizationId, item }))
+    .mockResolvedValueOnce(Response.json({ organizationId, item: { ...item, payload: { ...item.payload, id: 'other' } } }));
+  vi.stubGlobal('fetch', transport);
+  const client = createPitchDraftCloud(owner, async () => ({}));
+  expect(await client.read(brief.id, organizationId)).toMatchObject({ payload: {
+    id: brief.id, step: 'brief', prompt: brief.prompt, updatedAt: Date.parse(updated_at), slideCount: 0,
+  } });
+  await expect(client.read(brief.id, organizationId)).rejects.toThrow();
+});
+
+it('损坏的旧操作不能变为归档，其他草稿的在途操作号不被重置', async () => {
+  vi.stubGlobal('indexedDB', undefined);
+  const { cloud } = fakeCloud();
+  const valid = { ...brief, id: 'good', slideCount: 0, updatedAt: 3 };
+  const operationId = crypto.randomUUID();
+  const invalid = { ...brief, updatedAt: 1, slideCount: 0 };
+  localStorage.setItem('colliers-pitch-drafts:' + owner, JSON.stringify({
+    drafts: [valid, invalid], active: invalid.id, revision: 3, organizationId,
+    cloud: {
+      [':' + valid.id]: { revision: 0, operation: { id: operationId, draft: valid } },
+      [':' + invalid.id]: { revision: 1, operation: { id: crypto.randomUUID() } },
+      ':broken': { operation: 'not-a-draft' },
+    },
+  }));
+  const store = createPitchDraftStore(owner, cloud);
+  expect((await store.restoreDrafts()).recovered).toBe(true);
+  const result = await store.syncCloud();
+  expect(result?.conflicts).toEqual([invalid.id]);
+  expect(cloud.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: valid.id, operationId }));
+  expect((await store.loadDraft(invalid.id))?.prompt).toBe(invalid.prompt);
+});
+
+it('旧组织信息损坏时不向当前团队上传或归档原稿，新稿仍可保存', async () => {
+  const { cloud } = fakeCloud();
+  vi.stubGlobal('indexedDB', undefined);
+  localStorage.setItem('colliers-pitch-drafts:' + owner, JSON.stringify({
+    organizationId: null, drafts: [brief], active: brief.id, revision: -1,
+    cloud: { [':' + brief.id]: { revision: 1, deleted: true, operation: { id: crypto.randomUUID() } } },
+  }));
+  const store = createPitchDraftStore(owner, cloud);
+  expect((await store.restoreDrafts()).drafts[0]).toMatchObject(brief);
+  expect((await store.syncCloud())?.conflicts).toEqual([brief.id]);
+  expect(cloud.write).not.toHaveBeenCalled();
+  await store.saveDraft({ ...brief, id: 'new' });
+  await store.pushPendingCloud();
+  expect(cloud.write.mock.calls.map(([input]) => input.id)).toEqual(['new']);
 });

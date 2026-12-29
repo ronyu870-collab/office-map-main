@@ -55,7 +55,7 @@ describe('成交汇总交互', () => {
   });
 
   it('团队成交表把成交年份放在成交季度左边', () => {
-    render(<SubmissionDetailTable submissions={[row(1, { transaction_year: 2025, transaction_quarter: 'Q4' })]} title="团队成交汇总" />);
+    render(<SubmissionDetailTable submissions={[row(1, { transaction_year: 2025, transaction_quarter: 'Q4', lease_start_month: '2027-01-01' })]} title="团队成交汇总" />);
     const table = screen.getByRole('table');
     const headers = within(table).getAllByRole('columnheader');
     const year = headers.findIndex((header) => within(header).queryByRole('button', { name: '成交年份筛选和排序' }));
@@ -65,6 +65,7 @@ describe('成交汇总交互', () => {
     const cells = within(table).getAllByRole('cell');
     expect(cells[year]).toHaveTextContent('2025');
     expect(cells[quarter]).toHaveTextContent('Q4');
+    expect(cells[quarter + 1]).toHaveTextContent('2027年1月');
   });
 
   it('offers the horizontal hint only for content still offscreen and restores it after scrolling back', () => {
@@ -118,7 +119,7 @@ describe('成交汇总交互', () => {
     const user = userEvent.setup();
     const rows = Array.from({ length: 40 }, (_, i) => row(i));
     render(<SubmissionDetailTable submissions={rows} title="团队成交汇总" />);
-    expect(screen.getAllByRole('columnheader')).toHaveLength(16);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(17);
     for (const th of screen.getAllByRole('columnheader').slice(1)) expect(within(th).getByRole('button')).toBeVisible();
     await user.click(screen.getByRole('button', { name: '2' }));
     expect(within(screen.getByRole('table')).getByText('企业20')).toBeVisible();

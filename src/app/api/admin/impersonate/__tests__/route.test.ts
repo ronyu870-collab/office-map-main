@@ -4,13 +4,15 @@ import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GET, POST } from '../route'
 
-const { getUser, getUserById, single, maybeSingle, insert } = vi.hoisted(() => ({
-  getUser: vi.fn(), getUserById: vi.fn(), single: vi.fn(), maybeSingle: vi.fn(), insert: vi.fn(),
+const { getUser, getUserById, single, maybeSingle, insert, rpc } = vi.hoisted(() => ({
+  getUser: vi.fn(), getUserById: vi.fn(), single: vi.fn(), maybeSingle: vi.fn(), insert: vi.fn(), rpc: vi.fn(),
 }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     auth: { getUser, admin: { getUserById } },
-    from: () => ({ select: () => ({ eq: () => ({ single, maybeSingle }) }), insert }),
+    rpc,
+    from: (table: string) => table === 'audit_operation_receipts'
+      ? { insert } : { select: () => ({ eq: () => ({ single, maybeSingle }) }) },
   }),
 }))
 
@@ -39,7 +41,8 @@ beforeEach(() => {
   single.mockResolvedValueOnce({ data: { role: 'admin',session_id:admin } }).mockResolvedValueOnce({ data: profile })
   getUserById.mockResolvedValue({ data: { user: { id: other, email: profile.email } } })
   maybeSingle.mockResolvedValue({ data: { user_id: other } })
-  insert.mockResolvedValue({})
+  insert.mockImplementation((row: object) => ({select: async () => ({data:[{ ...row,state:'pending' }]})}))
+  rpc.mockResolvedValue({data:true})
 })
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs() })
 
@@ -75,11 +78,48 @@ it('keeps the role gate and requires a successful audit before starting', async 
   expect(getUserById).not.toHaveBeenCalled()
   expect((await post(other)).status).toBe(200)
   expect(getUser).toHaveBeenCalledWith('test-token')
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'impersonate_start', user_id: 'admin@example.test' }))
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+    action_type:'impersonate_start', actor_id:'admin@example.test', target_id:other, target_table:'user_roles',
+  }))
+  expect(rpc).toHaveBeenCalledWith('audit_complete_operation', expect.objectContaining({
+    p_id:insert.mock.calls[0][0].id, p_state:'success',
+  }))
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  insert.mockResolvedValueOnce({ error: { message: 'database unavailable' } })
-  expect((await post(other)).status).toBe(500)
+  insert.mockReturnValueOnce({ select: async () => ({error:{ message:'database unavailable' }}) })
+  expect((await post(other)).status).toBe(503)
+  expect(rpc).toHaveBeenCalledTimes(1)
   vi.restoreAllMocks()
+})
+
+it.each(['impersonate_start','impersonate_end'])('rejects missing and mismatched insert receipts on %s', async action => {
+  single.mockReset().mockResolvedValue({ data:{ role:'admin', session_id:admin } })
+  for (const fault of ['missing','wrong-id','wrong-action','extra']) {
+    insert.mockImplementationOnce((row: Record<string, unknown>) => ({
+      select: async () => {
+        const receipt = {...row,state:'pending'}
+        const altered = fault === 'wrong-action' ? {...receipt, action_type:'other'} : {...receipt, id:'other'}
+        return {error:null, data:fault === 'missing' ? [] : fault === 'extra' ? [receipt, receipt] : [altered]}
+      },
+    }))
+    const response = await post(other, action)
+    expect(response.status).toBe(503)
+    expect(await response.json()).not.toHaveProperty('success')
+  }
+  expect(insert).toHaveBeenCalledTimes(4)
+  expect(rpc).not.toHaveBeenCalled()
+})
+
+it.each(['impersonate_start','impersonate_end'])('requires a confirmed terminal receipt on %s', async action => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    rpc.mockResolvedValueOnce({data:false})
+    const response = await post(other, action)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).not.toHaveProperty('success')
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(insert).toHaveBeenCalledTimes(1)
+  } finally { vi.restoreAllMocks() }
 })
 
 it('blocks delivery and simulation if manage is removed for an otherwise active admin', async () => {
@@ -88,4 +128,21 @@ it('blocks delivery and simulation if manage is removed for an otherwise active 
   single.mockResolvedValue({ data: { role: 'admin',session_id:admin } })
   expect((await post(other)).status).toBe(403)
   expect(insert).not.toHaveBeenCalled()
+})
+it.each(['impersonate_start', 'impersonate_end'])('拒绝没有回执的 %s，最长等待三秒', async action => {
+  vi.useFakeTimers()
+  try {
+    const abortSignal = vi.fn<(signal: AbortSignal) => Promise<never>>(() => new Promise<never>(() => {}))
+    insert.mockReturnValueOnce({select: () => ({abortSignal})})
+    const response = post(other, action)
+    const settled = vi.fn()
+    void response.then(settled)
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toHaveBeenCalledOnce()
+    expect((await response).status).toBe(503)
+    expect(abortSignal.mock.calls[0][0].aborted).toBe(true)
+    expect(insert).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
 })

@@ -71,7 +71,7 @@
 .resultCount { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; }
 .drillLabel { font-weight: 600; color: #674210; background: #f9f0e0; border-radius: 5px; padding: 2px 8px; }
 .columnHeaders, .recordGrid {
-  display: grid; grid-template-columns: minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.2fr) 110px 124px;
+  display: grid; grid-template-columns: minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.2fr) 134px 124px;
   align-items: start; gap: 10px 18px; min-width: 0; padding-inline: 14px;
 }
 .columnHeaders { font-weight: 600; background: var(--cd-color-surface-alt); padding-block: 9px; border-block: 1px solid var(--cd-color-border); }
@@ -88,10 +88,16 @@
 .summaryButton[aria-expanded="true"] svg { transform: rotate(180deg); }
 .summaryButton:hover, .person:hover { color: var(--cd-color-brand); text-decoration: underline; text-underline-offset: 3px; }
 .person { color: var(--cd-color-brand); }
+.delegation { display: block; margin-top: 4px; font-size: 13px; color: var(--cd-color-text-secondary); }
+.eventDetail { min-width: 0; overflow-wrap: anywhere; }
+.eventDetail + .eventDetail { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--cd-color-border-strong); }
 .object, .recordTime, .recordOutcome { padding-top: 12px; }
 .recordTime { color: var(--cd-color-text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .recordOutcome { font-size: 13px; }
 .recordOutcome[data-attention] { color: #674210; font-weight: 600; }
+.correlation { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0; font-size: 13px; color: var(--cd-color-text-secondary); }
+.recordTags [data-proof="服务端权威"] { color: #15594b; font-weight: 600; }
+.recordTags [data-proof="前端行为"] { color: #744718; }
 .recordTags { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .recordTags span + span { border-left: 1px solid var(--cd-color-border-strong); padding-inline-start: 12px; }
 .recordDetail { background: var(--cd-color-surface-alt); border-top: 1px solid var(--cd-color-border); display: grid; gap: 12px; padding: 15px 16px; }
@@ -111,9 +117,22 @@
 .healthPanel { margin-block: 12px; }
 .healthPanel h3 { margin-block: 5px 10px; font-weight: 600; }
 .healthPanel input { max-width: 120px; }
+.draftSafety { margin-block: 20px; padding-block: 14px; border-block: 1px solid var(--cd-color-border); }
+.draftSafety h4 { margin: 16px 0 8px; font-weight: 600; }
+.draftSafety p { margin-block: 10px; color: var(--cd-color-text-secondary); line-height: 1.6; font-size: 13px; }
+.draftIssues { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 18px; margin: 0; }
+.draftIssues div { min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 761px) {
+  .outboxIssues { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .healthStats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+.draftIssues dt { color: var(--cd-color-text-secondary); }
+.draftIssues dd { margin: 0; font-size: 23px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.draftIssues [data-attention] dd { color: #a43c1d; }
+@media (max-width: 760px) { .draftIssues { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 @media (max-width: 1100px) {
-  .columnHeaders, .recordGrid { grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) 94px 102px; gap: 10px; }
+  .columnHeaders, .recordGrid { grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) 128px 102px; gap: 10px; }
 }
 @media (max-width: 850px) {
   .fieldGrid, .advancedGrid { grid-template-columns: repeat(2,minmax(0,1fr)); }

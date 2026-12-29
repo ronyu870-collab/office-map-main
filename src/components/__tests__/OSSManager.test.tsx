@@ -343,6 +343,6 @@ it('cancels queued and in-flight files individually and completes the other uplo
   await act(async()=> { active.get('B.pdf')!.dispatchEvent(new Event('load')); });
   expect(await screen.findByText('上传完成')).toBeVisible();
   expect(screen.getByText('已取消')).toBeVisible();
-  expect(screen.getByText('已停止传输')).toBeVisible();
-  expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
+  expect(await screen.findByText('停止前已上传完成')).toBeVisible();
+  expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations.sort()).toEqual(['A.pdf','B.pdf']);
 });

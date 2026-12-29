@@ -9,6 +9,8 @@ type Option = string | { value: string; label: string; detail?: string; keywords
 
 interface SearchableSelectProps {
   value: string;
+  savedQuery?: string;
+  onQueryChange?: (query: string) => void;
   onChange: (val: string) => void;
   options: Option[];
   listPlacement?: 'overlay' | 'inline';
@@ -29,6 +31,8 @@ function normalizeOptions(options: Option[]): Exclude<Option, string>[] {
 
 export function SearchableSelect({
   value,
+  savedQuery,
+  onQueryChange,
   onChange,
   options,
   matches,
@@ -141,7 +145,7 @@ export function SearchableSelect({
 
   const openList = () => {
     if (open || disabled) return;
-    setQuery('');
+    setQuery(savedQuery ?? '');
     setActiveIndex(0);
     setOpen(true);
   };
@@ -178,8 +182,8 @@ export function SearchableSelect({
         aria-invalid={ariaInvalid}
         aria-describedby={ariaDescribedBy}
         aria-activedescendant={open && filtered.length ? `${listboxId}-${Math.min(activeIndex, filtered.length - 1)}` : undefined}
-        value={open ? query : selectedLabel}
-        onChange={(e) => { setQuery(e.target.value); setActiveIndex(0); setOpen(true); }}
+        value={open ? query : savedQuery || selectedLabel}
+        onChange={(e) => { onQueryChange?.(e.target.value); setQuery(e.target.value); setActiveIndex(0); setOpen(true); }}
         onFocus={openList}
         onClick={openList}
         onKeyDown={handleKeyDown}

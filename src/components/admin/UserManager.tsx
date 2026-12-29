@@ -47,6 +47,10 @@ import {
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Button, Dialog, EmptyState, ErrorState, LoadingState } from '@/src/components/ui'
 import { authFetch } from './adminRequest'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { useDraftTarget, useDraftEntry } from '@/src/hooks/useDraftTarget'
+import { formDraft } from '@/src/lib/drafts/registry'
 import { RolePermissionPanel } from './RolePermissionPanel'
 import { useStartUserSimulation } from './useStartUserSimulation'
 import { usePermissionContext } from '@/src/lib/system-config/client'
@@ -95,6 +99,18 @@ const EMPTY_FORM: UserForm = {
   gender: '',
   title: '',
   internal_number: '',
+}
+
+// Keep one-time credentials, auth metadata and all directory-only fields outside both
+// draft directions. Even a legacy or malformed draft cannot inject fields into a PATCH.
+export function userProfileFields(input: UserForm): UserForm {
+  const result = { ...EMPTY_FORM }
+  for (const key of Object.keys(EMPTY_FORM) as (keyof UserForm)[]) {
+    if (key === 'role') {
+      if (['admin', 'viewer', 'editor'].includes(input.role)) result.role = input.role
+    } else if (typeof input[key] === 'string') result[key] = input[key]
+  }
+  return result
 }
 
 const GENDER_OPTIONS = [
@@ -305,6 +321,7 @@ function SortableHeader({
 }
 
 export function UserManager({ initialDormant = false, initialUserId = null }: { initialDormant?: boolean; initialUserId?: string | null } = {}) {
+  const targetDraft = useDraftTarget()
   const [activeTab, setActiveTab] = React.useState<DirectoryTab>('directory')
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>(initialDormant ? 'dormant' : 'all')
   const [roleFilter, setRoleFilter] = React.useState<RoleFilter>('all')
@@ -334,6 +351,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     setSearch(text)
     try { if (searchKey) sessionStorage.setItem(searchKey, text) } catch { /* Search remains usable. */ }
   }
+  const [newTask, setNewTask] = React.useState('')
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
   const [copyStatus, setCopyStatus] = React.useState('')
@@ -404,7 +422,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         const target = users.find((row) => row.user_id === initialUserId)
         if (target) {
           autoOpenedUserRef.current = initialUserId
-          setExpandProfileOnOpen(false)
+          setExpandProfileOnOpen(targetDraft?.form === 'userEdit')
           setSelected(target)
           setEditForm(toForm(target))
         }
@@ -418,7 +436,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [fetchAssignmentCounts, initialUserId])
+  }, [fetchAssignmentCounts, initialUserId, targetDraft])
 
   React.useEffect(() => {
     let cancelled = false
@@ -532,14 +550,42 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     setEditForm(toForm(row))
   }
 
-  const openCreate = () => {
+  const openCreate = (task = crypto.randomUUID() as string) => {
+    setNewTask(task)
     setNotice(null)
     setCreateForm(EMPTY_FORM)
     setShowCreate(true)
   }
 
+  useDraftEntry(['rolePermission', 'userCreate'], target => {
+    if (!canManage) return false
+    if (target.form === 'rolePermission') setActiveTab('permissions')
+    else if (/^[a-f\d-]{36}$/i.test(target.parts[0])) openCreate(target.parts[0])
+    else return false
+    return true
+  })
+
   const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM))
   const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
+  const createDraft = useFormDraft({
+    form: formDraft('userCreate', newTask), enabled: canManage && showCreate, dirty: createDirty,
+    value: userProfileFields(createForm), onRecover: value => setCreateForm(userProfileFields(value)),
+  })
+  const profileDraft = useFormDraft({
+    form: formDraft('userEdit', selectedId ?? 'none'),
+    enabled: canManage && !!selected && !selected.is_offboarded && (expandProfileOnOpen || profileDirty),
+    dirty: profileDirty,
+    value: { fields: userProfileFields(editForm), original: selected ? toForm(selected) : EMPTY_FORM },
+    onRecover: ({ fields, original }) => {
+      if (!selected || !fields || !original) throw Error('无法核对用户资料。')
+      const next = toForm(selected)
+      const changed = Object.entries(userProfileFields(fields)).filter(([key, value]) => original[key as keyof UserForm] !== value)
+      setEditForm(userProfileFields({ ...next, ...Object.fromEntries(changed) }))
+      if (changed.some(([key]) => next[key as keyof UserForm] !== original[key as keyof UserForm])) {
+        showNotice('用户资料已变化，请核对修改后再保存。', false)
+      }
+    },
+  })
   const { register } = useAdminEditProtection()
   React.useEffect(() => {
     if (!createDirty && !profileDirty && !busy) return
@@ -589,7 +635,9 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
     setBusy('create')
     try {
-      const result = await createUser({ ...createForm, phone })
+      const revision = await createDraft.prepare(userProfileFields(createForm))
+      const result = await createUser({ ...userProfileFields(createForm), phone })
+      await createDraft.complete(revision)
       setShowCreate(false)
       setCopyStatus('')
       setOneTimeCredential({ email: createForm.email.trim(), phone, password: result.temporaryPassword })
@@ -626,6 +674,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
     setBusy('profile')
     try {
+      const revision = await profileDraft.prepare({ fields: userProfileFields(editForm), original: toForm(selected) })
       await authFetch('/api/admin/users', {
         method: 'PATCH',
         body: JSON.stringify({
@@ -645,6 +694,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
       if (savedUser.role !== requestedRole) {
         const actualRole = getUserRoleLabel(savedUser.role)
         throw new Error(`保存未生效，当前角色仍为「${actualRole}」；请刷新后重试`)
+      }
+      if (!await profileDraft.completeIfCurrent(revision)) {
+        showNotice('本次资料已更新，后续输入仍保留，请再次核对。', true)
+        return
       }
       showNotice('用户资料和角色已更新', true)
       setAuditRevision(value => value + 1)
@@ -1109,7 +1162,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 <RefreshCw size={13} aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
                 {loading ? '加载中…' : '刷新'}
               </button>
-              <Button type="button" size="sm" className="ml-1 h-8 rounded-lg px-3 text-[12.5px] font-medium shadow-[0_1px_2px_rgba(0,62,126,0.18)]" disabled={Boolean(busy)} onClick={openCreate}>
+              <Button type="button" size="sm" className="ml-1 h-8 rounded-lg px-3 text-[12.5px] font-medium shadow-[0_1px_2px_rgba(0,62,126,0.18)]" disabled={Boolean(busy)} onClick={() => openCreate()}>
                 <Plus size={14} aria-hidden="true" />
                 新增用户
               </Button>
@@ -1249,6 +1302,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                       badge={profileDirty ? '有未保存修改' : undefined}
                       initialOpen={expandProfileOnOpen}
                     >
+                      <div onFocusCapture={() => setExpandProfileOnOpen(true)}>
+                      <FormDraftPanel draft={profileDraft} />
                       <form onSubmit={(event) => void saveProfile(event)}>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
                           <div className="lg:col-span-2"><Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} /></div>
@@ -1284,6 +1339,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                           </div>
                         </div>
                       </form>
+                      </div>
                     </ProfileSection>
                   )}
 
@@ -1639,7 +1695,14 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         )}
       >
         {notice && !notice.success && <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{notice.text}</p>}
+        <FormDraftPanel draft={createDraft}>
+          <DraftPicker prefix={formDraft('userCreate')} disabled={!!busy} onSelect={async id => {
+            await createDraft.waitLocal()
+            openCreate(id.slice('user-new:'.length))
+          }} />
+        </FormDraftPanel>
         <form id="create-user-form" onSubmit={(event) => void handleCreate(event)} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <fieldset disabled={!!busy} className="contents">
           <Field label="中文名" field="chinese_name" form={createForm} setForm={setCreateForm} placeholder="例如：张明" />
           <Field label="英文名" field="full_name" form={createForm} setForm={setCreateForm} placeholder="例如：Ming Zhang" />
           <Field label="邮箱 *" field="email" form={createForm} setForm={setCreateForm} required type="email" placeholder="name@colliers.com" />
@@ -1648,6 +1711,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
           <GenderField form={createForm} setForm={setCreateForm} />
           <Field label="职位" field="title" form={createForm} setForm={setCreateForm} placeholder="例如：Senior Associate" />
           <Field label="分机号" field="internal_number" form={createForm} setForm={setCreateForm} placeholder="例如：COS1029" />
+          </fieldset>
         </form>
       </Dialog>
 

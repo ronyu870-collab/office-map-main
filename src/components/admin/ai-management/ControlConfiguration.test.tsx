@@ -79,3 +79,14 @@ it('groups every known tool and stages group changes without affecting other gro
  expect(site.getByRole('button', { name: '本组全停' })).toBeDisabled();
  expect(site.getByRole('checkbox', { name: '楼宇筛选' })).toBeDisabled();
 });
+
+it('restores sparse model budgets without persisting empty objects or deleted model tombstones', async () => {
+ const { mergeDraft }=await import('@/src/lib/drafts/conflictResolver');
+ const { restoredControlConfiguration }=await import('./ControlConfiguration');
+ const draft=mergeDraft({},{config});
+ expect(draft.config).not.toHaveProperty('budget.modelLimits');
+ expect(restoredControlConfiguration(draft.config as typeof config)).toEqual(config);
+ const tombstone=mergeDraft(draft,{config:{budget:{modelLimits:{deleted:null}}}});
+ expect(restoredControlConfiguration(tombstone.config as typeof config).budget.modelLimits).toEqual({});
+ expect(()=>restoredControlConfiguration({} as typeof config)).toThrow();
+});

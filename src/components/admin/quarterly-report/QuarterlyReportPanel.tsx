@@ -1,4 +1,5 @@
 'use client';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { Checklist, EditLink, PublishQuarter } from './ReviewWorkspace';
 import styles from './market.module.css';
 import { evaluatePermission } from '@/src/lib/permissions';
@@ -141,6 +142,13 @@ export function QuarterlyReportPanel({
   const [auditKind, setAuditKind] = React.useState<'stock' | 'future'>('stock');
   const [refresh, setRefresh] = React.useState(0);
   const { year, quarter, configured } = period;
+  useDraftEntry('quarterlyRestore', target => {
+    const [y, q, kind] = target.parts;
+    if (String(year) !== y || String(quarter) !== q || (kind !== 'stock' && kind !== 'future')) return false;
+    setView('audit');
+    setAuditKind(kind);
+    return true;
+  });
   const config = useSystemConfig();
   const allowed = evaluatePermission(usePermissionContext(), 'manage');
   const reload = React.useCallback(() => setRefresh(n => n + 1), []);

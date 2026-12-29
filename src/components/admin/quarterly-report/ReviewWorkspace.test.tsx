@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,8 +91,10 @@ describe('quarterly review workflow',()=>{
     await waitFor(()=>expect(api).toHaveBeenCalledTimes(3));
     expect(screen.queryByText('已有 1 栋发布后新修订')).toBeNull();
     expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({...period,action:'patch_buildings',buildingIds:['one'],expectedIds:['first']});
-    vi.spyOn(window,'prompt').mockReturnValue('核对原值');
     fireEvent.click(await screen.findByRole('button',{name:'回滚至发布前快照'}));
+    fireEvent.change(await screen.findByLabelText(/回滚原因/), { target: { value: '核对原值' } });
+    expect(api).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', {name:'确认回滚'}));
     await screen.findByText('2026 Q4 未发布');
     expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',reason:'核对原值'});
   });
@@ -107,4 +111,22 @@ describe('quarterly review workflow',()=>{
     expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','quarterly_submissions',3);
     expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q4.xlsx');
   });
+});
+
+it('只有打开整季回滚才读取对应快照的说明，找回后仍需主动确认', async () => {
+  const ws = formHarness();
+  try {
+    const reason = '与备查底稿逐栋核对后修订';
+    ws.seed(formDraft('quarterlyRollback', period.year, period.quarter, published.snapshotId),
+      { reason, operationId: crypto.randomUUID() });
+    api.mockImplementationOnce(async () => Response.json(published));
+    const view = show();
+    const button = await screen.findByRole('button', { name: '回滚至发布前快照' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText(/回滚原因/)).toHaveValue(reason);
+    expect(api.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(false);
+    view.unmount();
+  } finally { ws.restore(); }
 });

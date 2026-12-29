@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { getSystemConfig } from '@/src/lib/system-config/service';
 import { buildingPhotoPreviewMode } from '@/src/config/runtimeModuleFlags';
@@ -21,7 +22,7 @@ const json = (body: unknown, status = 200) => NextResponse.json(body, {
 });
 
 /** Asset access uses the same effective identity and building scope as the map. */
-export async function GET(request: Request): Promise<Response> {
+export const GET = withAuditOutcome('map/building-photos', async function (request: Request): Promise<Response> {
   try {
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const secret = process.env.SUPABASE_SECRET_KEY;
@@ -138,4 +139,4 @@ export async function GET(request: Request): Promise<Response> {
     console.error('[map/building-photos] GET failed', error);
     return json({ error: '楼宇图片读取失败，请稍后重试' }, 500);
   }
-}
+});

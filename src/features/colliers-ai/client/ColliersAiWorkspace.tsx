@@ -1,5 +1,13 @@
 'use client';
 
+import { readDraftTarget } from '@/src/lib/drafts/resume';
+import { useDraftEntry, useDraftTarget } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useDraftOwner } from '@/src/hooks/useCloudDraft';
+import { containsSensitiveText } from '@/src/lib/drafts/security';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
 import { useChat } from '@ai-sdk/react';
 import { generateId, isTextUIPart, type UIMessage } from 'ai';
 import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
@@ -23,7 +31,7 @@ import { cleanConversationTitle } from '../conversation-title';
 import { aiConversationId } from '../conversation-link';
 import { WorkspaceState } from './ColliersAiErrorBoundary';
 import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
-import { isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
+import { aiDraftForm, findMapSlot, selectionSlot, questionFields, restoreQuestion, isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoffSlot, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
 import { MessageContent, toolProgress } from './MessageContent';
 import { activeMentionQuery, appendImageBriefPrompt, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
@@ -155,12 +163,15 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     const requestedConversation = params.get('new') === '1' ? undefined : aiConversationId(params.get('conversation'));
     if (requestedConversation) initialDrafts.selected = requestedConversation;
     const handoffId = params.get('handoff');
-    const text = params.get('new') === '1' ? readQuestionHandoff(handoffId, identity) : null;
-    if (text) {
-      initialDrafts.slots.new = { text };
+    const handoff = params.get('new') === '1' ? readQuestionHandoffSlot(handoffId, identity) : null;
+    if (handoff) {
+      initialDrafts.slots.new = handoff;
       initialDrafts.selected = 'new';
     }
-    return { initialDrafts, handoffId, requestedConversation, autoSubmit: !!text };
+    // A saved map selection may also be shown when simply revisiting /ai.
+    // Only an explicit new query from the map starts editing on arrival.
+    const fromMap = params.get('new') === '1' && initialDrafts.selected?.startsWith('map:');
+    return { initialDrafts, handoffId, requestedConversation, fromMap, autoSubmit: !!handoff };
   });
   const [drafts, setDrafts] = useState(entry.initialDrafts);
   const pendingAutoSubmit = useRef(entry.autoSubmit);
@@ -173,7 +184,8 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const [notice, setNotice] = useState<Notice | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<UnconfirmedTurn | null>(null);
   const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string } | null>(null);
-  const [importingBrief, setImportingBrief] = useState(false);
+  const [readingKey, setReadingKey] = useState<string | null>(null);
+  const importingBrief = readingKey !== null;
   const [imagePreview, setImagePreview] = useState<BriefImagePreview | null>(null);
   const [recognizingImage, setRecognizingImage] = useState(false);
   const imageImport = useRef<{ preview: BriefImagePreview; controller?: AbortController } | null>(null);
@@ -196,6 +208,96 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const composing = useRef(false);
   const draftKey = active?.reference.id ?? (drafts.selected && isNewDraftSlot(drafts.selected) ? drafts.selected : 'new');
   const draft: DraftSlot = drafts.slots[draftKey] ?? EMPTY_DRAFT;
+  const sourceKey = draft.pending?.sourceKey ?? draftKey;
+  const [editing, setEditing] = useState<string | null>(() => entry.autoSubmit ? 'new'
+    : entry.fromMap ? drafts.selected ?? null : null);
+  const [modified, setModified] = useState<string | null>(null);
+  const editable = !!identity && identity.actorId === identity.effectiveId;
+  const owner = useDraftOwner(editable);
+  const [submitSlot, setSubmitSlot] = useState<string>();
+  useDraftEntry(['aiQuestion', 'aiImport'], target => {
+    if (!editable || listState !== 'ready' || busy || modified || entry.autoSubmit) return false;
+    if (target.parts[1] === 'rename') {
+      if (!items.some(item => item.id === target.parts[0])) return false;
+      if (wide) setSidebar(true);
+      else setDrawer(true);
+      return true;
+    }
+    const match = (key: string) => aiDraftForm(key, drafts.slots[key]?.origin, target.form === 'aiImport').draftId === target.draft_id;
+    const key = match(sourceKey) ? sourceKey : Object.keys(drafts.slots).find(id => isNewDraftSlot(id) && match(id));
+    if (!key || (key !== sourceKey && active)) return false;
+    if (key !== sourceKey) selectDraft(key);
+    setEditing(key);
+    return true;
+  });
+  const requested = useDraftTarget();
+  const chooseMapDraft = useEffectEvent((key?: string) => {
+    if (editing || modified || active || busy || sourceKey !== 'new') return;
+    if (key) { selectDraft(key); setEditing(key); }
+    else setNotice({ message: '无法核对原地图选区，请从原设备或原选区重试。' });
+  });
+  useEffect(() => {
+    if (!editable || entry.autoSubmit || listState !== 'ready' || active || editing || modified || busy || sourceKey !== 'new' ||
+      !requested || (requested.form !== 'aiQuestion' && requested.form !== 'aiImport') || requested.parts[1] !== 'map' ||
+      requested.owner_id !== owner || readDraftTarget(owner)?.draft_id !== requested.draft_id) return;
+    const controller = new AbortController();
+    void findMapSlot(requested, controller.signal).then(key => {
+      if (!controller.signal.aborted) chooseMapDraft(key);
+    }).catch(() => { if (!controller.signal.aborted) chooseMapDraft(); });
+    return () => controller.abort();
+  }, [requested, owner, editable, entry.autoSubmit, listState, active, editing, modified, busy, sourceKey]);
+  const question = useFormDraft({
+    form: aiDraftForm(sourceKey, draft.origin), enabled: editable && editing === sourceKey,
+    value: questionFields(draft), matchLoaded: true, paused: busy === 'chat',
+    dirty: modified === sourceKey,
+    prefilled: editing === sourceKey && !!draft.buildingSelection && sourceKey.startsWith('map:'),
+    onRecover: value => {
+      const restored = restoreQuestion(value);
+      if (restored.pending?.conversationId && active && restored.pending.conversationId !== active.reference.id)
+        throw new Error('请在原会话核对这次提问。');
+      updateDraft(draftKey, { ...restored, origin: draft.origin });
+      setNotice(null); setMention(null);
+    },
+  });
+  type ImportStage = 'waiting' | 'reading' | 'recognizing' | 'failed' | 'ready';
+  type ImportJob = { slot: string; phase: ImportStage; requestId: string; summary?: string };
+  const [transfer, setTransfer] = useState<{ key: string; jobs: ImportJob[] }>();
+  const imports = transfer?.key === sourceKey ? transfer.jobs : [];
+  const attached = (job: ImportJob) => job.phase === 'ready' && !!job.summary && draft.text.includes(job.summary);
+  const original = useFileFormDraft({
+    form: aiDraftForm(sourceKey, draft.origin, true), enabled: editable && (editing === sourceKey || !!imports.length),
+    // Before the local privacy check finishes, retain only the fact that a
+    // check was pending. Neither the original nor its name is safe to upload yet.
+    value: { jobs: imports, checking: readingKey === sourceKey },
+    prefilled: readingKey === sourceKey, dirty: !!imports.length, matchLoaded: true,
+    onRecover: (value, sources) => {
+      const jobs = sources.map(({ slot }): ImportJob => {
+        const recorded = value.jobs?.find(item => item.slot === slot);
+        if (recorded) return { ...recorded, phase: recorded.phase === 'ready' ? 'ready' : 'waiting' };
+        const legacy = value as { requestId?: string };
+        return { slot, requestId: legacy.requestId ?? crypto.randomUUID(), phase: 'waiting' };
+      });
+      setTransfer({ key: sourceKey, jobs });
+      setNotice({ message: value.checking && !jobs.length
+        ? '上次导入在检查文件时中断，原件尚未保存。请重新选择文件。'
+        : '已找回导入记录。请核对原件，再决定是否继续解析。', stopped: true });
+    },
+  });
+  function markImport(requestId: string, phase: ImportStage, summary?: string) {
+    setTransfer(previous => previous?.key === sourceKey ? { ...previous,
+      jobs: previous.jobs.map(job => job.requestId === requestId ? { ...job, phase, summary } : job) } : previous);
+  }
+  function stageOriginal(file: File, phase: ImportStage, requestId: string) {
+    if (original.offered) throw new Error('请先核对上一次导入的原件。');
+    const item = original.items.find(entry => entry.file === file) ?? draftOriginal(file);
+    const job = imports.find(entry => entry.slot === item.slot);
+    const identifier = job?.requestId ?? requestId;
+    setEditing(sourceKey);
+    if (!job) original.setItems(before => [...before, item]);
+    setTransfer({ key: sourceKey, jobs: [...imports.filter(entry => entry.slot !== item.slot),
+      { slot: item.slot, phase, requestId: identifier }] });
+    return identifier;
+  }
   const preview = imagePreview?.slotKey === draftKey ? imagePreview : null;
   const visionNote = briefImageStatus === 'ready' || briefImageStatus === 'not-configured'
     ? '' : visionReadinessMessage[briefImageStatus];
@@ -222,8 +324,11 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     return () => controller.abort();
   }, [selection, onAccessError]);
   const selectedNames = mapPreview?.selection === selection ? mapPreview?.names : undefined;
-  const canSubmit = (!selection || !!selectedNames) && !busy && listState !== 'loading' && modelAvailable && !checkingModel;
-  const canSend = canSubmit && !!draft.text.trim();
+  // During the local document check there is no safe original to recover.
+  // OCR is separate: sending the typed question can cancel that recognition.
+  const canSubmit = (!selection || !!selectedNames) && readingKey !== sourceKey && !busy &&
+    listState !== 'loading' && modelAvailable && !checkingModel;
+  const canSend = canSubmit && !!draft.text.trim() && !question.offered && !question.busy;
   const updateTitle = useCallback((id: string, title?: string) => {
     if (!title) return;
     setItems(items => items.map(item => item.id === id ? { ...item, title } : item));
@@ -312,11 +417,18 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   }
 
   function selectDraft(selected: string) {
+    if (selected !== draftKey) {
+      setEditing(null); setModified(null); setTransfer(undefined);
+    }
+    setSubmitSlot(undefined);
     pendingAutoSubmit.current = false;
     saveDrafts({ ...savedDrafts.current, selected });
   }
 
   function updateDraft(key: string, value: DraftSlot, moveFrom?: string) {
+    if (key === draftKey && !operation.current) {
+      setEditing(value.pending?.sourceKey ?? key); setModified(value.pending?.sourceKey ?? key);
+    }
     pendingAutoSubmit.current = false;
     const slots = { ...savedDrafts.current.slots };
     if (moveFrom) delete slots[moveFrom];
@@ -421,7 +533,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   async function submit(overrideText?: string) {
     const isFollowUp = overrideText !== undefined;
     const text = (overrideText ?? draft.text).trim();
-    if (!canSubmit || !text || composing.current || (isFollowUp && (!active || draft.pending))) return;
+    if (!canSubmit || !text || (!isFollowUp && (question.offered || question.busy)) || composing.current || (isFollowUp && (!active || draft.pending))) return;
+    if (owner && !isFollowUp && !question.cloud.identity) {
+      setEditing(sourceKey);
+      setSubmitSlot(sourceKey);
+      return;
+    }
     const controller = begin('chat');
     if (!controller) return;
     if (!draft.pending) setUnconfirmed(null);
@@ -429,6 +546,15 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     const { signal } = controller;
     let thread = active;
     let pending = draft.pending;
+    let revision: Awaited<ReturnType<typeof question.prepare>> = null;
+    let importRevision: Awaited<ReturnType<typeof original.prepare>> = null;
+    async function confirmed(id: string) {
+      await question.complete(revision);
+      if (importRevision) await original.complete(importRevision);
+      if (operation.current !== controller) return;
+      setModified(null); setEditing(null); setTransfer(undefined);
+      updateDraft(id, { text: '', buildingSelection: selection });
+    }
     async function reconcile(target: ActiveConversation, messageId: string) {
       const id = target.reference.id;
       const restored = await fetchConversationDetail(id, signal).catch(error => {
@@ -448,8 +574,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     async function sendTurn(target: ActiveConversation, questionId: string) {
       signal.throwIfAborted();
       if (!isFollowUp) {
-        pending = { id: questionId };
+        pending = { id: questionId, conversationId: target.reference.id, sourceKey };
         updateDraft(target.reference.id, { ...draft, pending });
+        if (question.cloud.identity) revision = await question.prepare(questionFields({ ...draft, pending }));
+        signal.throwIfAborted();
       }
       const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection);
       if (!confirmation) {
@@ -499,6 +627,18 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
       }
     }
     try {
+      if (!isFollowUp && question.cloud.identity) {
+        revision = await question.prepare(questionFields(draft));
+        if (imports.length && imports.every(attached)) importRevision = await original.prepare();
+        signal.throwIfAborted();
+      }
+      if (!thread && draft.pending?.conversationId) {
+        const restored = await fetchConversationDetail(draft.pending.conversationId, signal);
+        signal.throwIfAborted();
+        thread = { reference: restored.conversation, ...createConversationChat(restored.conversation.id, restored.messages, restored.confirmedMessageIds) };
+        setActive(thread);
+        updateDraft(thread.reference.id, draft, draftKey);
+      }
       if (!thread) {
         const reference = await createConversation(signal);
         signal.throwIfAborted();
@@ -510,7 +650,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
         // A disconnect can happen after the server saves the answer. Recover the saved turn before trying again.
         if (await reconcile(thread, draft.pending.id)) {
           if (operation.current === controller) setUnconfirmed(null);
-          updateDraft(thread.reference.id, { text: '', buildingSelection: selection });
+          await confirmed(thread.reference.id);
           return;
         }
       }
@@ -527,7 +667,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
           if (!replacement || replacement === questionId) throw error;
           await sendOrRecover(thread, replacement);
         }
-        if (!isFollowUp && operation.current === controller) updateDraft(id, { text: '', buildingSelection: selection });
+        if (!isFollowUp && operation.current === controller) await confirmed(id);
       } finally {
         signal.removeEventListener('abort', stop);
       }
@@ -553,7 +693,15 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   }
 
   const submitHandoff = useEffectEvent(() => {
-    if (!pendingAutoSubmit.current || checkingModel) return;
+    if (checkingModel) return;
+    if (owner && (!question.cloud.identity || (!question.cloud.cloud && !question.cloud.checkedEmpty
+      && !question.cloud.pending && question.cloud.phase === 'idle'))) return;
+    if (submitSlot) {
+      setSubmitSlot(undefined);
+      if (submitSlot === sourceKey && !question.offered && !busy) void submit();
+      return;
+    }
+    if (!pendingAutoSubmit.current) return;
     if (!modelAvailable) {
       pendingAutoSubmit.current = false;
       return;
@@ -563,7 +711,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
       void submit();
     }
   });
-  useEffect(() => { submitHandoff(); }, [listState, modelAvailable, checkingModel, busy]);
+  useEffect(() => {
+    let live = true;
+    queueMicrotask(() => { if (live) submitHandoff(); });
+    return () => { live = false; };
+  }, [listState, modelAvailable, checkingModel, busy, submitSlot, question.cloud.identity,
+    question.cloud.cloud, question.cloud.checkedEmpty, question.cloud.pending, question.cloud.phase]);
 
   const showHistory = wide ? sidebar : drawer;
   const activeUnconfirmed = active && unconfirmed?.conversationId === active.reference.id ? unconfirmed : null;
@@ -602,9 +755,17 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
 
   function changeMapIntent(intent: BuildingSelection['intent']) {
     if (!selection) return;
-    updateDraft(draftKey, { text: buildingIntentQuestions[intent],
-      buildingSelection: { ids: selection.ids, intent } });
+    const buildingSelection = { ids: selection.ids, intent };
+    const next = selectionSlot(buildingSelection);
+    const saved = savedDrafts.current.slots[next];
     input.current?.focus();
+    if (next !== sourceKey) {
+      setTransfer(undefined);
+      setModified(null);
+    }
+    setEditing(next);
+    setMention(null);
+    updateDraft(next, saved ?? { text: buildingIntentQuestions[intent], buildingSelection });
   }
 
   const activeMention = mention && mention.slotKey === draftKey ? mention : null;
@@ -659,7 +820,8 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     setRecognizingImage(false);
   }
 
-  function previewBriefImage(file: File) {
+  function previewBriefImage(file: File, requestId = crypto.randomUUID() as string) {
+    setEditing(sourceKey);
     clearImagePreview();
     setNotice(null);
     setMention(null);
@@ -671,7 +833,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
       setNotice({ message: '请选择 PNG、JPEG、WebP 或 GIF 图片。', stopped: true });
       return;
     }
-    const preview = { file, clientRequestId: crypto.randomUUID(), url: URL.createObjectURL(file), slotKey: draftKey };
+    const preview = { file, clientRequestId: requestId, url: URL.createObjectURL(file), slotKey: draftKey };
     imageImport.current = { preview };
     setImagePreview(preview);
   }
@@ -685,9 +847,11 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     setNotice(null);
     try {
       const { file, clientRequestId } = current.preview;
+      markImport(clientRequestId, 'recognizing');
       const result = await parseBriefImage(file, clientRequestId, controller.signal);
       if (imageImport.current !== current || controller.signal.aborted) return;
       clearImagePreview();
+      markImport(clientRequestId, 'failed');
       if (result.status !== 'recognized' || !result.prompt.trim()) {
         setNotice({ message: result.status !== 'recognized' ? result.message : '截图中未识别到可用的选址需求或租赁报价。', stopped: true });
         input.current?.focus();
@@ -700,10 +864,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
         return;
       }
       updateDraft(draftKey, { ...latestSlot, text, pending: undefined });
+      markImport(clientRequestId, 'ready', result.prompt);
       setNotice({ message: '已从截图整理需求草稿，请核对面积、预算和报价口径后再发送', stopped: true });
       input.current?.focus();
     } catch (error) {
       if (imageImport.current !== current || controller.signal.aborted || onAccessError(error)) return;
+      markImport(current.preview.clientRequestId, 'failed');
       const code = errorCode(error);
       const message = error instanceof ColliersAiClientError && (code === 'INVALID_INPUT' || code === 'CONFLICT') ? error.message
         : code === 'DISCONNECTED' || code === 'TIMEOUT' ? '未收到截图识别结果，可再次确认同一张截图。重复确认不会再次计费。'
@@ -726,28 +892,46 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     }
     clearImagePreview();
     const targetSlotKey = draftKey;
+    let importId: string | undefined;
     const initialMsgCount = activeMessageCount.current;
-    setImportingBrief(true);
+    if (original.offered) {
+      setNotice({ message: '请先核对上一次导入的原件。', stopped: true });
+      return;
+    }
+    setEditing(sourceKey);
+    setReadingKey(sourceKey);
     setNotice(null);
     try {
-      const { readPitchBriefFile } = await import('@/src/lib/pitch-v2/brief-files');
-      const material = await readPitchBriefFile(file);
+      const [{ readPitchBriefDocument }, { cleanPitchText }, { hasBriefMaterial }] = await Promise.all([
+        import('@/src/lib/pitch-v2/brief-files'), import('@/src/lib/pitch-v2/intake'), import('@/src/lib/pitch-v2/brief-material'),
+      ]);
+      const label = cleanPitchText(file.name);
+      const doc = await readPitchBriefDocument(file);
+      const { material } = doc;
+      if (!hasBriefMaterial(material)) throw new Error('未识别到选址条件');
       // Guard against async race: do not overwrite or steal focus if user switched conversations, deleted the slot, or started/sent a turn.
       if (currentDraftKey.current !== targetSlotKey || operation.current || activeMessageCount.current !== initialMsgCount) return;
       const latestSlot = savedDrafts.current.slots[targetSlotKey] ?? EMPTY_DRAFT;
-      const summary = formatBriefMaterialPrompt(file.name, material);
+      const safeLabel = !label.privateMaterial && !label.redactedContact && !label.redaction.count && !containsSensitiveText(file.name);
+      const safe = safeLabel && !doc.redactedContact && !doc.truncated && !doc.redaction.count
+        && !material.review?.includes('private-boundary') && !containsSensitiveText(doc.text);
+      if (safe) importId = stageOriginal(file, 'reading', crypto.randomUUID());
+      const summary = formatBriefMaterialPrompt(safeLabel ? file.name : '已脱敏资料', material);
       const merged = latestSlot.text.trim() ? `${latestSlot.text.trim()}\n${summary}` : summary;
-      updateDraft(targetSlotKey, { ...latestSlot, text: merged.slice(0, 8000), pending: undefined });
+      if (merged.length > 8000) throw new Error('追加后超过 8000 字，原问题和文件已保留，请缩短问题后重试。');
+      updateDraft(targetSlotKey, { ...latestSlot, text: merged, pending: undefined });
+      if (importId) markImport(importId, 'ready', summary);
       if (material.review?.includes('private-boundary')) {
         setNotice({ message: '已导入需求要点，并自动跳过文件中的内部备注段落。', stopped: true });
-      }
+      } else if (!safe) setNotice({ message: '仅导入已核对的需求要点，未保存含敏感信息或未完整解析的原件。', stopped: true });
       input.current?.focus();
     } catch (error) {
       if (currentDraftKey.current === targetSlotKey) {
+        if (importId) markImport(importId, 'failed');
         setNotice({ message: error instanceof Error && error.message ? `需求导入失败：${error.message}` : '未能解析需求文件，请检查格式后重试。', stopped: true });
       }
     } finally {
-      setImportingBrief(false);
+      setReadingKey(null);
     }
   }
 
@@ -810,6 +994,28 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                 </div>
               </details>}
               {!empty && selection && <p className={styles.scopeSummary} role="status">地图选区 · {selectedNames?.join('、') ?? '正在核对所选楼宇…'}</p>}
+              <FormDraftPanel draft={question} />
+              <FormDraftPanel draft={original} allowDialog={!question.showRecovery} />
+              {!preview && imports.map(job => {
+                const item = original.items.find(row => row.slot === job.slot);
+                if (!item) return null;
+                const included = attached(job);
+                return <p key={job.slot} className={styles.muted}>
+                  {item.name} · {included ? '已解析，请核对后发送' :
+                    job.phase === 'reading' && importingBrief ? '正在解析' : '等待继续解析'}
+                  {!!item.file && !importingBrief && !included &&
+                    <button type="button" className={styles.control} disabled={!!busy} onClick={() => {
+                      const file = item.file!;
+                      if (isImageFile(file)) previewBriefImage(file, job.requestId);
+                      else void importBriefFile(file);
+                    }}>继续解析</button>}
+                  <button type="button" className={styles.control} disabled={!!busy || importingBrief}
+                    aria-label={'移除原件 ' + item.name} onClick={() => {
+                      original.setItems(before => before.filter(row => row.slot !== job.slot));
+                      setTransfer({ key: sourceKey, jobs: imports.filter(row => row.slot !== job.slot) });
+                    }}>移除原件</button>
+                </p>;
+              })}
               <form className={styles.composer} onSubmit={submitForm} aria-label="提问">
                 {activeMention && mentionMatches.length > 0 && (
                   <div className={styles.mentionMenu} role="listbox" aria-label="快捷引用商圈或楼宇">
@@ -825,7 +1031,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   </div>
                 )}
                 <textarea ref={input} rows={2} aria-label="输入问题" placeholder="描述选址需求、租赁条件或市场问题" maxLength={8000}
-                  readOnly={busy === 'chat'} value={draft.text} onChange={event => {
+                  onFocus={() => setEditing(sourceKey)} readOnly={busy === 'chat'} value={draft.text} onChange={event => {
                     const text = event.target.value;
                     updateDraft(draftKey, { ...draft, text,
                       pending: text.trim() === draft.text.trim() ? draft.pending : undefined });
@@ -859,7 +1065,13 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   <img src={preview.url} alt="" width={56} height={56} />
                   <div className={styles.imagePreviewDetails}>
                     <p><strong>{preview.file.name}</strong> <span>{Math.ceil(preview.file.size / 1024).toLocaleString('zh-CN')} KB</span></p>
-                    <p>原图仅用于本次识别，不会保存。发送前请确认已遮挡客户名、手机号及内部底价。</p>
+                    {imports.some(item => item.requestId === preview.clientRequestId)
+                      ? <p>原图已加入个人草稿，识别前请核对遮挡范围。</p>
+                      : <p>原图仅用于本次识别，不会保存。发送前请确认已遮挡客户名、手机号及内部底价。
+                        {original.cloud.identity && <button type="button" className={styles.control} onClick={() => {
+                          try { stageOriginal(preview.file, 'waiting', preview.clientRequestId); }
+                          catch { setNotice({ message: '无法保存截图，请先核对已有草稿。', stopped: true }); }
+                        }}>将已遮挡的截图存入个人草稿</button>}</p>}
                     {(imageStatus || recognizingImage) && <p role="status">{imageStatus || '正在识别截图…'}</p>}
                   </div>
                   <div className={styles.imagePreviewActions}>
@@ -932,6 +1144,12 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  useDraftEntry('aiQuestion', target => {
+    const [id, kind] = target.parts;
+    if (kind !== 'rename' || busy || editing || confirm || !items.some(item => item.id === id)) return false;
+    setEditing(id);
+    return true;
+  });
   const searchInput = useRef<HTMLInputElement>(null);
   const renameTrigger = useRef<HTMLButtonElement>(null);
   const returnFromRename = useRef(false);
@@ -1002,7 +1220,7 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
                       }}><Trash2 aria-hidden /></button>
                   </div>
                 </div>
-                {isEditing && <ConversationTitleEditor title={label} busy={!!busy}
+                {isEditing && <ConversationTitleEditor id={item.id} title={label} busy={!!busy}
                   onSave={title => onRename(item.id, title)} onClose={closeRename} />}
                 {confirm === item.id && <div className={styles.confirm}>
                   <p>删除后无法恢复。</p>
@@ -1023,14 +1241,18 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
   );
 }
 
-function ConversationTitleEditor({ title, busy, onSave, onClose }: {
-  title: string; busy: boolean; onSave: (title: string) => Promise<boolean>; onClose: (restoreFocus: boolean) => void;
+function ConversationTitleEditor({ id, title, busy, onSave, onClose }: {
+  id: string; title: string; busy: boolean; onSave: (title: string) => Promise<boolean>; onClose: (restoreFocus: boolean) => void;
 }) {
   const [draft, setDraft] = useState(title);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const saving = useRef(false);
+  const protection = useFormDraft({
+    form: formDraft('aiQuestion', id, 'rename'), value: { title: draft }, dirty: draft !== title,
+    onRecover: value => setDraft(value.title),
+  });
   useLayoutEffect(() => {
     input.current?.focus();
     input.current?.select();
@@ -1049,7 +1271,11 @@ function ConversationTitleEditor({ title, busy, onSave, onClose }: {
     setError('');
     const form = event.currentTarget;
     try {
-      if (await onSave(cleaned) && input.current) onClose(form.contains(document.activeElement));
+      const revision = await protection.prepare({ title: draft });
+      if (await onSave(cleaned)) {
+        await protection.complete(revision);
+        if (input.current) onClose(form.contains(document.activeElement));
+      }
     } catch (error) {
       if (input.current) setError(friendlyError(error));
     } finally {
@@ -1058,8 +1284,9 @@ function ConversationTitleEditor({ title, busy, onSave, onClose }: {
   }
 
   return <div>
+    <FormDraftPanel draft={protection} />
     <form className={styles.historyEditor} onSubmit={event => void save(event)}
-      onBlur={event => { if (!saving.current && !event.currentTarget.contains(event.relatedTarget)) onClose(false); }}
+      onBlur={event => { if (!protection.cloud.identity && !saving.current && !event.currentTarget.contains(event.relatedTarget)) onClose(false); }}
       onKeyDown={event => {
         if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {

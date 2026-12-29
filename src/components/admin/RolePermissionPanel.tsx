@@ -1,5 +1,11 @@
 'use client'
 
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { useRef, useState } from 'react'
+import { authFetch } from './adminRequest'
+import type { SystemConfig } from '@/src/lib/system-config/schema'
 import Link from 'next/link'
 import { Check, Lock, SlidersHorizontal } from 'lucide-react'
 import { usePermissionContext } from '@/src/lib/system-config/client'
@@ -50,11 +56,87 @@ function ReadOnlyCell({ allowed, reason }: { allowed: boolean; reason: string })
   )
 }
 
+type Change = { capability: EditorEditableKey | 'ai_chat'; enabled: boolean }
+
+function changePayload(change: Change, config: SystemConfig) {
+  const { capability, enabled } = change
+  if (capability === 'ai_chat') return { editorAi: enabled }
+  if (capability === 'knowledge' || capability === 'building_library') {
+    const current = config.role_ai_policy
+    return { key: 'role_ai_policy', value: { ...current, editor: { ...current.editor, [capability]: enabled } } }
+  }
+  return { editorPage: capability, enabled }
+}
+
+export function permissionMatches(config: SystemConfig, { capability, enabled }: Change) {
+  const policy = config.role_ai_policy.editor
+  if (policy[capability] !== enabled) return false
+  if (capability === 'ai_chat') return config.module_flags.ai_entry === (enabled ? 'role_based' : 'admin_only')
+  return !enabled || capability === 'knowledge' || capability === 'building_library' ||
+    config.module_flags[capability] === 'role_based'
+}
+
+function useRoleChanges(context: ReturnType<typeof usePermissionContext>, allowed: boolean) {
+  const { save } = useSettingsSave()
+  const [pending, setPending] = useState<Change>()
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const lock = useRef(false)
+  const draft = useFormDraft<Change>({
+    form: formDraft('rolePermission'), enabled: allowed, value: pending, dirty: !!pending,
+    onRecover: change => {
+      if (!MATRIX_ROWS.some(row => row.editorEditable === change.capability || row.key === 'ai_chat' && row.key === change.capability)
+        || typeof change.enabled !== 'boolean') throw Error('该权限已不可用。')
+      setPending(change)
+      setMessage('请先核验现有权限。')
+    },
+  })
+  async function apply(change: Change, action: 'write' | 'retry' | 'check' = 'write') {
+    if (lock.current || !allowed) return
+    lock.current = true
+    setPending(change)
+    setBusy(true)
+    setMessage('正在核验…')
+    const read = async () => (await authFetch('/api/system-config', { cache: 'no-store' })).config as SystemConfig
+    try {
+      const revision = draft.cloud.identity ? await draft.prepare(change) : null
+      const preflight = action !== 'write' || change.capability === 'knowledge' || change.capability === 'building_library'
+      const base = preflight ? await read() : context.config
+      const alreadyDone = preflight && permissionMatches(base, change)
+      if (!alreadyDone && action !== 'check') await save(changePayload(change, base))
+      const result = alreadyDone || action === 'check' ? base : await read()
+      if (!permissionMatches(result, change)) {
+        setMessage('权限尚未生效，请检查后重试。')
+        return
+      }
+      await draft.complete(revision)
+      setPending(undefined)
+      setMessage('已核验，权限已生效。')
+      void context.reloadConfig?.()
+    } catch { setMessage('结果尚未确认，修改已保留。') }
+    finally { setBusy(false); lock.current = false }
+  }
+
+  async function cancelChange() {
+    if (lock.current || !pending) return
+    lock.current = true
+    setBusy(true)
+    try {
+      const revision = await draft.prepare(pending)
+      if (!await draft.completeIfCurrent(revision)) throw Error('版本有变化')
+      setPending(undefined)
+      setMessage('已停止本次调整，原草稿可从历史记录找回。')
+    } catch { setMessage('尚未归档，请核对草稿状态后重试。') }
+    finally { setBusy(false); lock.current = false }
+  }
+  return { pending, busy, message, draft, apply, cancelChange }
+}
+
 export function RolePermissionPanel() {
   const context = usePermissionContext()
-  const { busy, save, message } = useSettingsSave()
-  if (!evaluatePermission(context, 'manage')) return null
-
+  const allowed = evaluatePermission(context, 'manage')
+  const { pending, busy, message, draft, apply, cancelChange } = useRoleChanges(context, allowed)
+  if (!allowed) return null
   const { role_ai_policy: policy, module_flags: flags } = context.config
   const open = flags.ai_entry === 'role_based' && policy.editor.ai_chat
 
@@ -79,7 +161,7 @@ export function RolePermissionPanel() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" className="h-8 rounded-lg px-3 text-[12.5px]" disabled={busy || flags.ai_entry === 'off'} onClick={() => void save({ editorAi: !open })}>
+          <Button size="sm" className="h-8 rounded-lg px-3 text-[12.5px]" disabled={busy || !!pending || flags.ai_entry === 'off'} onClick={() => void apply({ capability: 'ai_chat', enabled: !open })}>
             {open ? '将 AI 限为管理员可用' : '向全体编辑开放 AI'}
           </Button>
           <Link
@@ -93,6 +175,15 @@ export function RolePermissionPanel() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 px-5">
+        <FormDraftPanel draft={draft} />
+        {pending && <>
+          <span>{MATRIX_ROWS.find(row => row.key === pending.capability)?.label} · {pending.enabled ? '开放' : '关闭'}</span>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void apply(pending, 'check')}>核验结果</Button>
+          <Button size="sm" disabled={busy} onClick={() => void apply(pending, 'retry')}>重试调整</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancelChange()}>停止调整</Button>
+        </>}
+      </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[680px] border-collapse text-left">
           <thead className="bg-[#fafbfc] text-[12px] font-medium text-[#6b7280]">
@@ -131,11 +222,9 @@ export function RolePermissionPanel() {
                           <input
                             type="checkbox"
                             aria-label={row.label}
-                            disabled={busy || restricted}
+                            disabled={busy || !!pending || restricted}
                             checked={checked}
-                            onChange={event => void save(page
-                              ? { editorPage: editKey, enabled: event.target.checked }
-                              : { key: 'role_ai_policy', value: { ...policy, editor: { ...policy.editor, [editKey]: event.target.checked } } })}
+                            onChange={event => void apply({ capability: editKey, enabled: event.target.checked })}
                             className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                           />
                           <span className={checked ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
@@ -148,9 +237,9 @@ export function RolePermissionPanel() {
                         <input
                           type="checkbox"
                           aria-label={row.label}
-                          disabled={busy || flags.ai_entry === 'off'}
+                          disabled={busy || !!pending || flags.ai_entry === 'off'}
                           checked={open}
-                          onChange={() => void save({ editorAi: !open })}
+                          onChange={() => void apply({ capability: 'ai_chat', enabled: !open })}
                           className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                         />
                         <span className={open ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>

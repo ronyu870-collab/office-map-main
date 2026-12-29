@@ -16,9 +16,12 @@ type Sdk = {
   Marker: new (options: object) => { setPosition(p: Point): void }
 }
 
-export function Coordinates({ row, dirty, visible = true }: { row?: Building; dirty: () => void; visible?: boolean }) {
-  const [lng, setLng] = useState(String(row?.location_lng ?? ''))
-  const [lat, setLat] = useState(String(row?.location_lat ?? ''))
+export type CoordinateFields = { address: string; lng: string; lat: string }
+
+export function Coordinates({ row, value, onChange, visible = true }: {
+  row?: Building; value: CoordinateFields; onChange: (next: CoordinateFields) => void; visible?: boolean
+}) {
+  const { lng, lat } = value
   const [loaded, setLoaded] = useState(false)
   const [span, setSpan] = useState(row?.location_lng ? 0.012 : 0.65)
   const [everVisible, setEverVisible] = useState(visible)
@@ -34,10 +37,8 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
   }
 
   function pick(a: number, b: number) {
-    if (Math.abs(a) > 180 || Math.abs(b) > 90) return
-    dirty()
-    setLng(a.toFixed(6))
-    setLat(b.toFixed(6))
+    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 180 || Math.abs(b) > 90) return
+    onChange({ ...value, lng: a.toFixed(6), lat: b.toFixed(6) })
   }
 
   const center = useRef<Point>([x, y])
@@ -88,21 +89,26 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
       <div className={s.address}>
         <label className={s.fieldLabel}>
           <span>详细地址</span>
-          <input name="address" defaultValue={row?.address ?? ''} placeholder="如：朝阳区建国门外大街 1 号" />
+          <input name="address" value={value.address} onChange={e => onChange({ ...value, address: e.target.value })} placeholder="如：朝阳区建国门外大街 1 号" />
         </label>
         <button
           type="button"
           className={s.secondaryBtn}
           disabled={busy}
           onClick={event => {
-            const form = new FormData(event.currentTarget.form!)
+            const element = event.currentTarget.form!
+            const form = new FormData(element)
+            const inputs = ['city', 'address', 'location_lng', 'location_lat']
             void run(async () => {
               const params = new URLSearchParams({
                 address: String(form.get('address')),
                 city: String(form.get('city') || '北京'),
               })
               const result = await authFetch(root + '?' + params)
-              pick(result.location_lng, result.location_lat)
+              if (!element.isConnected) return
+              const latest = new FormData(element)
+              if (inputs.some(key => latest.get(key) !== form.get(key))) return
+              listener.current(result.location_lng, result.location_lat)
               setSpan(0.012)
             })
           }}
@@ -123,7 +129,7 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
             step="any"
             required={!row || !!lat}
             value={lng}
-            onChange={e => setLng(e.target.value)}
+            onChange={e => onChange({ ...value, lng: e.target.value })}
             placeholder="例如 116.458363"
           />
         </label>
@@ -137,7 +143,7 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
             step="any"
             required={!row || !!lng}
             value={lat}
-            onChange={e => setLat(e.target.value)}
+            onChange={e => onChange({ ...value, lat: e.target.value })}
             placeholder="例如 39.909473"
           />
         </label>

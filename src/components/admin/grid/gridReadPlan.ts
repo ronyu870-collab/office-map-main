@@ -14,7 +14,7 @@ export const GRID_READ_PLANS = {
     tieBreaker: 'building_id',
   },
   lease_transactions: {
-    columns: 'id,company,suspected_company_fullname,enterprise_type,industry,sub_industry,demand_type,new_building,sub_market,district,building_grade,floor_info,floor,old_address,old_sub_market,old_building_grade,area_sqm,face_rent,is_face_rent_estimated,effective_rent,is_effective_rent_estimated,lease_term_months,fit_out_months,rent_free_months,relocation_area_change,transaction_date,transaction_year,transaction_quarter,remarks,data_source,submitter_id,submitter_name,created_at,updated_at',
+    columns: 'id,company,suspected_company_fullname,enterprise_type,industry,sub_industry,demand_type,new_building,sub_market,district,building_grade,floor_info,floor,old_address,old_sub_market,old_building_grade,area_sqm,face_rent,is_face_rent_estimated,effective_rent,is_effective_rent_estimated,lease_term_months,fit_out_months,rent_free_months,relocation_area_change,transaction_date,transaction_year,transaction_quarter,lease_start_month,is_lease_start_unknown,remarks,data_source,submitter_id,submitter_name,created_at,updated_at',
     tieBreaker: 'id',
   },
 } as const;

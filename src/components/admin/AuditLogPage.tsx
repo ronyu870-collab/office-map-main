@@ -10,7 +10,9 @@ import {
   applyAuditFilters, auditFiltersSchema, OVERRIDE_ACTIONS, REVISION_ACTIONS, AUTH_ACTIONS, DATABASE_ACTIONS, FILE_ACTIONS, PEOPLE_ACTIONS, TRAIL_ACTIONS,
   type AuditFilters,
 } from '@/src/lib/audit/query';
-import { AuditLogRecord, AUDIT_MODULE_NAMES, isReadableAuditText, type AuditLog } from './AuditLogRecord';
+import { auditPage, auditSources, type AuditCursor } from '@/src/lib/audit/batches';
+import { accountId, auditWindow, localAuditTime } from '@/src/lib/audit/correlation';
+import { safeDetail, AuditLogRecord, AUDIT_MODULE_NAMES, isReadableAuditText, type AuditLog } from './AuditLogRecord';
 import { AuditHealthPanel } from './AuditHealthPanel';
 import { AuthAuditLogPanel } from './AuthAuditLogPanel';
 import { AuditQuarterlyEvidence } from './AuditQuarterlyEvidence';
@@ -38,7 +40,6 @@ type BusinessMode = 'important' | 'user' | 'admin' | 'database';
 type Signal = NonNullable<AuditFilters['signal']>;
 type Drill = { signal: Signal; from: string; label: string };
 type UserOption = { id: string; name: string; auditIds: string[]; role?: string };
-type Cursor = { time: string; id: number };
 
 const businessModes: { id: BusinessMode; label: string }[] = [
   { id: 'important', label: '全部' },
@@ -53,16 +54,19 @@ const PAGE_SIZE = 50;
 const SEARCH_SETTLE_MS = 280;
 const emptyText = { object: '', ip: '', device: '', session: '', targetTable: '', targetId: '', operationId: '', from: '', to: '' };
 const summaryKeys = [
-  'owner_user_name','original_submitter_name','is_admin_override','stockCount','futureCount','reason','change_count',
+  'record_id','building_id','future_supply_id','family_id','submitter_name','owner_user_name','original_submitter_name','record_year','record_quarter','year','building_name','future_supply_name','project_name','company','stockCount','futureCount','reason','change_count',
   'photo_count', 'material_count', 'parameter_and_note_count', 'operation', 'table', 'table_label', 'outcome',
   'business_outcome', 'count', 'field_name', 'format', 'page_count', 'grant_enabled', 'display_name', 'file_name', 'filename',
 ] as const;
 const listFields = [
   'id', 'user_id', 'action_type', 'created_at', 'occurred_at', 'actor_kind', 'actor_name', 'actor_role',
+  'object_type', 'object_id', 'object_name', 'quarter', 'operation_id', 'batch_id', 'on_behalf_of',
+  'audit_source', 'evidence', 'audit_tier', 'audit_outcome', 'is_admin_override',
   'request_source', 'module', 'target_table', 'target_id', 'target_name', 'error_message',
   ...summaryKeys.map(key => `${key}:details->${key}`), 'summary_target:details->target_name',
+  'summary_quarter:details->quarter','summary_override:details->is_admin_override',
 ].join(',');
-type ListRow = AuditLog & Partial<Record<(typeof summaryKeys)[number] | 'summary_target', unknown>>;
+type ListRow = AuditLog & Partial<Record<(typeof summaryKeys)[number] | 'summary_target' | 'summary_quarter' | 'summary_override', unknown>>;
 
 const baseActions = [...new Set([
   ...Object.keys(AUDIT_EVENT_REGISTRY).filter(action => AUDIT_EVENT_REGISTRY[action].tier !== 'C'),
@@ -128,6 +132,7 @@ function HealthOverview({ health, error, onDrill }: {
     { id: 'deletes', label: '高频删除', count: summary.recent_deletes ?? summary.deletes, threshold: 10, minutes: summary.recent_deletes == null ? 1440 : 15 },
     { id: 'permissions', label: '权限变更', count: health.permission_changes ?? 0, threshold: 1, minutes: 1440 },
     { id: 'denials', label: '权限拒绝', count: summary.denied, threshold: 1, minutes: 1440 },
+    { id: 'failures', label: '业务失败或部分完成', count: summary.failures, threshold: 1, minutes: 1440 },
     { id: 'pending', label: '关键操作未确认', count: health.pending_operations, threshold: 1, minutes: 1440 },
     { id: 'unknown', label: '执行者待核验', count: summary.unknown_actors, threshold: 1, minutes: 1440 },
   ] as const;
@@ -156,6 +161,8 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const [activityMode, setActivityMode] = useState<'trail' | 'health'>(() => initialView === 'health' ? 'health' : 'trail');
   const [includeHistory, setIncludeHistory] = useState(Boolean(initialUserId && readView(initialView) === 'business'));
   const [drill, setDrill] = useState<Drill | null>(null);
+  const [authAnchor, setAuthAnchor] = useState('');
+  const [linkedTime, setLinkedTime] = useState('');
   const [authDrillFrom, setAuthDrillFrom] = useState('');
   const [authDrillVersion, setAuthDrillVersion] = useState(0);
   const [pendingOnly, setPendingOnly] = useState(false);
@@ -172,6 +179,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const [textDraft, setTextDraft] = useState(emptyText);
   const [textFilters, setTextFilters] = useState(emptyText);
   const [composing, setComposing] = useState(false);
+  const [evidence, setEvidence] = useState<AuditFilters['evidence']>('');
+  const [source, setSource] = useState('');
+  const [quarter, setQuarter] = useState('');
   const [tier, setTier] = useState<AuditFilters['tier']>('');
   const [outcome, setOutcome] = useState<AuditFilters['outcome']>('');
   const [deviceType, setDeviceType] = useState<AuditFilters['deviceType']>('');
@@ -186,7 +196,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const [isDemo, setIsDemo] = useState<boolean | null>(null);
   const [userOptions, setUserOptions] = useState<UserOption[]>([]);
   const [directoryError, setDirectoryError] = useState(false);
-  const cursors = useRef<Array<Cursor | null>>([null]);
+  const cursors = useRef<Array<AuditCursor | null>>([null]);
   const rowsRequest = useRef<AbortController | null>(null);
   const workspace = useRef<HTMLElement | null>(null);
 
@@ -251,8 +261,8 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     ...textFilters, view: logScope, users: selectedAuditIds, excludedUsers: excludedAuditIds,
     excludeCodex: codexExcluded, action: effectiveAction, module: filterModule,
     from: inputTime(textFilters.from) || drill?.from || timeFrom(timeRange), to: inputTime(textFilters.to),
-    deviceType, highRisk: highRiskOnly, tier, outcome, ...(drill && { signal: drill.signal }),
-  }), [textFilters, logScope, selectedAuditIds, excludedAuditIds, codexExcluded, effectiveAction, filterModule, drill, timeRange, deviceType, highRiskOnly, tier, outcome]);
+    deviceType, highRisk: highRiskOnly, tier, outcome, evidence, source, quarter, ...(drill && { signal: drill.signal }),
+  }), [textFilters, logScope, selectedAuditIds, excludedAuditIds, codexExcluded, effectiveAction, filterModule, drill, timeRange, deviceType, highRiskOnly, tier, outcome, evidence, source, quarter]);
 
   const fetchLogs = useCallback(async (nextPage: number) => {
     rowsRequest.current?.abort();
@@ -263,21 +273,27 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     try {
       const filters = auditFiltersSchema.safeParse(activeFilters);
       if (!filters.success) throw new Error('Invalid audit filters');
-      let query = applyAuditFilters(supabase.from('audit_logs').select(listFields), filters.data).order('occurred_at', { ascending: false });
-      const cursor = cursors.current[nextPage];
-      if (nextPage > 0 && cursor) query = query.or(`occurred_at.lt.${cursor.time},and(occurred_at.eq.${cursor.time},id.lt.${cursor.id})`);
-      const { data, error } = await query.order('id', { ascending: false }).limit(PAGE_SIZE + 1).abortSignal(controller.signal);
+      const result = await auditPage(async (cursor, count, selection) => {
+        controller.signal.throwIfAborted();
+        let query = applyAuditFilters(supabase.from('audit_logs').select(listFields), filters.data)
+          .order('occurred_at', { ascending: false });
+        if (selection) query = query.in(selection.field, selection.identifiers);
+        if (cursor) query = query.or(`occurred_at.lt.${cursor.time},and(occurred_at.eq.${cursor.time},id.lt.${cursor.id})`);
+        const { data, error } = await query.order('id', { ascending: false }).limit(count).abortSignal(controller.signal);
+        controller.signal.throwIfAborted();
+        if (error) throw error;
+        return ((data ?? []) as unknown as ListRow[]).map(row => safeDetail({
+          ...row, details: row.details ?? { ...Object.fromEntries(summaryKeys.map(key => [key, row[key]])),
+            target_name: row.summary_target, quarter: row.summary_quarter,
+            is_admin_override: row.is_admin_override ?? row.summary_override },
+        }));
+      }, cursors.current[nextPage] ?? null, PAGE_SIZE);
       if (controller.signal.aborted) return;
-      if (error) throw error;
-      const rows = ((data ?? []) as unknown as ListRow[]).slice(0, PAGE_SIZE).map(row => ({
-        ...row, details: row.details ?? { ...Object.fromEntries(summaryKeys.map(key => [key, row[key]])), target_name: row.summary_target },
-      }));
-      setLogs(rows);
-      setHasNext((data?.length ?? 0) > PAGE_SIZE);
-      const last = rows.at(-1);
-      if (last) cursors.current[nextPage + 1] = { time: last.occurred_at || last.created_at, id: last.id };
+      setLogs(result.rows);
+      setHasNext(Boolean(result.next));
+      cursors.current[nextPage + 1] = result.next;
       setPage(nextPage);
-      setLastUpdated(new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }));
+      setLastUpdated(new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }));
     } catch {
       if (controller.signal.aborted) return;
       setLogs([]);
@@ -300,6 +316,8 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   }, [fetchLogs, showLogs, isDemo, nonce]);
 
   function resetFilters() {
+    setAuthAnchor('');
+    setLinkedTime('');
     setFilterUser('ALL');
     setFilterAction('');
     setFilterModule('');
@@ -311,6 +329,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     setTextFilters(emptyText);
     setComposing(false);
     setTier('');
+    setEvidence('');
+    setSource('');
+    setQuarter('');
     setOutcome('');
     setDeviceType('');
     setDrill(null);
@@ -320,6 +341,8 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
 
   function switchView(next: View) {
     setView(next);
+    setAuthAnchor('');
+    setLinkedTime('');
     if(next==='overrides') setExcludeAdmins(false);
     setFilterAction('');
     setExportStatus('');
@@ -368,6 +391,33 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     setFilterUser(directoryId || actorId);
     setTimeRange('all');
     setIncludeHistory(true);
+  }
+
+  function showBusiness(actorId: string, at: string) {
+    const range = auditWindow(at);
+    if (!range || !accountId.test(actorId)) return;
+    showPerson(actorId);
+    setLinkedTime(at);
+    const target = { ...emptyText, from: localAuditTime(range.from), to: localAuditTime(range.to) };
+    setTextDraft(target);
+    setTextFilters(target);
+  }
+
+  function loginActor(value: string) {
+    return accountId.test(value) ? value : userOptions.find(option =>
+      accountId.test(option.id) && option.auditIds.includes(value))?.id;
+  }
+
+  function showLogin(value: string, at: string) {
+    const actor = loginActor(value);
+    if (!actor || !auditWindow(at)) return;
+    workspace.current?.scrollTo?.({ top: 0 });
+    resetFilters();
+    setAuthDrillFrom('');
+    setAuthAnchor(at);
+    setFilterUser(actor);
+    setView('people');
+    setPeopleMode('auth');
   }
 
   function showObject(targetTable: string, targetId: string) {
@@ -427,7 +477,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     onCompositionEnd: () => setComposing(false),
   });
   const hasFilters = filterUser !== 'ALL' || effectiveAction || filterModule || timeRange !== 'week' || highRiskOnly
-    || excludeAdmins || !excludeCodex || Object.values(textDraft).some(Boolean) || deviceType || tier || outcome || drill;
+    || excludeAdmins || !excludeCodex || Object.values(textDraft).some(Boolean) || deviceType || tier || outcome || evidence || source || quarter || drill;
   const selectedValue = selectedUser?.id ?? filterUser;
   const hasQuarterlyEvidence = textFilters.targetTable === 'buildings' && /^[0-9a-f-]{36}$/i.test(textFilters.targetId);
 
@@ -467,9 +517,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
 
         {view === 'ai' && (isDemo === false ? <AiAuditWorkspace embedded initialActorId={filterUser === 'ALL' ? undefined : selectedUser?.id || filterUser} />
           : isDemo && <p role="status" className={styles.empty}>退出模拟后可查看 AI 使用审计。</p>)}
-        {isAuth && isDemo !== null && <AuthAuditLogPanel key={authDrillFrom ? authDrillVersion : 'auth'} userOptions={userOptions} isDemo={isDemo}
+        {isAuth && isDemo !== null && <AuthAuditLogPanel key={authDrillFrom ? authDrillVersion : authAnchor || 'auth'} userOptions={userOptions} isDemo={isDemo}
           refreshNonce={nonce} initialUserId={selectedUser?.id ?? (filterUser === 'ALL' ? undefined : filterUser)}
-          failedLoginFrom={authDrillFrom} onPerson={showPerson} />}
+          failedLoginFrom={authDrillFrom} onPerson={showPerson} around={authAnchor} onBusiness={showBusiness} />}
         {isHealth && (isDemo ? <p role="status" className={styles.empty}>退出模拟后可查看系统健康。</p>
           : <AuditHealthPanel health={health} error={healthError} refresh={refreshHealth} pendingOnly={pendingOnly} onShowComplete={() => setPendingOnly(false)} />)}
 
@@ -481,13 +531,16 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
                   onClick={() => { setTimeRange(option.id); setDrill(null); setTextDraft(value => ({ ...value, from: '', to: '' })); setTextFilters(value => ({ ...value, from: '', to: '' })); }}>{option.label}</button>)}
               </div>
               <div className={styles.quick}>
+                <label>证据类型<select className={styles.control} value={evidence} onChange={event => setEvidence(event.target.value as AuditFilters['evidence'])}>
+                  <option value="">全部类型</option><option value="server_authoritative">服务端权威</option><option value="client_observed">前端行为</option>
+                </select></label>
                 <button type="button" aria-pressed={Boolean(excludedAuditIds)} className={styles.control} disabled={filterUser !== 'ALL'} onClick={() => setExcludeAdmins(value => !value)}>排除管理员</button>
                 <button type="button" aria-pressed={codexExcluded} className={styles.control} disabled={filterUser !== 'ALL'} onClick={() => setExcludeCodex(value => !value)}>排除 Codex</button>
                 <button type="button" aria-pressed={highRiskOnly} className={styles.control} onClick={() => setHighRiskOnly(value => !value)}>仅看高风险</button>
               </div>
             </div>
             <div className={styles.fieldGrid}>
-              <label>操作人<select value={selectedValue} onChange={event => setFilterUser(event.target.value)}>
+              <label>操作人<select value={selectedValue} onChange={event => { setLinkedTime(''); setFilterUser(event.target.value); }}>
                 <option value="ALL">全部人员</option>
                 {filterUser !== 'ALL' && !selectedUser && <option value={filterUser}>已指定人员</option>}
                 {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' ? '（管理员）' : ''}</option>)}
@@ -514,9 +567,19 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
                   </select></label>
                   <label>数据表<input {...textInput('targetTable')} /></label>
                   <label>对象编号<input {...textInput('targetId')} /></label>
-                  <label>操作或请求编号<input {...textInput('operationId')} /></label>
+                  <label>批次、操作或请求编号<input {...textInput('operationId')} /></label>
                   <label>开始时间<input type="datetime-local" {...textInput('from')} /></label>
                   <label>结束时间<input type="datetime-local" {...textInput('to')} /></label>
+                  <label>操作来源<select value={source} onChange={event => setSource(event.target.value)}>
+                    <option value="">全部来源</option>
+                    {Object.entries(auditSources).filter(([key]) => !['chatgpt_mcp','server_rpc','database_trigger','frontend'].includes(key))
+                      .map(([key, value]) => <option key={key} value={key}>{key === 'system_task' ? '系统任务（自动）' : value}</option>)}
+                  </select></label>
+                  <label>业务季度<select value={quarter} onChange={event => setQuarter(event.target.value)}>
+                    <option value="">全部季度</option>
+                    {Array.from({ length: 44 }, (_, n) => (new Date().getFullYear() + 1 - Math.floor(n / 4)) + ' Q' + (4 - n % 4))
+                      .map(value => <option key={value} value={value}>{value}</option>)}
+                  </select></label>
                   <label>事件级别<select value={tier} onChange={event => setTier(event.target.value as AuditFilters['tier'])}>
                     <option value="">全部级别</option><option value="A">关键</option><option value="B">常规</option>
                   </select></label>
@@ -539,6 +602,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
           {view === 'files' && isDemo === false && <details className={styles.extra}><summary>叠楼图导出历史</summary><StackingExportHistory /></details>}
           {hasQuarterlyEvidence && isDemo === false && <AuditQuarterlyEvidence key={textFilters.targetId} buildingId={textFilters.targetId} />}
           {directoryError && <p role="alert" className={styles.error}>用户目录暂时无法加载。已有记录仍显示当时的操作人。</p>}
+          {linkedTime && textDraft.from === localAuditTime(auditWindow(linkedTime)!.from) && textDraft.to === localAuditTime(auditWindow(linkedTime)!.to) &&
+            <p className={styles.correlation}>按账号检索 · {new Date(linkedTime).toLocaleString('zh-CN', { hour12: false })} 前后 30 分钟，可能涉及多次登录。
+              <button type="button" className={styles.control} onClick={() => showPerson(filterUser)}>查看该账号全部操作</button></p>}
           <section aria-label="操作记录" aria-busy={loading} className={styles.results}>
             <div className={styles.resultCount} role="status">
               {drill && <span className={styles.drillLabel}>{drill.label}</span>}
@@ -548,7 +614,8 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
             {!loading && loadError && <p role="alert" className={styles.empty}>{loadError}</p>}
             {!loading && !loadError && logs.length === 0 && <p className={styles.empty}>没有符合条件的日志</p>}
             {!loading && isDemo !== null && logs.map(log => <AuditLogRecord key={log.id}
-              record={{ ...log, target_name:log.target_name || (log.action_type==='USER_OFFBOARDED_AND_RELEASED' ? userNames.get(log.target_id??'') : undefined), user_name: userNames.get(log.user_id) }} isDemo={isDemo} onPerson={showPerson} onObject={showObject} />)}
+              record={{ ...log, target_name:log.target_name || (log.action_type==='USER_OFFBOARDED_AND_RELEASED' ? userNames.get(log.target_id??'') : undefined), user_name: userNames.get(log.user_id) }} isDemo={isDemo} onPerson={showPerson} onObject={showObject}
+              onLogin={loginActor(log.user_id) && !['tool','system'].includes(log.actor_kind ?? '') ? showLogin : undefined} />)}
             {(page > 0 || hasNext) && <footer className={styles.pagination}><span>第 {page + 1} 页</span>
               <button type="button" className={styles.control} disabled={page === 0 || loading || textPending} onClick={() => void fetchLogs(page - 1)}>上一页</button>
               <button type="button" className={styles.control} disabled={!hasNext || loading || textPending} onClick={() => void fetchLogs(page + 1)}>下一页</button>

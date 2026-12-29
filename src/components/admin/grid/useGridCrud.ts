@@ -5,7 +5,7 @@ import { logAction } from '@/src/utils/audit'
 import { getSession } from '@/src/services/Auth'
 import { clearMapReadCache } from '@/src/services/mapReadCache'
 import type { TableConfig, DictBundle, ColDef } from '../types'
-import { copyRecord, gridRowKey, recordIsDirty, recordPayload } from './recordModel'
+import { copyRecord, gridRowKey, leaseRevisionPatch, recordIsDirty, recordPayload } from './recordModel'
 
 function emptyRow(cols: ColDef[]): Record<string, any> {
   const row: Record<string, any> = {}
@@ -58,6 +58,7 @@ export function useGridCrud(
   showToast: (msg: string, ok?: boolean) => void,
   onRefreshDicts?: () => Promise<void>,
 ) {
+  const [pendingVoid, setPendingVoid] = useState<{ id: string; name: string } | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editBuf, rawSetEditBuf] = useState<Record<string, any>>({})
   const [adding, setAdding] = useState(false)
@@ -117,7 +118,8 @@ export function useGridCrud(
     }
   }, [fetchRows, onRefreshDicts, config.table, showToast])
 
-  const persist = useCallback(async (kind: 'edit' | 'add'): Promise<boolean> => {
+  type Prepare = () => Promise<() => Promise<void>>
+  const persist = useCallback(async (kind: 'edit' | 'add', prepare?: Prepare): Promise<boolean> => {
     if (savingRef.current) return false
     savingRef.current = true; setSaving(true); clearErrors()
     let committed = false
@@ -133,6 +135,7 @@ export function useGridCrud(
       const insert = kind === 'add' || original._virtual === true
       if (insert && config.filterField && config.filterValue != null && !(config.filterField in payload)) payload[config.filterField] = config.filterValue
       if (config.beforeSave) payload = config.beforeSave(payload, dicts)
+      if (!insert && config.table === 'lease_transactions') payload = leaseRevisionPatch(payload)
       if (!insert && config.table === 'buildings') {
         const aliasColumn = config.cols.find(col => col.key === 'former_names')
         if (aliasColumn && !recordIsDirty({ ...config, cols: [aliasColumn] }, original, values)) delete payload.former_names
@@ -145,6 +148,7 @@ export function useGridCrud(
       const otherFieldsChanged = buildingEdit && recordIsDirty({ ...config, cols: otherCols }, original, values)
       const identityChanged = buildingEdit && recordIsDirty({ ...config, cols: identityCols }, original, values)
       if (identityChanged && otherFieldsChanged) throw new Error('更名请单独保存名称和曾用名；其他修改仍保留在编辑框中，请分开操作')
+      const archive = await prepare?.()
       if (buildingEdit && !otherFieldsChanged) {
         if (!original.id || !original.name) throw new Error('缺少楼宇身份信息，请刷新后重试')
         const { data, error } = await supabase.rpc('admin_rename_building', {
@@ -200,6 +204,7 @@ export function useGridCrud(
         targetId = gridRowKey(config, resultRow)
       }
       invalidateLedgerCache(config.table)
+      await archive?.()
       // A confirmed write is never retried because audit/readback failed.
       try {
         const session = await getSession()
@@ -226,8 +231,19 @@ export function useGridCrud(
       savingRef.current = false; setSaving(false)
     }
   }, [config, dicts, clearErrors, setEditBuf, setNewRow, showToast, refreshAfterWrite])
-  const saveEdit = useCallback(() => persist('edit'), [persist])
-  const saveAdd = useCallback(() => persist('add'), [persist])
+  const saveEdit = useCallback((prepare?: Prepare) => persist('edit', prepare), [persist])
+  const saveAdd = useCallback((prepare?: Prepare) => persist('add', prepare), [persist])
+
+  const confirmVoid = useCallback(async (reason: string, operationId: string) => {
+    if (!pendingVoid || config.table !== 'lease_transactions' || !reason.trim()) throw new Error('请输入作废原因')
+    const { error } = await supabase.rpc('void_lease_transaction_v1', {
+      p_id: pendingVoid.id, p_reason: reason.trim(), p_request_id: operationId,
+    })
+    if (error) throw new Error('作废失败，请刷新后核对最新记录')
+    showToast('成交已作废')
+    invalidateLedgerCache(config.table)
+    await refreshAfterWrite()
+  }, [pendingVoid, config.table, showToast, refreshAfterWrite])
 
   // ─── 删除 ───
 
@@ -236,15 +252,7 @@ export function useGridCrud(
     const virtualRow = rows.find(r => r.id === resolvedId && r._virtual)
     if (virtualRow) { showToast('未分配的楼宇无需删除', false); return }
     if (config.table === 'lease_transactions') {
-      const reason = window.prompt(`作废「${name || resolvedId}」的原因`)?.trim()
-      if (!reason) return
-      const { error } = await supabase.rpc('void_lease_transaction_v1', {
-        p_id: resolvedId, p_reason: reason, p_request_id: crypto.randomUUID(),
-      })
-      if (error) { showToast('作废失败，请刷新后核对最新记录', false); return }
-      showToast('成交已作废')
-      invalidateLedgerCache(config.table)
-      await refreshAfterWrite()
+      if (resolvedId != null) setPendingVoid({ id: String(resolvedId), name: name || String(resolvedId) })
       return
     }
     if (!confirm(`确认删除「${name || resolvedId}」？此操作不可撤销。`)) return
@@ -305,7 +313,7 @@ export function useGridCrud(
       })
       await fetchRows()
     }
-  }, [rows, config, dicts, fetchRows, showToast, onRefreshDicts, refreshAfterWrite])
+  }, [rows, config, dicts, fetchRows, showToast, onRefreshDicts])
 
   // ─── 特殊操作 ───
 
@@ -326,6 +334,9 @@ export function useGridCrud(
     saving, savingRef, actionLoading, saveError, fieldErrors, refreshFailed, isDirty, editingOriginalRef,
     startEdit, cancelEdit, saveEdit,
     startAdd, cancelAdd, saveAdd,
+    pendingVoid, confirmVoid, reviewVoid: (id: string, name: string) => {
+      if (config.table === 'lease_transactions') setPendingVoid({ id, name })
+    }, cancelVoid: () => setPendingVoid(null),
     deleteRow, handleSpecialAction, forceSyncBuf,
     getDraft: () => (addingRef.current || Object.keys(editingOriginalRef.current).length) ? {
       dirty: isDirty(),

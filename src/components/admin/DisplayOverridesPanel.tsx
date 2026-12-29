@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react';
 import { Plus } from 'lucide-react';
 
@@ -52,6 +56,25 @@ export function DisplayOverridesPanel() {
     displayValue !== (editingOverride?.display_value ?? '')
   );
 
+  const [saving, setSaving] = React.useState(false);
+  const [base, setBase] = React.useState<{ label: string; value: string } | null>(null);
+  const stale = !!editingOverride && (base?.label !== editingOverride.display_label || base?.value !== editingOverride.display_value);
+  const value = { selectedBuildingId, selectedFieldName, displayLabel, displayValue, base };
+  const protection = useFormDraft({
+    form: formDraft('displayOverride', editingOverride?.id ?? 'new'), enabled: showModal,
+    value, dirty: hasUnsavedChanges,
+    onRecover: fields => {
+      if (editingOverride && (fields.selectedBuildingId !== editingOverride.building_id || fields.selectedFieldName !== editingOverride.field_name)) throw new Error('楼宇不一致');
+      setSelectedBuildingId(fields.selectedBuildingId); setSelectedFieldName(fields.selectedFieldName);
+      setBase(fields.base ?? null);
+      setDisplayLabel(fields.displayLabel); setDisplayValue(fields.displayValue);
+    },
+  });
+  const close = () => {
+    if (saving || protection.busy) return;
+    if (!protection.cloud.identity) setShowModal(false);
+    else void protection.waitLocal().then(() => setShowModal(false)).catch(() => alert('本机未能保存，请先导出草稿。'));
+  };
   React.useEffect(() => {
     if (!hasUnsavedChanges) return;
     return register(Symbol('display-override'), async () => window.confirm('覆盖规则尚未保存，放弃修改并离开？'));
@@ -118,6 +141,7 @@ export function DisplayOverridesPanel() {
   // 打开新增模态框
   const handleAdd = () => {
     setEditingOverride(null);
+    setBase(null);
     setBuildings([]);
     setPickerStatus('loading');
     setSelectedBuildingId('');
@@ -130,6 +154,7 @@ export function DisplayOverridesPanel() {
   // 打开编辑模态框
   const handleEdit = (override: DisplayOverride) => {
     setEditingOverride(override);
+    setBase({ label: override.display_label, value: override.display_value });
     setSelectedBuildingId(override.building_id);
     setSelectedFieldName(override.field_name);
     setDisplayLabel(override.display_label);
@@ -137,27 +162,49 @@ export function DisplayOverridesPanel() {
     setShowModal(true);
   };
 
+  useDraftEntry('displayOverride', target => {
+    if (listStatus !== 'ready' || saving || showModal) return false;
+    const [id] = target.parts;
+    const row = overrides.find(item => String(item.id) === id);
+    if (id === 'new') handleAdd();
+    else if (row) handleEdit(row);
+    else return false;
+    return true;
+  });
+
   // 保存（新增/编辑）
   const handleSave = async () => {
+    if (saving || stale || protection.busy || protection.offered) return;
     if (!editingOverride && (pickerStatus !== 'ready' || !buildings.some(building => building.id === selectedBuildingId))) return;
     if (!selectedBuildingId || !displayLabel || !displayValue) {
       alert('请填写所有必填字段');
       return;
     }
 
+    setSaving(true);
     try {
+      const revision = await protection.prepare(value);
       if (editingOverride) {
         // 编辑
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('building_display_overrides')
           .update({
             field_name: selectedFieldName,
             display_label: displayLabel,
             display_value: displayValue,
           })
-          .eq('id', editingOverride.id);
+          .eq('id', editingOverride.id)
+          .eq('building_id', editingOverride.building_id)
+          .eq('field_name', editingOverride.field_name)
+          .eq('display_label', editingOverride.display_label)
+          .eq('display_value', editingOverride.display_value)
+          .select('id');
 
         if (error) throw error;
+        if (data?.length !== 1) {
+          refreshList();
+          throw new Error('原规则已变更或删除，请重新打开并核对。');
+        }
       } else {
         // 新增
         const { error } = await supabase
@@ -172,6 +219,7 @@ export function DisplayOverridesPanel() {
         if (error) throw error;
       }
 
+      await protection.complete(revision);
       setShowModal(false);
       refreshList();
     } catch (error: any) {
@@ -181,7 +229,7 @@ export function DisplayOverridesPanel() {
       } else {
         alert(`保存失败: ${error.message}`);
       }
-    }
+    } finally { setSaving(false); }
   };
 
   // 删除
@@ -283,16 +331,20 @@ export function DisplayOverridesPanel() {
       {/* 模态框 */}
       <Dialog
         open={showModal}
-        onOpenChange={setShowModal}
+        onOpenChange={open => { if (!open) close(); }}
         title={editingOverride ? '编辑覆盖规则' : '新增覆盖规则'}
         footer={(
           <>
-            <Button variant="secondary" onClick={() => setShowModal(false)}>取消</Button>
-            <Button disabled={!editingOverride && (pickerStatus !== 'ready' || !selectedBuildingId)} onClick={() => void handleSave()}>{editingOverride ? '保存' : '新增'}</Button>
+            <Button variant="secondary" onClick={close} disabled={saving}>取消</Button>
+            <Button disabled={saving || stale || protection.busy || protection.offered || (!editingOverride && (pickerStatus !== 'ready' || !selectedBuildingId))} onClick={() => void handleSave()}>{editingOverride ? '保存' : '新增'}</Button>
           </>
         )}
       >
         <div className="space-y-4">
+          <FormDraftPanel draft={protection} />
+          {stale && editingOverride && <p role="alert">最新显示为“{editingOverride.display_label} · {editingOverride.display_value}”，请核对。
+            <Button variant="ghost" onClick={() => setBase({ label: editingOverride.display_label, value: editingOverride.display_value })}>已核对当前规则</Button>
+          </p>}
               {/* 楼宇选择 */}
               <div>
                 <label className="mb-1 block text-sm font-medium text-zinc-700">
@@ -301,7 +353,7 @@ export function DisplayOverridesPanel() {
                 <select
                   value={selectedBuildingId}
                   onChange={(e) => setSelectedBuildingId(e.target.value)}
-                  disabled={!!editingOverride || pickerStatus !== 'ready'}
+                  disabled={saving || !!editingOverride || pickerStatus !== 'ready'}
                   className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-[var(--cd-font-size-md)] text-[var(--cd-color-text-primary)] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)] disabled:bg-[var(--cd-color-surface-alt)]"
                 >
                   {editingOverride ? (
@@ -337,7 +389,7 @@ export function DisplayOverridesPanel() {
                       setDisplayLabel(e.target.value === 'submarket' ? '行政区' : '市场分类');
                     }
                   }}
-                  disabled={!!editingOverride}
+                  disabled={saving || !!editingOverride}
                   className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-[var(--cd-font-size-md)] text-[var(--cd-color-text-primary)] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)] disabled:bg-[var(--cd-color-surface-alt)]"
                 >
                   <option value="submarket">子市场</option>
@@ -353,6 +405,7 @@ export function DisplayOverridesPanel() {
                 <Input
                   type="text"
                   value={displayLabel}
+                  disabled={saving}
                   onChange={(e) => setDisplayLabel(e.target.value)}
                   placeholder="例如：行政区、市场分类"
                 />
@@ -366,6 +419,7 @@ export function DisplayOverridesPanel() {
                 <Input
                   type="text"
                   value={displayValue}
+                  disabled={saving}
                   onChange={(e) => setDisplayValue(e.target.value)}
                   placeholder="例如：朝阳区-双井、产业园"
                 />

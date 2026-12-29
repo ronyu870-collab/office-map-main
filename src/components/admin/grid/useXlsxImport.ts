@@ -1,8 +1,14 @@
 'use client'
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useLayoutEffect, useMemo } from 'react'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
+import { confirmWorkbookExit, isWorkbookSource, useDraftWorkbook, workbookSource, type WorkbookSource } from '@/src/hooks/useDraftWorkbook'
+import type { DraftFile } from '@/src/lib/drafts/types'
+import { leaseRevisionPatch } from './recordModel'
+import { gridTask } from './useGridRecovery'
 import { supabase } from '@/src/services/supabaseClient'
 import { logAction } from '@/src/utils/audit'
-import { getSession } from '@/src/services/Auth'
+import { isDraftObject } from '@/src/lib/drafts/form'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { deriveVacancyPercentFromArea, vacancyRatioToPercent, validateQuarterlyMetricUnits } from '@/src/lib/quarterly/unitConversion'
 import type { ColDef, TableConfig, DictBundle } from '../types'
@@ -17,6 +23,30 @@ import {
 type MatchRow = Record<string, unknown>
 type Entry = { line: number; row: MatchRow; existing?: MatchRow }
 type Preview = { entries: Entry[]; inserted: number; updated: number; invalid: number; errors: string[] }
+type UploadDraft = {
+  table: string; source: WorkbookSource; completed: number[]; errors: string[]
+  preview: Preview | null; columns: string[]
+}
+
+const validLine = (line: number) => Number.isSafeInteger(line) && line > 0
+const stringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string')
+
+function readablePreview(preview: Preview) {
+  return Array.isArray(preview.entries) && preview.entries.every(entry => entry && validLine(entry.line) &&
+    isDraftObject(entry.row) && (!entry.existing || isDraftObject(entry.existing))) &&
+    [preview.inserted, preview.updated, preview.invalid].every(count => Number.isSafeInteger(count) && count >= 0) &&
+    stringList(preview.errors)
+}
+
+function unfinished(preview: Preview, completed: number[]): Preview {
+  if (!completed.length) return preview
+  const done = new Set(completed)
+  const entries = preview.entries.filter(row => !done.has(row.line))
+  const updated = entries.filter(row => row.existing).length
+  return { ...preview, entries, inserted: entries.length - updated, updated }
+}
+
 const uploadLabel = (col: ColDef) => col.uploadUnit === 'vacancy-percent' ? '空置率（%）' : col.label
 
 /**
@@ -33,10 +63,79 @@ export function useXlsxImport(
   const [importErrors, setImportErrors] = useState<string[]>([])
   const [preview, setPreview] = useState<Preview | null>(null)
   const saving = useRef(false)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const [committing, setCommitting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const { vacancy_area_mismatch_pp: tolerance } = useSystemConfig().anomaly_thresholds
   const writableCols = config.cols.filter(c => !c.readOnly)
+  const prefix = gridTask(config, 'gridImport')
+  const [taskId, setTaskId] = useState('')
+  const [source, setSource] = useState<WorkbookSource | null>(null)
+  const [original, setOriginal] = useState<File | null>(null)
+  const [completed, setCompleted] = useState<number[]>([])
+  const [review, setReview] = useState(false)
+  // Large workbooks are replayed from the private original. Serialize at most
+  // once per preview, never once per receipt or status animation.
+  const compact = useMemo(() => preview && preview.entries.length <= 1500 &&
+    new TextEncoder().encode(JSON.stringify(preview)).length < 750_000 ? preview : null, [preview])
+  const stateFor = (lines: number[], errors: string[]): UploadDraft | undefined => source ? {
+    table: config.table, source, completed: lines, errors: errors.slice(0, 100),
+    preview: compact, columns: writableCols.filter(c => !c.hidden).map(c => c.key),
+  } : undefined
+  const draft = useFormDraft<UploadDraft>({
+    form: { ...prefix, draftId: taskId },
+    enabled: !config.hideUpload && taskId.startsWith(prefix.draftId + ':'),
+    value: committing ? undefined : stateFor(completed, importErrors),
+    dirty: !!source,
+    onRecover: data => {
+      const lines = data.completed ?? []
+      if (config.table !== data.table || !isWorkbookSource(data.source) || !Array.isArray(lines) ||
+        !lines.every(validLine) || new Set(lines).size !== lines.length) throw new Error('预检记录与当前表不符。')
+      // A damaged optional preview must neither crash the dialog nor grant
+      // permission to write. Rebuild it from the verified original below.
+      const checked = data.preview && readablePreview(data.preview) ? unfinished(data.preview, lines) : null
+      setSource(data.source)
+      setOriginal(null)
+      setCompleted(lines)
+      setPreview(checked)
+      setImportErrors(stringList(data.errors) ? data.errors : [])
+      // Stored rows are for display only. The uploader must recheck the
+      // original against current foreign keys, permissions and match rows.
+      setReview(true)
+    },
+  })
+  const onUploaded = useCallback((attachment: DraftFile) =>
+    setSource(prev => prev ? { ...prev, attachment } : null), [])
+  const pageActor = useAdminOperator()?.userId
+  const book = useDraftWorkbook(draft.cloud, source, original, onUploaded, pageActor)
+  function selectTask(id: string) {
+    setTaskId(id)
+    setSource(null)
+    setPreview(null)
+    setOriginal(null)
+    setReview(false)
+    setCompleted([])
+    setImportErrors([])
+  }
+
+  async function recheck() {
+    if (uploading || saving.current || !source) return
+    setUploading(true)
+    try {
+      const input = original ?? await book.load()
+      book.assertAllowed()
+      readFile(input, completed)
+    } catch {
+      setUploading(false)
+      showToast('尚未读取到原件，请在最初上传的设备继续同步。', false)
+    }
+  }
+
 
   // ── XLSX 模板下载 ──
   const downloadTemplate = useCallback(async () => {
@@ -105,9 +204,20 @@ export function useXlsxImport(
       return
     }
 
+    try {
+      const metadata = workbookSource(file)
+      selectTask(gridTask(config, 'gridImport', crypto.randomUUID()).draftId)
+      setSource(metadata)
+      setOriginal(file)
+      readFile(file, [])
+    } catch (cause) {
+      showToast(cause instanceof Error && cause.message.includes('文件名') ? cause.message : '无法保存文件，请检查文件名和大小。', false)
+    }
+  }
+
+  function readFile(file: File, done: number[]) {
     setUploading(true)
     setImportErrors([])
-    setPreview(null)
     const reader = new FileReader()
     reader.onerror = () => { setUploading(false); showToast('文件读取失败，请重新选择', false) }
     reader.onload = async (ev) => {
@@ -142,7 +252,7 @@ export function useXlsxImport(
             }
           })
         }
-        await processWorkbook(rows, firstSheet['!ref'] ? XLSX.utils.decode_range(firstSheet['!ref']).s.r : 0)
+        if (mounted.current) await processWorkbook(rows, firstSheet['!ref'] ? XLSX.utils.decode_range(firstSheet['!ref']).s.r : 0, done)
       } catch {
         showToast('无法完成预检，请核对文件格式或稍后重试。', false)
       } finally { setUploading(false) }
@@ -161,7 +271,7 @@ export function useXlsxImport(
   }
 
   // ── 数据解析与导入 ──
-  async function processWorkbook(rows: unknown[][], offset: number) {
+  async function processWorkbook(rows: unknown[][], offset: number, done: number[]) {
     // 过滤全空行
     const nonEmptyRows = rows
       .map((cells, index) => ({ cells, line: index + offset + 1 }))
@@ -286,6 +396,7 @@ export function useXlsxImport(
       // primary key until an empty page, retaining only requested matches.
       let cursor: string | number | undefined
       for (;;) {
+        if (!mounted.current) return
         const query = supabase.from(source).select([...fields].join(',')).order(primaryKey).limit(1000)
         if (config.filterField && config.filterValue != null) query.eq(config.filterField, config.filterValue)
         if (cursor !== undefined) query.gt(primaryKey, cursor)
@@ -333,32 +444,48 @@ export function useXlsxImport(
       }
     } else entries.push(...parsed)
     const updated = entries.filter(entry => entry.existing).length
-    setPreview({ entries, inserted: entries.length - updated, updated, errors,
-      invalid: nonEmptyRows.length - dataStartIdx - entries.length })
+    setPreview(unfinished({ entries, inserted: entries.length - updated, updated, errors,
+      invalid: nonEmptyRows.length - dataStartIdx - entries.length }, done))
+    setReview(false)
     setImportErrors(errors)
   }
 
   async function confirmImport() {
-    if (!preview?.entries.length || saving.current) return
+    if (!preview?.entries.length || saving.current || uploading || review || book.blocked || draft.offered || draft.busy || config.hideUpload) return
     saving.current = true
+    setCommitting(true)
     setUploading(true)
-    setPreview(null)
-    setImportErrors([])
+    const done = [...completed]
     const parsed = preview.entries
     const isMetric = config.table === 'building_metrics'
     let insertedCount = 0
     let updatedCount = 0
     const matchErrors: string[] = []
+    // Keep receipts synchronously in memory. A stalled disk must not queue
+    // thousands of promises or prevent the next authorized business write.
+    let recording = false
+    const record = (line: number) => {
+      done.push(line)
+      if (recording || !draft.cloud.identity || !book.current()) return
+      const checkpoint = stateFor([...done], matchErrors)
+      if (checkpoint) {
+        recording = true
+        void draft.capture(checkpoint).catch(() => {}).finally(() => { recording = false })
+      }
+    }
     try {
-      for (const { row, line: rowNum, existing } of parsed) {
+      if (draft.cloud.identity) await draft.prepare(stateFor([...done], importErrors))
+      for (const { row: imported, line: rowNum, existing } of parsed) {
+        book.assertAllowed()
+        const row = { ...imported }
         if (existing) {
           if (config.table === 'lease_transactions') {
-            const { error } = await supabase.rpc('revise_lease_transaction_v1', {
+            const { data, error } = await supabase.rpc('revise_lease_transaction_v1', {
               p_source_id: existing.id, p_expected_updated_at: existing.updated_at,
-              p_patch: row, p_request_id: crypto.randomUUID(),
+              p_patch: leaseRevisionPatch(row), p_request_id: crypto.randomUUID(),
             })
-            if (error) matchErrors.push(`第 ${rowNum} 行修改失败，请核对最新成交`)
-            else updatedCount++
+            if (error || !data?.id) matchErrors.push(`第 ${rowNum} 行修改失败，请核对最新成交`)
+            else { updatedCount++; record(rowNum) }
             continue
           }
           let updateQuery = supabase.from(config.table).update(row, { count: 'exact' })
@@ -370,7 +497,7 @@ export function useXlsxImport(
           const { error, count } = await updateQuery
           if (error) matchErrors.push(`第 ${rowNum} 行更新失败，请核对当前记录`)
           else if (count !== 1) matchErrors.push(`第 ${rowNum} 行未能确认更新了唯一记录，请刷新后重试`)
-          else updatedCount++
+          else { updatedCount++; record(rowNum) }
         } else {
           // 新增行：自动注入 filterField/filterValue（如 project_type）
           if (config.filterField && config.filterValue != null && !(config.filterField in row)) {
@@ -379,24 +506,42 @@ export function useXlsxImport(
           const { error, count } = await supabase.from(config.table).insert(row, { count: 'exact' })
           if (error) matchErrors.push(`第 ${rowNum} 行新增失败，请核对字段和重复记录`)
           else if (count !== 1) matchErrors.push(`第 ${rowNum} 行未能确认新增了唯一记录，请刷新后重试`)
-          else insertedCount++
+          else { insertedCount++; record(rowNum) }
         }
       }
 
-      if (matchErrors.length > 0) setImportErrors(matchErrors)
+      if (!book.current()) return
+      if (matchErrors.length) {
+        setImportErrors(matchErrors)
+        setCompleted(done)
+        setPreview(unfinished(preview, done))
+        setReview(true)
+      } else {
+        // A late backup rejection cannot turn confirmed rows into a failed
+        // import. Leave an unverified recovery copy untouched.
+        if (draft.cloud.identity) {
+          try {
+            const revision = await draft.prepare(stateFor([...done], []))
+            if (book.current()) await draft.complete(revision)
+          } catch { /* Exact business receipts above remain authoritative. */ }
+        }
+        if (!book.current()) return
+      }
       const parts: string[] = []
       if (insertedCount > 0) parts.push(`新增 ${insertedCount} 条`)
       if (updatedCount > 0) parts.push(`更新 ${updatedCount} 条`)
       if (parts.length > 0) {
-        const incomplete = matchErrors.length > 0 || preview.invalid > 0
+        const incomplete = matchErrors.length > 0 || preview.invalid > 0 || completed.length > 0
         if (incomplete) parts.push(isMetric ? '部分行未导入，本批次未自动锁季' : '部分行未导入')
-        showToast(parts.join('，'), !incomplete)
-        const session = await getSession()
-        const userId = session?.user?.email ?? session?.user?.id ?? 'admin'
-        logAction(userId, 'ADMIN_DATA_OPERATION', {
-          operation: 'BULK_UPSERT', table: config.table, table_label: config.label,
-          count: parsed.length, inserted: insertedCount, updated: updatedCount,
-        })
+        let lockFailures = 0
+        // logAction uses the captured audit context. Do not await a separate
+        // auth refresh between the business write and its quarter lock.
+        try {
+          logAction(undefined, 'ADMIN_DATA_OPERATION', {
+            operation: 'BULK_UPSERT', table: config.table, table_label: config.label,
+            count: parsed.length, inserted: insertedCount, updated: updatedCount,
+          })
+        } catch { /* Best-effort observation. */ }
 
         // A partial import must not lock any quarter, including successful rows' quarters.
         if (isMetric && !incomplete && insertedCount + updatedCount === parsed.length) {
@@ -407,44 +552,64 @@ export function useXlsxImport(
             }
           }
           let lockedQ = 0
-          const lockErrors: string[] = []
           for (const key of quarters) {
+            if (!book.current()) return
             const [y, q] = key.split('-').map(Number)
-            const { data, error } = await supabase.rpc('lock_quarter', { p_year: y, p_quarter: q })
-            if (error) {
-              lockErrors.push(`${y}Q${q}: ${error.message}`)
-            } else {
-              const count = data?.[0]?.locked_count ?? 0
-              lockedQ += count
-            }
+            try {
+              const { data, error } = await supabase.rpc('lock_quarter', { p_year: y, p_quarter: q })
+              const count = data?.[0]?.locked_count
+              if (error || !Number.isSafeInteger(count) || count < 1) lockFailures++
+              else lockedQ += count
+            } catch { lockFailures++ }
           }
           if (lockedQ > 0) parts.push(`已锁定 ${lockedQ} 行`)
-          if (lockErrors.length > 0) {
-            console.error('lock_quarter 失败:', lockErrors.join(', '))
-            parts.push(`${lockErrors.length} 个季度锁定失败`)
-          }
+          if (lockFailures) parts.push(`${lockFailures} 个季度锁定未确认，请刷新核对`)
         }
 
-        await fetchRows()
-        if (config.table === 'buildings') await onRefreshDicts?.()
+        if (!book.current()) return
+        showToast(parts.join('，'), !incomplete && !lockFailures)
+        if (!book.current()) return
+        try {
+          await fetchRows()
+          if (book.current() && config.table === 'buildings') await onRefreshDicts?.()
+        } catch { if (book.current()) showToast('导入记录已确认，请重新刷新列表。', false) }
       } else if (matchErrors.length === 0) {
         showToast('无数据变更', false)
       }
+      if (book.current() && !matchErrors.length) selectTask('')
     } catch {
+      if (!book.current()) return
+      if (done.length < parsed.length + completed.length || !done.length) {
+        setCompleted(done)
+        setPreview(unfinished(preview, done))
+        setReview(true)
+      } else {
+        setCompleted(done)
+        setPreview(null)
+      }
       showToast('导入中断，请刷新核对已完成的记录后再试。', false)
     } finally {
       saving.current = false
+      setCommitting(false)
       setUploading(false)
     }
   }
 
-  function cancelImport() {
-    setPreview(null)
-    setImportErrors([])
+  async function cancelImport() {
+    if (uploading || saving.current) return
+    try {
+      await book.waitLocal(draft.waitLocal)
+      if (book.current()) selectTask('')
+    } catch {
+      if (!book.current()) return
+      if (confirmWorkbookExit()) selectTask('')
+      else showToast('本机未能保存预检内容，请保留窗口重试。', false)
+    }
   }
 
   return {
     uploading, importErrors, setImportErrors, preview, confirmImport, cancelImport,
+    transfer: { draft, prefix, taskId, selectTask, book, source, review, recheck, completed },
     fileInputRef,
     downloadTemplate, triggerUpload, handleFileSelect,
   }

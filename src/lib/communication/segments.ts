@@ -10,8 +10,8 @@ export type MarketMember = { id: string; name: string };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COLORS = new Set<MarketColor>(['blue', 'red', 'green']);
 
-export function normalizeMarketSegments(value: unknown): MarketSegment[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 100) return null;
+export function normalizeMarketSegments(value: unknown, draft = false): MarketSegment[] | null {
+  if (!Array.isArray(value) || value.length < 1 || (!draft && value.length > 100)) return null;
   let length = 0;
   const result: MarketSegment[] = [];
   for (const item of value) {
@@ -25,7 +25,7 @@ export function normalizeMarketSegments(value: unknown): MarketSegment[] | null 
     if (raw.everyone !== undefined && (raw.everyone !== true || raw.text !== '@所有人')) return null;
     if (raw.everyone && raw.mentionUserId) return null;
     length += raw.text.length;
-    if (length > 2000) return null;
+    if (!draft && length > 2000) return null;
     result.push({
       text: raw.text,
       ...(raw.bold ? { bold: true } : {}),
@@ -34,6 +34,7 @@ export function normalizeMarketSegments(value: unknown): MarketSegment[] | null 
       ...(raw.everyone ? { everyone: true as const } : {}),
     });
   }
+  if (draft) return result;
   return result.map((segment, index) => {
     // Ignore harmless whitespace outside the message, without changing mention tokens.
     if (result.length === 1 && !segment.mentionUserId && !segment.everyone) {

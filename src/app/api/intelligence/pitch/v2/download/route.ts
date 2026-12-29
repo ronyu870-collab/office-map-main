@@ -1,3 +1,5 @@
+import { cancelDelivery } from '@/src/lib/audit/protectedDelivery';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { requireStackingPlanManagement } from '@/src/lib/business-core';
 import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
 import { matchesRetrievedEvidencePage, pitchRetrievedEvidencePage, refreshLegacyEvidencePage } from '@/src/lib/pitch-v2/retrieved-evidence-page';
@@ -20,7 +22,7 @@ const inputSchema = z.object({ edition: z.literal('internal').optional(), audien
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-export const POST = withPitchRequest(async (context, summarize) => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/download', withPitchRequest(async (context, summarize) => {
   const input = inputSchema.safeParse(await context.request.json().catch(() => null));
   if (!input.success) return pitchJson({ error: '请检查提案内容后重试。' }, 400);
   const { plan, format } = input.data;
@@ -35,7 +37,10 @@ export const POST = withPitchRequest(async (context, summarize) => {
   const renderInternal = async () => {
     const response = await renderPitchDownload(context, deck, format, { edition: 'internal' },
       { source: 'replay', input: input.data });
-    if (response.ok) await confirmStacking();
+    if (response.ok) {
+      try { await confirmStacking(); }
+      catch (error) { await cancelDelivery(response, error); throw error; }
+    }
     return response;
   };
   await confirmStacking();
@@ -136,7 +141,7 @@ export const POST = withPitchRequest(async (context, summarize) => {
       if (fingerprint) assertHandoffReplay(replayPlan, await ports.readHandoff?.(binding), deck, replaySelection);
       return response;
     } catch (error) {
-      await response.body?.cancel(error).catch(() => undefined);
+      await cancelDelivery(response, error);
       throw error;
     }
   };
@@ -158,10 +163,10 @@ export const POST = withPitchRequest(async (context, summarize) => {
     }
     // Persist the source audit before releasing the prepared attachment.
     const audited = await withAuditedStackingDelivery(stackingContext, pins, delivery, async () => response);
-    if (audited !== response) await response.body.cancel().catch(() => undefined);
+    if (audited !== response) await cancelDelivery(response, undefined, 0);
     return audited;
   } catch (error) {
-    await response.body?.cancel(error).catch(() => undefined);
+    await cancelDelivery(response, error);
     throw error;
   }
-}, { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '提案文件', operation: 'download' });
+}, { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '提案文件', operation: 'download' }));

@@ -1,4 +1,6 @@
 'use client';
+import { formatLeaseStartMonth } from '../leaseEntryModel';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
@@ -51,6 +53,8 @@ type LeaseReadRecord = {
   lease_term_months: number | null;
   transaction_year: number | null;
   transaction_quarter: string | null;
+  lease_start_month: string | null;
+  is_lease_start_unknown: boolean;
   transaction_period: string | null;
   transaction_time_precision: string | null;
   remarks: string | null;
@@ -144,7 +148,7 @@ export default function LeaseHistoryPage() {
   const [manager,setManager]=React.useState<{id:string;name:string}|null>(null);
   const [voided,setVoided]=React.useState(false);
   useDocumentTitle(voided ? ['已作废', '成交库'] : ['成交数据库']);
-  const [voidRow,setVoidRow]=React.useState<LeaseReadRecord|null>(null);
+  const [voidRow,setVoidRow]=React.useState<Pick<LeaseReadRecord, 'read_id' | 'company'> | null>(null);
   const [editing,setEditing]=React.useState<LeaseTransaction|null>(null);
   const [editError,setEditError]=React.useState('');
   const [selectedRecord, setSelectedRecord] = React.useState<LeaseReadRecord | null>(null);
@@ -429,6 +433,18 @@ export default function LeaseHistoryPage() {
     }
   };
   const canManage=manager && canReadHistory && !getImpersonationTargetUserId();
+  useDraftEntry('leaseVoid', target => {
+    const id = target.parts[0];
+    if (!canManage || manager?.id !== target.owner_id || !/^[a-f\d-]{36}$/i.test(id)) return false;
+    // This read verifies the original row even when it moved off the first page.
+    // Only the reason editor opens. The actual void still needs a separate click.
+    void leaseVersions(id).then(rows => {
+      const row = rows.find(item => item.id === id && item.record_status === 'active');
+      if (row) setVoidRow({ read_id: 'live:' + id, company: row.company ?? '' });
+      else setEditError('这条成交已变化，请先查看最新版本。');
+    }).catch(() => setEditError('暂时无法核对原成交，请刷新后重试。'));
+    return true;
+  });
   const refresh=()=>{
     knownCount.current=null;
     setSelectedRecord(null);setRecords([]);
@@ -701,6 +717,7 @@ export default function LeaseHistoryPage() {
                           <span>{periodLabel(row)}</span>
                           {!effectiveSource && <span className="text-[var(--cd-color-text-secondary)]">{sourceLabel(row.record_source)}</span>}
                         </div>
+                        <div className="text-[var(--cd-color-text-secondary)]">起租 {formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown)}</div>
                       </td>
                       <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] font-semibold text-[var(--cd-color-text-primary)]">{row.company || '—'}</div>
@@ -802,6 +819,7 @@ export default function LeaseHistoryPage() {
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-x-4 border-t border-[var(--cd-color-border)]">
                   <DetailItem label="成交面积" value={`${fmtNumber(selectedRecord.area_sqm, 0)} ㎡`} numeric />
+                  <DetailItem label="起租时间" value={formatLeaseStartMonth(selectedRecord.lease_start_month, selectedRecord.is_lease_start_unknown)} />
                   <DetailItem label="租期" value={selectedRecord.lease_term_months == null ? '—' : `${fmtNumber(selectedRecord.lease_term_months, 0)} 个月`} numeric />
                   <DetailItem label="表面租金" value={formatLeaseRent(selectedRecord.face_rent)} numeric />
                   <DetailItem label="有效租金" value={formatLeaseRent(selectedRecord.effective_rent)} numeric />

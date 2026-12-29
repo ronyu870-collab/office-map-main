@@ -1,5 +1,10 @@
 const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace|writeCoreAudit)\s*\(/gi;
 export const RELIABLE_ROUTES = new Map([
+  ['src/app/api/drafts/[action]/route.ts', [
+    'normalizeDraftAction(', 'validateDraftInput(action, await readBody(request))', 'isQuerySameOrigin(request)',
+    'configClient(bearer)', 'await withRequestTimeout(8000, request.signal, async signal =>\n      client.rpc(DRAFT_ACTIONS[action], { p_input: input }).abortSignal(signal))',
+    'if (error || !data)', "typeof data.error === 'string'",
+  ]],
   ['src/app/api/company-registry/route.ts', [
     'companyRegistryAction.safeParse(', "evaluatePermission(context, 'business_write')",
     "await db.rpc('confirm_standard_company_registry_v1'", 'if (result.error) throw result.error',
@@ -22,7 +27,7 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/industry-dictionary/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('admin_industry_v1'", 'if (error)']],
   ['src/app/api/admin/backup/route.ts', ['await managementClient(request)', 'schema.safeParse(', 'await withCriticalAudit(', "await client.rpc('admin_backup_page_v1'", '}, true)']],
   ['src/app/api/admin/quarterly-publish/route.ts', ['await managementClient(request)', 'input.safeParse(', "await client.rpc('apply_quarterly_review_v1'", 'if (error)', 'receipt.data.length !== count']],
-  ['src/app/api/update/admin-override/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('submit_quarterly_admin_override_v1'", 'return mutationResult(']],
+  ['src/app/api/update/admin-override/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('submit_quarterly_admin_override_v1'", "await client.rpc('submit_quarterly_admin_override_draft_v1'", 'return mutationResult(']],
   ['src/app/api/lease-submission/revise/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('revise_lease_transaction_v1'", 'return mutationResult(']],
   ['src/app/api/lease-submission/void/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('void_lease_transaction_v1'", 'return mutationResult(']],
   ['src/app/api/lease-submission/restore/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('restore_lease_transaction_v1'", 'return mutationResult(']],
@@ -36,6 +41,7 @@ export const RELIABLE_ROUTES = new Map([
   ]],
   ['src/app/api/admin/dev-plans/[[...path]]/route.ts',[
     'handleDevPlanRequest(', "await actor.client.rpc('admin_dev_plan_action'", "'create', input.id, input",
+    "await actor.client.rpc('admin_dev_plan_versioned_action'", "p_expected_updated_at: updated_at",
     "section ? 'delete_image' : 'delete'", "await adminAction(actor, 'export'",
   ]],
   ['src/app/api/intelligence/pitch/v2/projects/route.ts', [
@@ -56,14 +62,14 @@ export const RELIABLE_ROUTES = new Map([
     'p_reference: reference', 'saveReceipt.safeParse(data)', 'removeReceipt.safeParse(data)',
   ]],
   ['src/app/api/intelligence/pitch/v2/drafts/route.ts',[
-    "await client.rpc('pitch_v2_draft_save'", "await client.rpc('pitch_v2_draft_remove'",
-    "await client.rpc('pitch_v2_admin_draft_remove'", 'canDeleteDraft(permissions, actor.actorId, owner)',
+    "await client.rpc('pitch_v2_draft_save'", "await client.rpc('pitch_v2_draft_archive'",
+    "await getUserClient().rpc('pitch_v2_draft_restore'", 'canDeleteDraft(permissions, actor.actorId, owner)',
     'draftReceiptSchema.safeParse(data)', 'receipt.data.revision === input.revision + 1',
   ]],
   ['src/app/api/intelligence/pitch/v2/personal/route.ts',[
     'export const GET = withPitchRequest(', "import { POST as download } from '../download/route'", "case 'export': return download(request)",
   ]],
-  ['src/app/api/intelligence/pitch/v2/export/route.ts',['export const GET = withPitchRequest(', 'export const POST = withPitchRequest(',
+  ['src/app/api/intelligence/pitch/v2/export/route.ts',['export const GET = withPitchRequest(', "export const POST = withAuditOutcome('intelligence/pitch/v2/export', withPitchRequest(",
     "action: 'PPT_STUDIO_PDF_JOB'", "operation: 'export-status'", "action: 'PPT_STUDIO_EXPORT'", 'return pitchPdfStatus(context)', 'return renderPitchDownload(']],
   ['src/app/api/intelligence/pitch/v2/download/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'",
     "source: 'replay'", 'await renderPitchDownload(']],
@@ -78,7 +84,10 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/users/route.ts', ['withCriticalAudit(', "await actor.rpc('offboard_user_and_release_assignments_v1'", "await actor.rpc('set_user_status_v1'"]],
   ['src/app/api/admin/building-sort/route.ts', ["await client.rpc('save_building_sort_group_v1'", "await client.rpc('import_building_baseline_sort_v1'", 'if (error)', 'data?.requestId !== body.requestId']],
   ['src/app/api/admin/transfer-submission/route.ts',["await client.rpc('transfer_lease_submission_v1'",'if (error)',"'TRANSFER_UNCONFIRMED'"]],
-  ['src/app/api/admin/impersonate/route.ts',[".from('audit_logs')","if (insertError)"]],
+  ['src/app/api/admin/impersonate/route.ts',[
+    'return await withCriticalAudit(supabaseAdmin,', "target_table: 'user_roles'", 'action_type: action',
+    "'admin/impersonate', async () => NextResponse.json({ success: true }), true)",
+  ]],
   ['src/app/api/communication/route.ts',[".rpc('post_market_message'"]],
   ['src/app/api/stacking-plan/[buildingId]/route.ts',[".rpc('stacking_plan_space_save'",".rpc('stacking_plan_source_attach'",'withCriticalAudit(',"action_type:'STACKING_PLAN_EXPORT'","action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD'"]],
 ]);
@@ -99,6 +108,39 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 
 
 export const CORE_AUDIT_SOURCES = new Map([
+  ['src/lib/drafts/registry.ts', ['draft_restart', 'draft_save_batch', 'draft_file_complete', 'draft_resolve_conflict', 'draft_authorize_restore']],
+  ['trigger/audit-outbox.ts', ["await client.rpc('audit_drain_outbox'", 'if (!data) break', 'deferred++', "await client.rpc('audit_compact_outbox')"]],
+  ['supabase/migrations/20261228011000_audit_outbox_and_identity.sql', [
+    'private.freeze_audit_outbox()', 'private.audit_resolve_actor(', 'private.process_audit_outbox(',
+    'for update skip locked', 'dead_lettered_at', 'private.compact_processed_audit_outbox(', 'server_authoritative', 'client_observed', 'superseded_by=new.event_id',
+  ]],
+  ['supabase/migrations/20261228012000_workspace_drafts.sql', [
+    'private.workspace_api(', 'private.workspace_clean(p_input)', 'private.workspace_audit(',
+    'DRAFT_ADMIN_RESTORE', 'DRAFT_PERMISSION_DENIED', 'DRAFT_SAVE_FAILED', 'DRAFT_CONFLICT',
+    'private.workspace_record_submission(', 'auth.uid()', 'private.workspace_allowed(',
+  ]],
+  ['supabase/migrations/20261228013000_audit_draft_health.sql', ['public.admin_audit_health()', 'private.audit_outbox', 'private.workspace_draft_conflicts']],
+  ['supabase/migrations/20261228014000_p0_workspace_editors.sql', [
+    'public.draft_restart(p_input jsonb)', "private.workspace_snapshot(d,'before_restart',actor)",
+    "private.workspace_audit('DRAFT_CREATE'", "private.workspace_audit('DRAFT_PERMISSION_DENIED'",
+    "private.workspace_audit('DRAFT_SAVE_FAILED'", 'public.submit_quarterly_admin_override_draft_v1(',
+    "private.workspace_allowed('admin','colliers-china')", 'owner_id=actor and id=',
+    "d.data#>>'{form,request,body}'", 'perform private.require_assignment_admin_v1()',
+    'v_receipt:=public.submit_quarterly_admin_override_v1(', 'r.receipt=v_receipt', 'override_receipt_not_confirmed',
+    'perform private.workspace_record_submission(p_owner,p_draft,p_operation,p_version,p_submission)',
+    'perform private.workspace_archive_confirmed(actor,d.id,op,revision,op)',
+    "private.workspace_api('file_prepare',p_input)", 'f.completed_at is null',
+    'public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)',
+    'workspace_lease_creation_receipt after insert on public.lease_transactions',
+    'perform private.workspace_archive_confirmed(actor,d.id,d.id,d.version,new.id)',
+    'insert into private.lease_creation_receipts(', 'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
+    "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
+  ]],
+  ['supabase/migrations/20261228021000_add_lease_start_month.sql', [
+    'public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)',
+    'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
+    "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
+  ]],
   ['supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql', [
     'perform private.require_assignment_admin_v1()', 'public.admin_building_enrichment_stage_v1(',
     'public.admin_building_enrichment_review_v1(', 'insert into public.audit_logs', "'AI_FIELD_FILL'",
@@ -143,7 +185,12 @@ export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/system-config/service.ts', ["await client.from('site_system_config').upsert(", "evaluatePermission(context, 'manage')"]],
   ['supabase/migrations/20261215060000_unified_system_config_and_role_permissions.sql', [
     "insert into public.audit_logs(", "'SYSTEM_CONFIG_UPDATE'", 'create trigger site_config_audit after insert or update or delete', 'insert into private.pitch_events']],
-  ['src/lib/audit/coreEvents.ts', ["await client.from('audit_logs').insert(", 'await writeCoreAudit(', 'return auditUnavailable()']],
+  ['src/lib/audit/protectedDelivery.ts', ['private remaining = 3_000', 'await withRequestTimeout(Math.ceil(this.remaining)', 'body.cancel(', 'Math.min(100,', 'withRequestTimeout(limit,', "'Cache-Control': 'no-store'"]],
+  ['src/lib/serverAudit.ts', ['await budget.wait(', 'write.abortSignal(signal)', 'await budget.release(response)', 'return auditUnavailable(',
+    "request.select('id,actor_id,action_type,target_table,target_id,state')", 'data.length === 1', 'row?.id !== id',
+    "row.state !== 'pending'", 'row.actor_id !== payload.user_id', 'row.action_type !== payload.action_type',
+    'await complete(id,', 'result.data === true']],
+  ['src/lib/audit/coreEvents.ts', ["client.from('audit_logs').insert(", 'deliveryBudget(response)', 'await budget.wait(', 'await budget.release(response)', "writeCoreAudit(client, event, 'success', response.status, signal)", 'write.abortSignal(signal)', 'return auditUnavailable()', 'after(deliver)', "_delivery: 'audit_outbox'", "tier !== 'A'"]],
   ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)',
     "await loadDataAuthority(client, actor, request.signal, 'pitch')", "evaluatePermission(permissions, 'ppt_studio')",
     'finishPitchAudit(verified, audit, summary, response)', 'fileFormat !== summary.format',
@@ -156,7 +203,7 @@ export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/pitch-shared/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],
   ['src/lib/intelligence/control/managementHttp.ts', ['auditCoreResponse(', "'AI_CONFIG_UPDATE'", 'managementInputSchema.safeParse(']],
   ['src/features/colliers-ai/server/http.ts', ['auditCoreResponse(', "auditFile: 'original'", "auditFile: 'artifact'", "auditFile: 'research'"]],
-  ['src/app/api/research/ai/[id]/route.ts', ["'RESEARCH_AI_GENERATE'", 'await writeCoreAudit(']],
+  ['src/app/api/research/ai/[id]/route.ts', ["'RESEARCH_AI_GENERATE'", 'scheduleCoreAudit(']],
   ['supabase/migrations/20261211031859_core_module_audit_projection.sql', [
     'after insert on private.pitch_events', 'after insert on private.ai_management_events',
     'public.ai_knowledge_upsert_chunk_embeddings(', 'insert into public.audit_logs',

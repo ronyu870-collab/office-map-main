@@ -23,6 +23,7 @@ import { InlineText } from './CanvasText';
 import { CanvasBlockTrigger, CanvasIntelligence, useCanvasTouchSelection } from './CanvasIntelligence';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { themedPitchShellImage } from '@/src/lib/pitch-v2/business-slides';
+import { useCanvasInput, useChartCells } from './CanvasDraft';
 import { CanvasDataEditor, ItemAction } from './CanvasControls';
 import type { CommercialSlide } from '@/src/lib/pitch-v2/commercial-templates';
 import { computeLeaseCostModel, currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
@@ -340,7 +341,10 @@ const chartNames: Record<PitchChart['type'], string> = {
 
 function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (chart: PitchChart) => void }) {
   const [invalid, setInvalid] = useState<{ source: PitchChart; candidate: PitchChart; message: string }>();
-  const pending = invalid?.source === chart ? invalid : undefined;
+  const preserved = useCanvasInput('chart', chart);
+  const moveCells = useChartCells();
+  const pending = invalid?.source === chart ? invalid : preserved.input?.chart
+    ? { candidate: preserved.input.chart, message: '已恢复编辑中的图表，请补全名称、单位或数值。' } : undefined;
   const draft = pending?.candidate ?? chart;
   const waterfall = draft.type === 'waterfall';
   const pointChart = draft.type === 'bubble' || draft.type === 'scatter';
@@ -356,9 +360,11 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
     const result = pitchChartSchema.safeParse(candidate);
     if (result.success) {
       setInvalid(undefined);
+      preserved.set();
       onChange(candidate);
     } else {
       const issue = result.error.issues[0];
+      preserved.set({ chart: candidate });
       setInvalid({ source: chart, candidate, message: issue.code === 'too_small' ? '请填写名称或单位' : issue.message });
     }
   }
@@ -383,6 +389,7 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
 
   function addCategory() {
     const index = waterfall ? last : draft.categories.length;
+    moveCells('row', index, 1);
     update({
       ...Object.fromEntries(extras.map(({ key, measure }) => [key, { ...measure, values: [...measure.values.slice(0, index), 0, ...measure.values.slice(index)] }])),
       categories: [...draft.categories.slice(0, index), waterfall ? '变动项' : '新分类', ...draft.categories.slice(index)],
@@ -392,6 +399,7 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
   }
 
   function removeCategory(index: number) {
+    moveCells('row', index, -1);
     const focus = draft.focusIndex;
     update({ categories: removeAt(draft.categories, index),
       ...Object.fromEntries(extras.map(({ key, measure }) => [key, { ...measure, values: removeAt(measure.values, index) }])),
@@ -422,7 +430,7 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
         <label>{`序列 ${index + 1}`} <input aria-label={`图表序列 ${index + 1} 名称`} value={series.name}
           onChange={event => update({ series: draft.series.map((item, i) => i === index ? { ...item, name: event.target.value } : item) })} /></label>
         {!fixedSeries && draft.series.length > 1 && <button type="button" aria-label={`移除序列 ${index + 1}`}
-          onClick={() => update({ series: removeAt(draft.series, index) })}><X size={15} aria-hidden="true" /></button>}
+          onClick={() => { moveCells('column', index, -1); update({ series: removeAt(draft.series, index) }); }}><X size={15} aria-hidden="true" /></button>}
       </div>)}
       {!fixedSeries && draft.series.length < 4 && <button type="button" onClick={() =>
         update({ series: [...draft.series, { name: '新序列', values: draft.categories.map(() => 0) }] })}>添加序列</button>}
@@ -435,12 +443,12 @@ function ChartSettings({ chart, onChange }: { chart: PitchChart; onChange: (char
             update({ categories: draft.categories.map((item, i) => index === i ? event.target.value : item) })} /></td>
           {draft.series.map((item, j) => <td key={j}>{waterfall && index === last
             ? <output aria-label="自动计算合计">{numberText(item.values[index])}</output>
-            : <InlineNumber label={`${category} · ${item.name}`} value={item.values[index]}
+            : <InlineNumber slot={'chart:' + index + ':' + j} label={`${category} · ${item.name}`} value={item.values[index]}
               min={draft.type === 'donut' ? 0 : -maxChartValue} max={maxChartValue}
               onChange={value => update({ series: draft.series.map((series, i) =>
                 i === j ? { ...series, values: series.values.map((previous, k) => k === index ? value : previous) } : series,
               ) })} />}</td>)}
-          {extras.map(({ key, measure }) => <td key={key}><InlineNumber label={`${category} · ${measure.name}`}
+          {extras.map(({ key, measure }) => <td key={key}><InlineNumber slot={'chart:' + index + ':' + key} label={`${category} · ${measure.name}`}
             value={measure.values[index]} min={key === 'size' ? 0 : -maxChartValue} max={maxChartValue}
             onChange={value => update({ [key]: { ...measure, values: measure.values.map((old, i) => i === index ? value : old) } })} /></td>)}
           <td>{draft.categories.length > (waterfall ? 3 : 1) && (!waterfall || (index > 0 && index < last)) &&
@@ -950,19 +958,22 @@ function Conclusion({ value, onChange, open }: { value: string; onChange: (value
   </p>;
 }
 
-function InlineNumber({ label, value, min, max, integer, pad, onChange, onClear }: {
+function InlineNumber({ label, slot, value, min, max, integer, pad, onChange, onClear }: {
+  slot?: string;
   label: string; value: number | null; min: number; max: number; integer?: boolean; pad?: boolean;
   onChange: (value: number) => void; onClear?: () => void;
 }) {
   const [draft, setDraft] = useState<string>();
+  const field = useCanvasInput(slot ?? label, value);
   return <input className={styles.inlineNumber} type="number" inputMode={integer ? 'numeric' : 'decimal'}
     aria-label={label} min={min} max={max} step={integer ? 1 : 'any'}
-    value={draft ?? (value === null ? '' : pad ? String(value).padStart(2, '0') : value)}
+    value={draft ?? field.input?.text ?? (value === null ? '' : pad ? String(value).padStart(2, '0') : value)}
     onChange={event => {
       const input = event.currentTarget;
       setDraft(input.value);
-      if (!input.value && !input.validity.badInput) onClear?.();
-      else if (input.validity.valid && Number.isFinite(input.valueAsNumber)) onChange(input.valueAsNumber);
+      if (!input.value && !input.validity.badInput && onClear) { field.set(); onClear(); }
+      else if (input.validity.valid && Number.isFinite(input.valueAsNumber)) { field.set(); onChange(input.valueAsNumber); }
+      else field.set({ text: input.value });
     }}
     onBlur={() => setDraft(undefined)} />;
 }

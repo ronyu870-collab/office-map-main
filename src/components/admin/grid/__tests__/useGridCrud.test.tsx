@@ -21,22 +21,22 @@ beforeEach(() => { state.traces = []; state.persist.mockReset(); state.persist.m
 describe('shared grid write session', () => {
   it('revises by stable ID and voids only with a reason, preserving the original row', async () => {
     const { result, refresh } = setup(undefined, { ...config, table: 'lease_transactions',
+      beforeSave: values => ({ ...values, industry: '', sub_industry: '旧分类' }),
       cols: [{ key: 'remarks', label: '备注', type: 'text' }] })
     act(() => result.current.startEdit(row))
     act(() => result.current.setEditBuf({ ...row, remarks: '已核实' }))
     state.persist.mockResolvedValueOnce({ data: { ...row, id: 'row-2' }, error: null })
     await act(async () => { expect(await result.current.saveEdit()).toBe(true) })
-    const reason = vi.spyOn(window, 'prompt').mockReturnValueOnce('  ').mockReturnValueOnce('重复')
-    try {
-      await act(async () => { await result.current.deleteRow('row-2') })
-      expect(state.traces).toHaveLength(1)
-      await act(async () => { await result.current.deleteRow('row-2') })
-      expect(state.traces).toEqual([
-        ['rpc', 'revise_lease_transaction_v1', { p_source_id: row.id, p_expected_updated_at: row.updated_at, p_patch: { remarks: '已核实' }, p_request_id: expect.any(String) }],
-        ['rpc', 'void_lease_transaction_v1', { p_id: 'row-2', p_reason: '重复', p_request_id: expect.any(String) }],
-      ])
-      expect(refresh).toHaveBeenCalledTimes(2)
-    } finally { reason.mockRestore() }
+    await act(async () => { await result.current.deleteRow('row-2') })
+    expect(result.current.pendingVoid?.id).toBe('row-2')
+    await expect(result.current.confirmVoid('  ', 'attempt')).rejects.toThrow('作废原因')
+    expect(state.traces).toHaveLength(1)
+    await act(async () => { await result.current.confirmVoid(' 重复 ', 'attempt') })
+    expect(state.traces).toEqual([
+      ['rpc', 'revise_lease_transaction_v1', { p_source_id: row.id, p_expected_updated_at: row.updated_at, p_patch: { remarks: '已核实' }, p_request_id: expect.any(String) }],
+      ['rpc', 'void_lease_transaction_v1', { p_id: 'row-2', p_reason: '重复', p_request_id: 'attempt' }],
+    ])
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
   it('invalidates map snapshots after a published metric edit', async () => {
     clearMapReadCache()

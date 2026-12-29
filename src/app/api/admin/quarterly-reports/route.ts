@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -58,7 +59,7 @@ async function asAdmin(request: Request, run: (client: SupabaseClient) => Promis
   }
 }
 
-export function GET(request: Request) {
+export const GET = withAuditOutcome('admin/quarterly-reports', function (request: Request) {
   return asAdmin(request, async client => {
     const [publications, available, summaries] = await Promise.all([
       client.from(publicationTable).select(publicationColumns).order('quarter_key', { ascending: false }),
@@ -77,7 +78,7 @@ export function GET(request: Request) {
     };
     return response(data);
   });
-}
+});
 
 async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateInput>) {
   if (isResearchEdition(input.quarterKey)) return reject('这期季报已归档，只可阅读。', 409);
@@ -119,7 +120,7 @@ async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateI
   return response({ publication });
 }
 
-export function POST(request: Request) {
+export const POST = withAuditOutcome('admin/quarterly-reports', function (request: Request) {
   return asAdmin(request, async client => {
     const body = await readBoundedBody(request, maxTextBytes);
     if (!body) return reject('提交内容过长或无法读取。', 400);
@@ -127,7 +128,7 @@ export function POST(request: Request) {
     if (!input.success) return reject('请选择需要生成季报的季度。', 400);
     return saveDraft(client, input.data);
   });
-}
+});
 
 const coverExtensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -249,7 +250,7 @@ async function editPublication(client: SupabaseClient, input: z.infer<typeof pat
   return response({ publication: await toPublicationItem(row, storage) });
 }
 
-export function PATCH(request: Request) {
+export const PATCH = withAuditOutcome('admin/quarterly-reports', function (request: Request) {
   return asAdmin(request, async client => {
     const parsed = await parsePatch(request);
     if (!parsed) return reject('请选择不超过 4 MB 的 JPG、PNG 或 WebP 图片。', 400);
@@ -259,4 +260,4 @@ export function PATCH(request: Request) {
     }
     return editPublication(client, input.data, parsed.cover);
   });
-}
+});

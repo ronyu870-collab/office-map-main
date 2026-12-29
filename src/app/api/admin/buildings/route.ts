@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { managementClient } from '../managementAccess'
 import { existing, fail, group, invalid, problem, response } from './common'
@@ -40,7 +41,7 @@ async function locate(address: string, city: string) {
   return fail('地址未能定位。' + fallback, 422)
 }
 
-export async function GET(request: Request) {
+export const GET = withAuditOutcome('admin/buildings', async function (request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()
   const params = new URL(request.url).searchParams
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
   const { data, error } = await client.rpc('admin_buildings_read_v1', { p_pipeline: false, p_id: id.data })
   if (error || !data?.buildings) return problem(error)
   return response(data)
-}
+});
 
 async function save(request: Request, creating: boolean) {
   const client = await managementClient(request)
@@ -61,5 +62,5 @@ async function save(request: Request, creating: boolean) {
   if (error || !data?.id || ('id' in input.data && data.id !== input.data.id)) return problem(error)
   return response(data)
 }
-export async function POST(request: Request) { return save(request, true) }
-export async function PATCH(request: Request) { return save(request, false) }
+export const POST = withAuditOutcome('admin/buildings', async function (request: Request) { return save(request, true) });
+export const PATCH = withAuditOutcome('admin/buildings', async function (request: Request) { return save(request, false) });

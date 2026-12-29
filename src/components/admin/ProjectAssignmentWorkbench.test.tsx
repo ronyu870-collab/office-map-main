@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -185,4 +187,26 @@ it('keeps future assignments read-only when the open quarter could not be confir
   fireEvent.click(screen.getByRole('button', { name: '未来供应' }))
   expect(await screen.findByLabelText('项目3负责人')).toBeDisabled()
   expect(screen.getByText('当前填报季度读取失败，暂无法调整未来供应负责人')).toBeVisible()
+})
+
+it('只恢复版本未变化的勾选和目标负责人，不替代最终确认', async () => {
+  const ws = formHarness()
+  try {
+    ws.seed(formDraft('projectAssignment', 'stock', 2099, 2), {
+      selected: ['0', '1', 'missing'], versions: { '0': '0', '1': 'old' }, recipient: 'b',
+      filter: { grade: '', market: '', status: '', owner: '', search: '' },
+    })
+    const page = render(<ProjectAssignmentWorkbench year={2099} quarter={2} activePeriod={{ year: 2026, quarter: 3 }} />)
+    const open = await screen.findByText('继续分配草稿')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(open)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText(/已取消勾选/)).toBeVisible()
+    expect(screen.getByLabelText('批量指派给')).toHaveValue('b')
+    expect(screen.getByLabelText('选择项目0')).toBeChecked()
+    expect(screen.getByLabelText('选择项目1')).not.toBeChecked()
+    expect(screen.queryByRole('dialog', { name: '确认批量指派' })).toBeNull()
+    expect(mocks.rpc.mock.calls.some(([name]) => name === 'assign_projects_v1')).toBe(false)
+    page.unmount()
+  } finally { ws.restore() }
 })

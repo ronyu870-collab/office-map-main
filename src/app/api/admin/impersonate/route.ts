@@ -1,3 +1,5 @@
+import { withCriticalAudit } from '@/src/lib/serverAudit';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
@@ -66,7 +68,7 @@ async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId:
  * GET /api/admin/impersonate?user_id=xxx
  * 获取目标用户的 profile 信息
  */
-export async function GET(req: NextRequest) {
+export const GET = withAuditOutcome('admin/impersonate', async function (req: NextRequest) {
   try {
     const result = await verifyAdmin(req);
     if ('error' in result) return result.error;
@@ -103,14 +105,14 @@ export async function GET(req: NextRequest) {
     console.error('[impersonate GET] Error:', err);
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
   }
-}
+});
 
 /**
  * POST /api/admin/impersonate
  * 记录模拟操作的审计日志
  * Body: { action: 'impersonate_start' | 'impersonate_end', target_user_id, target_email }
  */
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('admin/impersonate', async function (req: NextRequest) {
   try {
     const result = await verifyAdmin(req);
     if ('error' in result) return result.error;
@@ -142,30 +144,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (!await managementClient(req)) return NextResponse.json({ error: '管理权限已变更' }, { status: 403 });
-    const { error: insertError } = await supabaseAdmin
-      .from('audit_logs')
-      .insert({
-        user_id: caller.email || caller.id,
-        action_type: action,
-        request_source: 'server',
-        module: 'admin',
-        details: {
-          admin_user_id: caller.id,
-          admin_email: caller.email,
-          target_user_id,
-          target_email: verifiedTargetEmail,
-          timestamp: new Date().toISOString(),
-        },
-      });
-
-    if (insertError) {
-      console.error('[impersonate POST] Audit log insert error:', insertError);
-      return NextResponse.json({ error: '审计日志写入失败' }, { status: 500 });
-    }
-
-    return NextResponse.json({ success: true });
+    // Confirm both the intent and completion without requiring SELECT access
+    // to the main audit log. Existing readers identify the actor by email.
+    return await withCriticalAudit(supabaseAdmin, {
+      user_id: caller.email || caller.id,
+      action_type: action,
+      module: 'admin',
+      target_table: 'user_roles',
+      target_id: target_user_id,
+      details: {
+        admin_user_id: caller.id,
+        admin_email: caller.email,
+        target_user_id,
+        target_email: verifiedTargetEmail,
+        timestamp: new Date().toISOString(),
+      },
+    }, 'admin/impersonate', async () => NextResponse.json({ success: true }), true);
   } catch (err) {
     console.error('[impersonate POST] Error:', err);
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
   }
-}
+});

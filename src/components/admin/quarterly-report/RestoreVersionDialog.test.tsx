@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RestoreVersionDialog } from './RestoreVersionDialog';
@@ -149,4 +151,32 @@ describe('RestoreVersionDialog', () => {
     expect(screen.queryByRole('button', { name: '确认恢复此版本' })).toBeNull();
     expect(mocks.adminSubmission).not.toHaveBeenCalled();
   });
+});
+
+it('只看历史不读草稿。手动找回未提交的目标和原因后，较新的正式版本阻止误恢复', async () => {
+  const ws = formHarness();
+  const period = { year: 2026, quarter: 3 };
+  const row = { building_id: mocks.project.id, record_year: 2026, record_quarter: 3,
+    total_area: 12000, vacant_area: 1200, vacancy_rate: 10, actual_operator_name: '原顾问' };
+  mocks.versions = [
+    { ...row, id: 'newest', created_at: '2026-10-12T02:00:00Z', owner: '现业主' },
+    { ...row, id: 'prior', created_at: '2026-10-10T02:00:00Z', owner: '上次业主' },
+    { ...row, id: 'target', created_at: '2026-10-09T02:00:00Z', owner: '历史业主' },
+  ];
+  try {
+    ws.seed(formDraft('quarterlyRestore', 2026, 3, 'stock', mocks.project.id),
+      { reason: '保留当时的业主资料', target: 'target', latest: 'prior' });
+    const view = render(<RestoreVersionDialog open onClose={vi.fn()} kind="stock" entityId={mocks.project.id}
+      projectName={mocks.project.name} period={period} isOpenPeriod actorId={ws.owner} onRestored={vi.fn()} />);
+    const resume = await screen.findByRole('button', { name: '找回未提交的恢复原因' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(resume);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText(/恢复说明/)).toHaveValue('保留当时的业主资料');
+    expect(screen.getByText('历史业主')).toBeVisible();
+    expect(screen.getByText(/最新提交已变化/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '确认恢复此版本' })).toBeDisabled();
+    expect(mocks.adminSubmission).not.toHaveBeenCalled();
+    view.unmount();
+  } finally { ws.restore(); }
 });

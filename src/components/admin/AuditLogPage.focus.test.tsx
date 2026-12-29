@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AuditLogPage } from './AuditLogPage';
 
 const fixture = vi.hoisted(() => ({
+  actor: 'synthetic-admin',
   objectQueries: [] as string[], countQueries: [] as string[], predicates: [] as unknown[][], rpc: vi.fn(), aiList: vi.fn(),
   holdRows: null as null | { term: string; until: Promise<void> }, rowSignals: new Map<string, AbortSignal>(),
 }));
@@ -29,7 +30,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { rpc: fixture.rpc, 
     abortSignal(next: AbortSignal) { signal = next; return query; },
     then(resolve: (value: unknown) => unknown) {
       const rows = ['Alpha 东楼', 'Alpha 西楼', 'Alps 楼'].map((target_name, index) => ({
-        id: index + 1, user_id: 'synthetic-admin', actor_kind: 'user', actor_name: '测试管理员',
+        id: index + 1, user_id: fixture.actor, actor_kind: 'user', actor_name: '测试管理员',
         action_type: 'BUILDING_PHOTO_IMPORT', target_name, created_at: '2026-11-05T10:00:00Z',
         details: { photo_count: 1 },
       })).filter(row => row.target_name.includes(objectQuery));
@@ -59,6 +60,7 @@ const health = {
   retention: { ordinary_days: 90, automatic_cleanup: false }, storage_bytes: 1024, estimated_rows: 40,
 };
 beforeEach(() => {
+  fixture.actor = 'synthetic-admin';
   fixture.objectQueries = []; fixture.countQueries = []; fixture.holdRows = null; fixture.rowSignals.clear();
   fixture.predicates = [];
   fixture.rpc.mockReset().mockImplementation((name: string) => ({
@@ -237,4 +239,34 @@ test('exports the advanced filters through the protected audit export route', as
   expect(JSON.parse(String(options?.body))).toMatchObject({
     format: 'json', filters: { device: 'officer-device', view: 'important', excludeCodex: true },
   });
+});
+
+test('links business and authentication evidence by account in a bounded interval without exposing authentication details', async () => {
+  const actor = fixture.actor = '00000000-0000-4000-8000-000000000123';
+  const anchor = '2026-11-05T10:00:00.000Z';
+  const login = '2026-11-05T09:58:09.123Z';
+  fixture.rpc.mockImplementation((name: string) => ({
+    abortSignal: async () => ({ data: name === 'admin_audit_health' ? health : name === 'admin_auth_timeline' ? [{
+      id: 'event-1', user_id: actor, action: 'login', created_at: login, result: 'success',
+      metadata: { context_source: 'auth_audit', private_detail: 'not-for-display' },
+    }] : [], error: null }),
+  }));
+  render(<AuditLogPage />);
+  const row = (await screen.findByText('Alpha 东楼')).closest('article')!;
+  fireEvent.click(row.querySelector('button[aria-expanded]')!);
+  fireEvent.click(await screen.findByText('查看前后 30 分钟的登录记录'));
+  const auth = await screen.findByRole('button', { name: '登录' });
+  expect(fixture.rpc).toHaveBeenCalledWith('admin_auth_timeline', {
+    p_user_id: actor, p_at: anchor, p_limit: 50, p_offset: 0,
+  });
+  expect(screen.getByText(/可能涉及多次登录/)).toBeVisible();
+  fireEvent.click(auth);
+  expect(document.body.textContent).not.toContain('not-for-display');
+  fixture.predicates = [];
+  fireEvent.click(screen.getByText('查看前后 30 分钟的业务操作'));
+  await waitFor(() => expect(fixture.predicates).toEqual(expect.arrayContaining([
+    ['in', 'user_id', [actor]], ['gte', 'occurred_at', '2026-11-05T09:28:09.123Z'],
+    ['lte', 'occurred_at', '2026-11-05T10:28:09.123Z'],
+  ])));
+  expect(screen.getByText('查看该账号全部操作')).toBeVisible();
 });

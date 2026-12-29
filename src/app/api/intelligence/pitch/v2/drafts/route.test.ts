@@ -2,7 +2,7 @@
 import { adminPermissions, permissionFixture } from '@/src/lib/permissions/testing';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DELETE, GET, PUT } from './route';
+import { DELETE, GET, PATCH, PUT } from './route';
 
 const mocks = vi.hoisted(() => ({
   service: { rpc: vi.fn() },
@@ -36,7 +36,7 @@ function request(method: string, body?: unknown, options: { owner?: string; auth
 function query(data: unknown, error: unknown = null) {
   const result = { data, error };
   const builder = {
-    eq: vi.fn(() => builder), select: vi.fn(() => builder), order: vi.fn(() => builder), limit: vi.fn(() => builder),
+    range: vi.fn(() => builder), eq: vi.fn(() => builder), select: vi.fn(() => builder), order: vi.fn(() => builder), limit: vi.fn(() => builder),
     abortSignal: vi.fn(() => builder), maybeSingle: vi.fn(async () => result),
     then: (resolve: (value: typeof result) => void) => Promise.resolve(result).then(resolve),
   };
@@ -101,7 +101,7 @@ it('服务端使用核验后的会话与预期版本，只在审计事务返回�
   expect((await response).status).toBe(200);
   mocks.service.rpc.mockReturnValue(query({ id, revision: 7 }));
   expect((await DELETE(request('DELETE', { ...mutation, revision: 1 }))).status).toBe(503);
-  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_draft_remove', expect.objectContaining({ p_expected: 1, p_actor: actorId }));
+  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_draft_archive', expect.objectContaining({ p_expected: 1, p_actor: actorId }));
 });
 
 it('草稿身份不匹配、超大正文、版本冲突和越权分别失败', async () => {
@@ -231,3 +231,65 @@ it.each(['42501', 'PGRST301', '57014', ''])('权限或服务故障 %s 不回退�
   expect((await GET(request('GET'))).status).toBe(503);
   expect(mocks.user.from).not.toHaveBeenCalled();
 });
+
+it('只列出本人归档的标题，恢复由本人客户端执行并核验下一版回执', async () => {
+  const archived = { draft_id: id, title: draft.title, revision: 2, updated_at: new Date().toISOString() };
+  const page = query([{ ...archived, payload: draft }]);
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValueOnce(page).mockReturnValueOnce(query({ id, revision: 3 }));
+  expect(await (await GET(request('GET', undefined, { query: '?archived=1&offset=100' }))).json())
+    .toEqual({ organizationId, items: [archived] });
+  expect(page.range).toHaveBeenCalledWith(100,199);
+  expect(page.eq).toHaveBeenCalledWith('owner_id',actorId);
+  expect(mocks.user.rpc).toHaveBeenCalledWith('pitch_v2_archived_drafts');
+  const input = { ...mutation, revision: 2, action: 'restore' };
+  expect((await DELETE(request('DELETE',input))).status).toBe(400);
+  expect((await PATCH(request('PATCH',input,{ owner:randomUUID() }))).status).toBe(403);
+  expect((await PATCH(request('PATCH',input))).status).toBe(200);
+  expect(mocks.user.rpc).toHaveBeenCalledWith('pitch_v2_draft_restore', {
+    p_id:id,p_operation:mutation.operationId,p_expected:2,p_org:organizationId,
+  });
+});
+
+it('归档接口未部署时关闭入口，绝不回退历史硬删除方法', async () => {
+  mocks.service.rpc.mockReturnValue(query(null,{ code: 'PGRST202' }));
+  expect((await PATCH(request('PATCH',{...mutation,revision:1,action:'archive'}))).status).toBe(503);
+  expect(mocks.service.rpc.mock.calls.map(([name]) => name)).toEqual(['pitch_v2_draft_archive']);
+});
+
+it.each([false, true])('旧草稿索引混入坏行时只返回已校验的本人条目，归档列表 %s', async archived => {
+  const row = { draft_id: id, revision: 1, updated_at: new Date().toISOString(), ...(archived && { title: '归档旧稿' }) };
+  const list = query([{ ...row, payload: '正文不应出现在索引中' }, null, { draft_id: 2 }, { ...row, updated_at: 'bad' }]);
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(list);
+  const response = await GET(request('GET', undefined, { query: archived ? '?archived=1' : '' }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ organizationId, items: [row], partial: true });
+  expect(list.eq).toHaveBeenCalledWith('owner_id', actorId);
+  expect(list.eq).toHaveBeenCalledWith('organization_id', organizationId);
+});
+
+it('只在旧正文读取时补齐展示字段，写入仍执行原有严格校验', async () => {
+  const updated_at = new Date().toISOString();
+  const payload = { id, scenario: draft.scenario, prompt: '旧稿原文' };
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query({ draft_id: id, revision: 1, updated_at, payload }));
+  const response = await GET(request('GET', undefined, { query: '?' + new URLSearchParams({ id, organizationId }) }));
+  expect(await response.json()).toMatchObject({ organizationId, item: { payload: {
+    ...payload, step: 'brief', slideCount: 0, updatedAt: Date.parse(updated_at),
+  } } });
+  expect((await PUT(request('PUT', { ...mutation, draft: payload }))).status).toBe(400);
+});
+
+it('正文流超过限额且取消挂起，100ms 后仍返回 413，不启动数据库操作', async () => {
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array(4100)); }, cancel,
+  });
+  const input = request('PATCH');
+  Object.defineProperty(input, 'body', { value: stream });
+  const response = await PATCH(input);
+  expect(response.status).toBe(413);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(mocks.service.rpc).not.toHaveBeenCalled();
+}, 2000);

@@ -1,8 +1,15 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import * as attachments from '@/src/hooks/useDraftAttachments';
+import { DraftError } from '@/src/lib/drafts/api';
+import { draftStore } from '@/src/lib/drafts/localStore';
+import { logAction } from '@/src/utils/audit';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { CORE_TABLE_CONFIGS } from '../../tableConfigs';
 import { useXlsxImport } from '../useXlsxImport';
+import { useAppSession } from '@/src/components/SessionProvider';
+import * as adminOperator from '@/src/app/admin/adminOperatorEmail';
 
 const mocks = vi.hoisted(() => ({
   save: vi.fn(), insert: vi.fn(), update: vi.fn(), rpc: vi.fn(), page: vi.fn(),
@@ -30,7 +37,7 @@ beforeEach(() => {
   mocks.existing = [];
   mocks.insert.mockImplementation(() => new Response(null, { status: 201, headers: { 'content-range': '*/1' } }));
   mocks.update.mockImplementation(() => new Response(null, { status: 204, headers: { 'content-range': '0-0/1' } }));
-  mocks.rpc.mockResolvedValue({ error: null, data: [] });
+  mocks.rpc.mockResolvedValue({ error: null, data: [{ locked_count: 1 }] });
   mocks.page.mockImplementation((params: URLSearchParams) => {
     const cursor = Number(params.get('id')?.slice(3) ?? 0);
     const page = mocks.existing.filter(row => Number(row.id) > cursor).slice(0, 1000);
@@ -43,7 +50,7 @@ function renderImport(dicts = { buildings: { id: '甲楼' } } as import('../../t
   const cols = config.cols.filter(col => !col.hidden && !col.readOnly);
   const refresh = vi.fn(async () => {});
   const toast = vi.fn();
-  const { result } = renderHook(() => useXlsxImport(config, dicts, refresh, toast));
+  const { result, unmount, rerender } = renderHook(() => useXlsxImport(config, dicts, refresh, toast));
   const upload = (values: number[], partial = false) => {
     const header = cols.map(col => col.key === 'vacancy_rate' ? '空置率（%）' : col.label);
     const sheet = XLSX.utils.aoa_to_sheet([header, ...values.map((value, index) => {
@@ -55,9 +62,11 @@ function renderImport(dicts = { buildings: { id: '甲楼' } } as import('../../t
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, '测试');
     const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx' });
-    result.current.handleFileSelect({ target: { files: [new File([bytes], '测试.xlsx')] } } as unknown as React.ChangeEvent<HTMLInputElement>);
+    act(() => result.current.handleFileSelect({
+      target: { files: [new File([bytes], '测试.xlsx')] },
+    } as unknown as React.ChangeEvent<HTMLInputElement>));
   };
-  return { result, upload, refresh, toast };
+  return { result, upload, refresh, toast, unmount, rerender };
 }
 
 const existingMetric = { id: 1001, building_id: 'id', record_year: 2026, record_quarter: 2, total_area: 100, vacant_area: 15, vacancy_rate: 0.15 };
@@ -177,4 +186,187 @@ it('rejects ambiguous building names even when three active matches exist', asyn
   await waitFor(() => expect(result.current.preview?.invalid).toBe(1));
   expect(result.current.preview?.errors[0]).toContain('无法唯一匹配');
   expect(mocks.insert).not.toHaveBeenCalled();
+});
+
+it('只读列表不加载草稿。重开部分成功的预览须先重读原件，只续传未完成行且不自动锁季', async () => {
+  const workspace = formHarness();
+  try {
+    let original: File | undefined;
+    vi.spyOn(draftStore, 'original').mockImplementation(async (_identity, _slot, file) => {
+      if (file) original = file;
+      return original;
+    });
+    const upload = vi.fn(async (file: File) => {
+      const id = crypto.randomUUID();
+      return { file_id: id, name: file.name, size: file.size, media_type: file.type,
+        object_path: [workspace.owner, workspace.first().id, id].join('/') };
+    });
+    vi.spyOn(attachments, 'useDraftAttachments').mockReturnValue({ upload, state: 'idle' });
+    const first = renderImport();
+    expect(workspace.request).not.toHaveBeenCalled();
+    mocks.existing = [existingMetric];
+    mocks.update.mockResolvedValueOnce(Response.json({ message: 'recheck' }, { status: 403 }));
+    act(() => first.upload([15, 0.15]));
+    await waitFor(() => expect(first.result.current.preview).toMatchObject({ inserted: 1, updated: 1 }));
+    await waitFor(() => expect(first.result.current.transfer.book.pending).toBe(false), { timeout: 4000 });
+    await act(async () => first.result.current.confirmImport());
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    const key = first.result.current.transfer.taskId;
+    expect(key).toMatch(/^grid-import:building_metrics:/);
+    await waitFor(() => expect(workspace.first()?.data.form).toMatchObject({
+      table: 'building_metrics', completed: [2], preview: { updated: 1, inserted: 0 },
+      source: { name: '测试.xlsx', attachment: { size: original?.size } },
+    }), { timeout: 4000 });
+    first.unmount();
+    const second = renderImport();
+    act(() => second.result.current.transfer.selectTask(key));
+    await waitFor(() => expect(second.result.current.transfer.draft.offered).toBe(true));
+    act(() => second.result.current.transfer.draft.recover());
+    expect(second.result.current.transfer.review).toBe(true);
+    expect(second.result.current.preview?.entries.map(row => row.line)).toEqual([3]);
+    await act(async () => second.result.current.confirmImport());
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    await act(async () => second.result.current.transfer.recheck());
+    await waitFor(() => expect(second.result.current.transfer.review).toBe(false));
+    expect(second.result.current.preview?.entries.map(row => row.line)).toEqual([3]);
+    await act(async () => second.result.current.confirmImport());
+    expect(workspace.first().status).toBe('archived');
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledTimes(2);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledTimes(1);
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('租赁成交导入即使沿用可写行业旧模板也不修订行业', async () => {
+  const lease = CORE_TABLE_CONFIGS.find(table => table.table === 'lease_transactions')!;
+  const cols = lease.cols.filter(col => ['company', 'new_building', 'area_sqm', 'industry', 'sub_industry', 'remarks'].includes(col.key))
+    .map(col => ({ ...col, readOnly: false }));
+  const config = { ...lease, cols };
+  const { result } = renderHook(() => useXlsxImport(config, {}, vi.fn(), vi.fn()));
+  mocks.rpc.mockResolvedValue({ error: null, data: { id: 'confirmed' } });
+  const fields: Record<string, string | number> = { company: '测试企业', new_building: '甲楼', area_sqm: 123, remarks: '已核实' };
+  mocks.existing = [{ ...fields, id: 1, updated_at: 'v1' }];
+  const input = { ...fields, industry: '旧行业', sub_industry: '旧分类' } as Record<string, string | number>;
+  const sheet = XLSX.utils.aoa_to_sheet([cols.map(c => c.label), cols.map(c => input[c.key])]);
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, '成交');
+  const file = new File([XLSX.write(book, { type: 'array', bookType: 'xlsx' })], '成交.xlsx');
+  act(() => result.current.handleFileSelect({ target: { files: [file] } } as unknown as React.ChangeEvent<HTMLInputElement>));
+  await waitFor(() => expect(result.current.preview?.updated).toBe(1));
+  await act(async () => result.current.confirmImport());
+  expect(mocks.rpc).toHaveBeenCalledWith('revise_lease_transaction_v1', expect.objectContaining({ p_patch: fields }));
+});
+
+it.each(['500', 'timeout', 'quota', 'disk-timeout', 'attachment'] as const)(
+  '草稿或原件 %s 不中断逐行正式写入或季度锁定，审计异常不影响业务', async failure => {
+    const workspace = formHarness();
+    try {
+      if (failure === '500' || failure === 'quota') workspace.request.mockRejectedValue(new DraftError('unavailable', 500));
+      if (failure === 'timeout') workspace.request.mockImplementation(() => new Promise(() => {}));
+      if (failure === 'quota') {
+        vi.spyOn(draftStore, 'original').mockRejectedValue(new DOMException('denied', 'SecurityError'));
+        vi.spyOn(draftStore, 'mutate').mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
+      }
+      if (failure === 'disk-timeout') {
+        vi.spyOn(draftStore, 'original').mockImplementation(() => new Promise(() => {}));
+        vi.spyOn(draftStore, 'mutate').mockImplementation(() => new Promise(() => {}));
+      }
+      const transfer = vi.fn(() => new Promise<never>(() => {}));
+      vi.spyOn(attachments, 'useDraftAttachments').mockReturnValue({ upload: transfer, state: 'idle' });
+      vi.mocked(logAction).mockImplementationOnce(() => { throw Error('audit offline'); });
+      const { result, upload, refresh } = renderImport();
+      act(() => upload([15, 0.15, 15]));
+      await waitFor(() => expect(result.current.preview?.entries).toHaveLength(3));
+      if (failure === 'attachment') await waitFor(() => expect(transfer).toHaveBeenCalledOnce(), { timeout: 4500 });
+      await waitFor(() => expect(result.current.transfer.book.blocked).toBe(false), { timeout: 1800 });
+      await act(async () => result.current.confirmImport());
+      expect(mocks.insert.mock.calls.map(([row]) => row.record_quarter)).toEqual([1, 2, 3]);
+      expect(mocks.rpc.mock.calls.map(([, input]) => input.p_quarter)).toEqual([1, 2, 3]);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(result.current.preview).toBeNull();
+    } finally { cleanup(); workspace.restore(); }
+  });
+
+it('首行写入期间切换工作区，上一窗口不得继续导入或锁季', async () => {
+  const workspace = formHarness();
+  try {
+    const response = Promise.withResolvers<Response>();
+    mocks.insert.mockReturnValueOnce(response.promise);
+    workspace.request.mockRejectedValue(new DraftError('offline', 500));
+    const { result, upload, unmount, refresh, toast } = renderImport();
+    act(() => upload([15, 0.15]));
+    await waitFor(() => expect(result.current.preview?.entries).toHaveLength(2));
+    await waitFor(() => expect(result.current.transfer.book.blocked).toBe(false), { timeout: 1800 });
+    let submit!: Promise<void>;
+    await act(async () => { submit = result.current.confirmImport(); });
+    await waitFor(() => expect(mocks.insert).toHaveBeenCalledOnce(), { timeout: 1800 });
+    unmount();
+    response.resolve(new Response(null, { status: 201, headers: { 'content-range': '*/1' } }));
+    await submit;
+    expect(mocks.insert).toHaveBeenCalledOnce();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('正式行已写入但锁季回执不完整，仅提示锁定未确认，不重发已完成行', async () => {
+  const { result, upload, toast } = renderImport();
+  mocks.rpc.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error('offline'));
+  act(() => upload([15, 0.15]));
+  await waitFor(() => expect(result.current.preview?.entries).toHaveLength(2));
+  await act(async () => result.current.confirmImport());
+  expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('2 个季度锁定未确认'), false);
+  expect(result.current.preview).toBeNull();
+  await act(async () => result.current.confirmImport());
+  expect(mocks.insert).toHaveBeenCalledTimes(2);
+});
+
+it('本机无法暂存时关闭必须先确认，选择留下仍保留已核对行', async () => {
+  const workspace = formHarness();
+  try {
+    vi.spyOn(draftStore, 'original').mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
+    workspace.request.mockRejectedValue(new DraftError('offline', 500));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const { result, upload } = renderImport();
+    upload([15]);
+    await waitFor(() => expect(result.current.preview?.entries).toHaveLength(1));
+    await act(async () => result.current.cancelImport());
+    expect(result.current.preview?.entries).toHaveLength(1);
+    await act(async () => result.current.cancelImport());
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(result.current.preview).toBeNull();
+    expect(mocks.insert).not.toHaveBeenCalled();
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('首行提交期间补齐同一管理员身份，不丢回执、不中止剩余行', async () => {
+  const ws = formHarness();
+  try {
+    vi.spyOn(adminOperator, 'useAdminOperator').mockReturnValue({
+      userId: ws.owner, sessionId: null, email: 'operator@example.test',
+    });
+    vi.mocked(useAppSession).mockReturnValue({ ...ws.account, session: null, status: 'loading' });
+    ws.request.mockRejectedValue(new DraftError('offline', 500));
+    const reply = Promise.withResolvers<Response>();
+    mocks.insert.mockReturnValueOnce(reply.promise);
+    const { result, upload, refresh, rerender } = renderImport();
+    upload([15, 0.15]);
+    await waitFor(() => expect(result.current.preview?.entries).toHaveLength(2));
+    let submit!: Promise<void>;
+    await act(async () => { submit = result.current.confirmImport(); });
+    await waitFor(() => expect(mocks.insert).toHaveBeenCalledOnce());
+    vi.mocked(useAppSession).mockReturnValue(ws.account);
+    rerender();
+    await act(async () => {
+      reply.resolve(new Response(null, { status: 201, headers: { 'content-range': '*/1' } }));
+      await submit;
+    });
+    expect(mocks.insert.mock.calls.map(([row]) => row.record_quarter)).toEqual([1, 2]);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(result.current.preview).toBeNull();
+  } finally { cleanup(); ws.restore(); }
 });

@@ -14,6 +14,14 @@ create schema private;
 create schema auth;
 create table auth.users(id uuid primary key);
 create table public.pitch_projects(id uuid primary key, created_by uuid, version integer);
+-- The share bridge also upgrades an older delivery gate. Supply its missing
+-- schema dependencies without authorizing any legacy document deliveries.
+create function private.pitch_delivery_blockers(uuid,uuid,text,jsonb) returns text[]
+  language plpgsql as $$ begin raise exception 'unexpected legacy delivery in tour fixture'; end $$;
+create table public.pitch_media_assets(id uuid,version integer,source_page_id uuid,state text,valid_from date,valid_until date);
+create table public.pitch_source_pages(id uuid,document_id uuid,hidden boolean);
+create table public.pitch_source_documents(id uuid,library_managed boolean,upload_state text,allow_client_export boolean,
+  is_test_data boolean,state text,valid_from date,valid_until date);
 create table private.pitch_events(actor_id uuid,session_id uuid,action text,target_id text,after_value jsonb);
 create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
 create function private.pitch_session() returns uuid language sql as $$ select null::uuid $$;

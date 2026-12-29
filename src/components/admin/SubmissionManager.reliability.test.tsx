@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 vi.mock('@/src/lib/system-config/client', async () => {
   const { adminPermissions } = await import('@/src/lib/permissions/testing');
   const { DEFAULT_SYSTEM_CONFIG } = await import('@/src/lib/system-config/defaults');
@@ -79,6 +81,8 @@ vi.mock('@/src/components/demo', () => ({ MaskedText: ({ children }: MaskedTextP
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 import { createWorkbook } from '@/src/lib/excel';
 import { SubmissionManager } from './SubmissionManager';
+import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail';
+import { useAppSession } from '@/src/components/SessionProvider';
 
 const settings = [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '3' }];
 function base(state: QueryState): QueryResponse {
@@ -643,4 +647,45 @@ it('attributes future supply overrides to the assigned owner and filters by mark
     fireEvent.click(screen.getByText('重置筛选'));
     expect(projectList.getAllByRole('link')).toHaveLength(2);
   }
+});
+
+it('恢复尚未确认的填报周期，正式季度与全员配置保持原值', async () => {
+  const ws = formHarness();
+  try {
+    ws.seed(formDraft('submissionPeriod', 2026, 3), { year: 2026, quarter: 4 });
+    const view = render(<SubmissionManager />);
+    await screen.findByText('全员开放 2026 Q3');
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '切换开放季度' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText('配置填报年份')).toHaveValue('2026');
+    expect(screen.getByLabelText('配置填报季度')).toHaveValue('4');
+    expect(mock.queries.some(query => query.table === 'set_current_submission_period_v2')).toBe(false);
+    expect(screen.getByText('全员开放 2026 Q3')).toBeInTheDocument();
+    view.unmount();
+  } finally { ws.restore(); }
+});
+
+it.each(['overview', 'backfill'])('后台 %s 用已核验管理员保持文件框，身份变化时废弃旧输入', async tab => {
+  const ws = formHarness();
+  try {
+    window.history.replaceState(null, '', '/admin?section=submissions&userId=synthetic-user&tab=' + tab);
+    const operator = { userId: ws.owner, sessionId: null, email: 'operator@example.test' };
+    mock.read.mockImplementation(state => state.table === 'read_quarterly_backfill_v1'
+      ? { data: { actor: operator.userId, rows: [] }, error: null } : base(state));
+    const page = () => <AdminOperatorContext.Provider value={operator}><SubmissionManager /></AdminOperatorContext.Provider>;
+    vi.mocked(useAppSession).mockReturnValue({ ...ws.account, session: null, status: 'loading' });
+    const view = render(page());
+    if (tab === 'overview') await screen.findByText('全员开放 2026 Q3');
+    else await screen.findByRole('button', { name: '批量导入' });
+    const picker = () => view.container.querySelector('input[type=file]');
+    const original = picker();
+    expect(original).toBeInTheDocument();
+    vi.mocked(useAppSession).mockReturnValue(ws.account);
+    view.rerender(page());
+    expect(picker()).toBe(original);
+    vi.mocked(useAppSession).mockReturnValue({ ...ws.account, session: null, status: 'unauthenticated' });
+    view.rerender(page());
+    expect(original).not.toBeInTheDocument();
+  } finally { cleanup(); ws.restore(); }
 });

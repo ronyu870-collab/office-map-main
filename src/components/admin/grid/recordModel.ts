@@ -42,6 +42,14 @@ export function recordIsDirty(config: TableConfig, original: GridRecord, current
   return writableColumns(config).some(col => canonical(normalized(col, original[col.key])) !== canonical(normalized(col, current[col.key])))
 }
 
+// Old grid drafts and spreadsheet previews can still contain classification values.
+export function leaseRevisionPatch(values: Record<string, unknown>) {
+  const patch = { ...values }
+  delete patch.industry
+  delete patch.sub_industry
+  return patch
+}
+
 export function recordPayload(config: TableConfig, values: GridRecord) {
   const payload: GridRecord = {}
   const errors: Record<string, string> = {}

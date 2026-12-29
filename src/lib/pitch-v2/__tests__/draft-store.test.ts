@@ -90,12 +90,16 @@ describe('提案草稿', () => {
     expect(await second.getActiveDraftId()).toBe(content.id);
   });
 
-  it('IndexedDB 不可用时降级，跳过损坏记录并只保留最近 20 份', async () => {
+  it('IndexedDB 不可用时降级，跳过损坏记录并保留全部尚未同步的草稿', async () => {
     vi.stubGlobal('indexedDB', undefined);
     const store = createPitchDraftStore('fallback');
     for (let index = 0; index < MAX_PITCH_DRAFTS + 2; index++) await store.saveDraft({ ...content, id: `draft-${index}` });
-    expect(await store.listDrafts()).toHaveLength(MAX_PITCH_DRAFTS);
-    expect(await store.loadDraft('draft-0')).toBeUndefined();
+    expect(await store.listDrafts()).toHaveLength(MAX_PITCH_DRAFTS + 2);
+    expect((await createPitchDraftStore('fallback').loadDraft('draft-0'))?.id).toBe('draft-0');
+    await store.deleteDraft('draft-0');
+    const [archive] = await store.listLocalArchives();
+    expect(archive.draft.id).toBe('draft-0');
+    expect((await store.recoverLocalArchive('draft-0', archive.archivedAt))?.prompt).toBe(content.prompt);
     const key = 'colliers-pitch-drafts:fallback';
     const snapshot = JSON.parse(localStorage.getItem(key)!);
     snapshot.drafts.push({ id: 'damaged', step: 'deck', deck: 'bad' });
@@ -162,3 +166,231 @@ describe('提案草稿', () => {
     expect((await createPitchDraftStore('recover').listDrafts()).map(draft => draft.id)).toEqual(['another', content.id]);
   });
 });
+
+it('后台校验乱序返回不会覆盖最后一次输入，后台不可用时也能写入恢复记录', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const { preparePitchJournal } = await import('../draft-store');
+  const store = createPitchDraftStore('worker-order');
+  const first = Promise.withResolvers<void>();
+  const old = store.stageEdit({ ...content, title: '早先输入' }, async input => {
+    await first.promise;
+    return preparePitchJournal(input);
+  });
+  const latest = await store.stageEdit({ ...content, title: '最后编辑' }, async input => preparePitchJournal(input));
+  expect(latest).toBeDefined();
+  first.resolve();
+  expect(await old).toBeUndefined();
+  const recovered = createPitchDraftStore('worker-order');
+  const saved = await recovered.restoreDrafts();
+  expect(saved.drafts[0].title).toBe('最后编辑');
+  expect(recovered.stageEdit({ ...content, title: '重新输入' }, () => undefined)).toBeDefined();
+  expect((await createPitchDraftStore('worker-order').restoreDrafts()).drafts[0].title).toBe('重新输入');
+});
+
+
+it('同一修订号的两个离线标签各自保存，两份修改都能找回', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const a = createPitchDraftStore('two-tabs');
+  const b = createPitchDraftStore('two-tabs');
+  await a.saveDraft(content);
+  await b.loadDraft(content.id);
+  await a.saveDraft({ ...content, prompt: '甲的修改' });
+  await b.saveDraft({ ...content, prompt: '乙的修改' });
+  const reader = createPitchDraftStore('two-tabs');
+  expect((await reader.loadDraft(content.id))?.prompt).toBe('乙的修改');
+  const [other] = await reader.listLocalArchives();
+  expect(other.draft.prompt).toBe('甲的修改');
+  const restored = await reader.recoverLocalArchive(other.draft.id, other.archivedAt);
+  expect(restored?.prompt).toBe('甲的修改');
+  expect(restored?.id).not.toBe(content.id);
+});
+
+it('复制和从本机归档恢复保留原件出处并重新标为待同步', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const store = createPitchDraftStore('copy-files');
+  const originalIds = [crypto.randomUUID()];
+  await store.saveDraft({ ...content, originalIds, pendingOriginalIds: originalIds });
+  const copy = await store.duplicateDraft(content.id);
+  expect(copy).toMatchObject({ originalIds, originalSourceId: content.id, pendingOriginalIds: originalIds });
+  await store.deleteDraft(copy!.id);
+  const [archived] = await store.listLocalArchives();
+  expect(await store.recoverLocalArchive(copy!.id, archived.archivedAt)).toMatchObject({
+    originalIds, originalSourceId: content.id, pendingOriginalIds: originalIds,
+  });
+});
+
+
+it('其他标签修改别的草稿后，仍找回尚未落盘的新稿', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const a = createPitchDraftStore('new-tab');
+  const b = createPitchDraftStore('new-tab');
+  a.stageRecovery({ ...content, prompt: '未失焦的输入' });
+  await b.saveDraft({ ...content, id: 'elsewhere' });
+  const result = await createPitchDraftStore('new-tab').restoreDrafts();
+  expect(result.drafts).toHaveLength(2);
+  expect(result.drafts.find(item => item.id === content.id)?.prompt).toBe('未失焦的输入');
+});
+
+it('长段落含敏感标记时，保留上个可用版本且不会写入紧急恢复区', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const store = createPitchDraftStore('private-note');
+  await store.saveDraft(content);
+  const changed = { ...content, prompt: '前文'.repeat(200) + '验证码：示例' };
+  expect(store.stageRecovery(changed)).toBeUndefined();
+  await expect(store.saveDraft(changed)).rejects.toThrow('DRAFT_SENSITIVE_INPUT');
+  expect((await store.loadDraft(content.id))?.prompt).toBe(content.prompt);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it('本机仅剩已归档草稿，单条损坏不影响其他归档记录和后续重开', async () => {
+  vi.stubGlobal('indexedDB', undefined);
+  const store = createPitchDraftStore('isolated-archive');
+  await store.saveDraft(content);
+  await store.deleteDraft(content.id);
+  const key = 'colliers-pitch-drafts:isolated-archive';
+  const row = JSON.parse(localStorage.getItem(key)!);
+  row.localArchives.push({ draft: {}, archivedAt: -1 });
+  localStorage.setItem(key, JSON.stringify(row));
+  const again = createPitchDraftStore('isolated-archive');
+  expect((await again.restoreDrafts()).recovered).toBe(true);
+  const [ok] = await createPitchDraftStore('isolated-archive').listLocalArchives();
+  expect(ok.draft.prompt).toBe(content.prompt);
+});
+
+it('旧的个人缓存及会话恢复区缺少展示字段时仍能读取用户需求', async () => {
+  vi.stubGlobal('indexedDB', undefined);
+  const key = 'colliers-pitch-drafts:legacy';
+  const previous = { id: content.id, prompt: content.prompt, scenario: content.scenario };
+  localStorage.setItem(key, JSON.stringify({ drafts: [previous], active: previous.id }));
+  const current = createPitchDraftStore('legacy');
+  const available = await current.restoreDrafts();
+  expect(available.drafts[0]).toMatchObject({ ...previous, slideCount: 0, updatedAt: 0, step: 'brief' });
+  const pending = { ...previous, id: 'staged', prompt: '关闭页面前最后一次输入' };
+  sessionStorage.setItem(key + ':pending', JSON.stringify({ base: 0, draft: pending }));
+  const recovered = await current.restoreDrafts();
+  expect(recovered.drafts).toHaveLength(2);
+  expect(recovered.drafts[0]).toMatchObject({ ...pending, step: 'brief' });
+});
+
+it('IndexedDB 一直不回调时切换到内存，恢复后保留最新输入和此前草稿', async () => {
+  vi.useFakeTimers();
+  try {
+    const open = vi.fn(() => ({}));
+    vi.stubGlobal('indexedDB', { open });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    const store = createPitchDraftStore('delayed');
+    const ready = store.restoreDrafts();
+    await vi.advanceTimersByTimeAsync(800);
+    await ready;
+    await store.saveDraft(content);
+    await store.saveDraft({ ...content, prompt: '最新' });
+    expect(open).toHaveBeenCalledOnce();
+    expect(store.hasSessionOnlyDrafts()).toBe(true);
+    vi.useRealTimers();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    await store.saveDraft({ ...content, id: 'another' });
+    const next = createPitchDraftStore('delayed');
+    expect((await next.loadDraft(content.id))?.prompt).toBe('最新');
+    expect((await next.listDrafts()).map(item => item.id)).toEqual(['another', content.id]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('Pitch 首次建库配额异常不冒泡，仍能保存并重开草稿', async () => {
+  const abort = vi.fn();
+  const request = {
+    result: { createObjectStore: () => { throw new DOMException('full', 'QuotaExceededError'); } },
+    transaction: { abort },
+  } as unknown as IDBOpenDBRequest;
+  vi.stubGlobal('indexedDB', { open: () => request });
+  const pending = createPitchDraftStore('upgrade').saveDraft(content);
+  expect(() => request.onupgradeneeded?.(new Event('upgradeneeded') as IDBVersionChangeEvent)).not.toThrow();
+  await pending;
+  expect(abort).toHaveBeenCalledOnce();
+  vi.stubGlobal('indexedDB', undefined);
+  expect(await createPitchDraftStore('upgrade').loadDraft(content.id)).toMatchObject(content);
+});
+
+it.each([{revision:'old'}, {revision:-1}, {organizationId:null}])('旧账号头 %o 损坏，保留唯一可用稿件', async header => {
+  const key = 'colliers-pitch-drafts:cached';
+  const old = { id: content.id, prompt: content.prompt, scenario: content.scenario };
+  localStorage.setItem(key, JSON.stringify({ ...header, drafts:[old], active:old.id }));
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const recovered = await createPitchDraftStore('cached').restoreDrafts();
+  expect(recovered.drafts[0]).toMatchObject(old);
+  expect(recovered.recovered).toBe(true);
+  vi.stubGlobal('indexedDB', undefined);
+  expect(await createPitchDraftStore('cached').loadDraft(old.id)).toMatchObject(old);
+});
+
+it.each([{}, { revision:0 }])('恢复空白 IndexedDB 后仍能打开无时钟的旧缓存 %o', async header => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const old = { id:content.id, prompt:content.prompt, scenario:content.scenario };
+  localStorage.setItem('colliers-pitch-drafts:zero', JSON.stringify({ ...header, drafts:[old], active:old.id }));
+  const store = createPitchDraftStore('zero');
+  expect((await store.restoreDrafts()).drafts[0]).toMatchObject(old);
+  await store.saveDraft({ ...content, prompt:'继续编辑' });
+  expect(await createPitchDraftStore('zero').loadDraft(old.id)).toMatchObject({ prompt:'继续编辑' });
+});
+
+it.each(['相同编号', '不同编号', '备用存储时钟较早', '同一时刻'] as const)(
+  '两端分别离线编辑过，重新打开后保留独立副本且恢复后不再重复归档 · %s', async mode => {
+    const idb = new IDBFactory();
+    vi.stubGlobal('indexedDB', idb);
+    const time = vi.spyOn(Date, 'now').mockReturnValue(200);
+    const owner = 'split-' + mode;
+    await createPitchDraftStore(owner).saveDraft({ ...content, prompt:'上次离线编辑' });
+    vi.stubGlobal('indexedDB', undefined);
+    time.mockReturnValue(mode === '备用存储时钟较早' ? 100 : mode === '同一时刻' ? 200 : 300);
+    const second = { ...content, id:mode === '不同编号' ? 'other' : content.id, prompt:'本次离线编辑' };
+    await createPitchDraftStore(owner).saveDraft(second);
+    vi.stubGlobal('indexedDB', idb);
+    time.mockReturnValue(400);
+    const store = createPitchDraftStore(owner);
+    expect((await store.restoreDrafts()).archivedInput).toBe(true);
+    await store.saveDraft({ ...content, id:'third', prompt:'下次又新建' });
+    const fresh = createPitchDraftStore(owner);
+    const active = await fresh.listDrafts();
+    const history = await fresh.listLocalArchives();
+    expect(history).toHaveLength(1);
+    const prompts = [...active, ...history.map(item => item.draft)].map(item => item.prompt);
+    expect(prompts.sort()).toEqual(['上次离线编辑', '本次离线编辑', '下次又新建'].sort());
+    const [{ draft, archivedAt }] = history;
+    const copy = await fresh.recoverLocalArchive(draft.id, archivedAt);
+    expect(copy?.id).not.toBe(draft.id);
+    expect(copy?.prompt).toBe(draft.prompt);
+    expect(await createPitchDraftStore(owner).listLocalArchives()).toEqual([]);
+  });
+
+it.each(['同一编号', '另一份草稿', '其他窗口后写', '其他窗口同一时刻写'] as const)(
+  '磁盘和备用存储同时故障，恢复时保留内存和另一窗口的未同步输入 · %s', async mode => {
+    const owner = 'memory-' + mode;
+    const idb = new IDBFactory();
+    const time = vi.spyOn(Date, 'now').mockReturnValue(100);
+    const writeElsewhere = async () => {
+      vi.stubGlobal('indexedDB', idb);
+      await createPitchDraftStore(owner).saveDraft({ ...content, prompt:'另一窗口离线稿' });
+    };
+    const peerAfter = mode.startsWith('其他窗口');
+    if (!peerAfter) await writeElsewhere();
+    time.mockReturnValue(200);
+    vi.stubGlobal('indexedDB', undefined);
+    const failing = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full','QuotaExceededError'); });
+    const current = createPitchDraftStore(owner);
+    await current.saveDraft({ ...content, id:mode === '同一编号' ? content.id : 'memory', prompt:'内存唯一稿' });
+    expect(current.hasSessionOnlyDrafts()).toBe(true);
+    failing.mockRestore();
+    if (mode === '其他窗口后写') time.mockReturnValue(300);
+    if (peerAfter) await writeElsewhere();
+    vi.stubGlobal('indexedDB', idb);
+    time.mockReturnValue(400);
+    if (peerAfter) {
+      await current.restoreDrafts();
+      expect(current.hasSessionOnlyDrafts()).toBe(false);
+    }
+    await current.saveDraft({ ...content, id:'third', prompt:'恢复后新输入' });
+    const final = createPitchDraftStore(owner);
+    const history = await final.listLocalArchives();
+    expect(history).toHaveLength(1);
+    const all = [...await final.listDrafts(), ...history.map(row => row.draft)].map(row => row.prompt);
+    expect(all.sort()).toEqual(['另一窗口离线稿', '内存唯一稿', '恢复后新输入'].sort());
+  });

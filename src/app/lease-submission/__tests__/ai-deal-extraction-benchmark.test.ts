@@ -3,9 +3,6 @@ import { rankMapSearchCandidates } from '@/src/app/map/model/mapSearchCandidates
 import { expect, it, vi } from 'vitest';
 import { extractDeal, fields, type Field } from '../dealExtraction';
 import { recognizeDeal } from '../recognizeDeal';
-import { leaseIndustryDictionary } from '../industryDictionary';
-import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
-
 vi.mock('@/src/services/Auth', () => ({
   getSessionFast: async () => ({ session: { access_token: 'synthetic' } }),
 }));
@@ -19,10 +16,6 @@ const buildings = [
 ];
 const ctx = {
   buildings,
-  dictionary: leaseIndustryDictionary(
-    [{ industry_level1: '专业服务', sub_industry: '咨询', aliases: ['顾问服务'], sort_order: 1, is_active: true }],
-    DEFAULT_SYSTEM_CONFIG.industry_dictionary,
-  ),
 };
 const stock = { new_building: buildings[0].name, is_manual_building: false };
 const jia = { new_building: '佳程广场', is_manual_building: false };
@@ -43,8 +36,6 @@ const cases: Case[] = [
       company: '清海科技',
       suspected_company_fullname: '清海科技有限公司',
       enterprise_type: '民企',
-      industry: '专业服务',
-      sub_industry: '咨询',
       demand_type: '新租',
     },
   ],
@@ -311,18 +302,12 @@ it('drops ungrounded model suggestions and requires confirmation on disagreement
 
 const semanticContext = {
   buildings: [{ id: 'phase3', name: '国贸中心三期', former_names: ['国贸三期'] }],
-  dictionary: leaseIndustryDictionary(
-    [{ industry_level1: '专业服务', sub_industry: '法律服务', aliases: ['律所'], sort_order: 1, is_active: true }],
-    DEFAULT_SYSTEM_CONFIG.industry_dictionary,
-  ),
 };
 it.each([
   ['一天八块五', 'face_rent', 8.5, 'daily'],
   ['三年半', 'lease_term_months', 42, undefined],
   ['两百五', 'face_rent', 250, 'monthly'],
   ['不是新租是搬迁', 'demand_type', '搬迁', undefined],
-  ['外资律所', 'industry', '专业服务', undefined],
-  ['外资律所', 'sub_industry', '法律服务', undefined],
   ['面积不对是1500平', 'area_sqm', 1500, undefined],
   ['国贸三期', 'new_building', '国贸中心三期', undefined],
 ] as const)('preserves semantic model evidence %s for %s', (sourceSnippet, field, value, unit) => {
@@ -337,18 +322,18 @@ it.each([
 it('keeps the original confidence and reason, marks whitespace differences and drops fabricated evidence', () => {
   const result = extractDeal('外资律所，租期 三年半，租金先不填', semanticContext, [
     {
-      field: 'industry',
-      value: '专业服务',
+      field: 'enterprise_type',
+      value: '外企',
       sourceSnippet: '外资律所',
       confidence: 'medium',
-      uncertainReason: '需确认行业分类',
+      uncertainReason: '需确认企业类型',
     },
     {
-      field: 'sub_industry',
-      value: '法律服务',
+      field: 'demand_type',
+      value: '新租',
       sourceSnippet: '外资律所',
       confidence: 'low',
-      uncertainReason: '需确认业务范围',
+      uncertainReason: '需确认需求类型',
     },
     { field: 'lease_term_months', value: 42, sourceSnippet: '租期三年半', confidence: 'high' },
     { field: 'new_building', value: '国贸中心三期', sourceSnippet: '国贸三期', confidence: 'high' },
@@ -357,8 +342,8 @@ it('keeps the original confidence and reason, marks whitespace differences and d
   expect(result.values).toHaveLength(3);
   expect(result.values).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ field: 'industry', confidence: 'medium', uncertainReason: '需确认行业分类' }),
-      expect.objectContaining({ field: 'sub_industry', confidence: 'low', uncertainReason: '需确认业务范围' }),
+      expect.objectContaining({ field: 'enterprise_type', confidence: 'medium', uncertainReason: '需确认企业类型' }),
+      expect.objectContaining({ field: 'demand_type', confidence: 'low', uncertainReason: '需确认需求类型' }),
       expect.objectContaining({
         field: 'lease_term_months',
         confidence: 'medium',
@@ -394,4 +379,19 @@ it('requires review for uncertain building matches even when the model returns a
     });
     expect(result.values.find((i) => i.field === 'is_manual_building')?.value).toBe(manual);
   }
+});
+
+it.each(['2027年1月1日起租', '2027年1月起租', '起租时间：2027-01'])('separates start month from deal dates in %s', text => {
+  const result = extractDeal(text, ctx, [
+    { field: 'transaction_date', value: '2027-01-01', sourceSnippet: text, confidence: 'high' },
+    { field: 'transaction_year', value: 2027, sourceSnippet: '2027', confidence: 'high' },
+  ]);
+  expect(result.values).toMatchObject([{ field: 'lease_start_month', value: '2027-01' }]);
+});
+
+it('keeps a distinct deal date and ignores industry fields', () => {
+  const result = extractDeal('2026年12月1日成交 2027年1月1日起租，行业：专业服务，子行业：咨询', ctx);
+  expect(Object.fromEntries(result.values.map(row => [row.field, row.value]))).toEqual({
+    transaction_date: '2026-12-01', transaction_year: 2026, transaction_quarter: 'Q4', lease_start_month: '2027-01',
+  });
 });

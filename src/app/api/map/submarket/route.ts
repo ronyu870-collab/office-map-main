@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -183,7 +184,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function PUT(request: NextRequest) {
+export const PUT = withAuditOutcome('map/submarket', async function (request: NextRequest) {
   const name = validateName(request);
   if (!name) return json({ error: '不支持的子市场' }, 400);
   const client = submarketAdminClient();
@@ -254,22 +255,25 @@ export async function PUT(request: NextRequest) {
       }
       if (error) throw new Error('PROFILE_SAVE_FAILED');
 
-      const oldValues: Record<string, unknown> = {};
-      const newValues: Record<string, unknown> = {};
-      const oldProfile = { ...before.profile, is_published: before.published };
-      const newProfile = { ...readSubmarketProfileRow(data, name), is_published: publish };
-      for (const [key, value] of Object.entries(newProfile)) {
-        const previous = (oldProfile as Record<string, unknown>)[key];
-        if (JSON.stringify(previous) !== JSON.stringify(value)) {
-          oldValues[key] = previous ?? null;
-          newValues[key] = value;
+      const profile = readSubmarketProfileRow(data, name);
+      recordResult(() => {
+        const oldValues: Record<string, unknown> = {};
+        const newValues: Record<string, unknown> = {};
+        const oldProfile = { ...before.profile, is_published: before.published };
+        const newProfile = { ...profile, is_published: publish };
+        for (const [key, value] of Object.entries(newProfile)) {
+          const previous = (oldProfile as Record<string, unknown>)[key];
+          if (JSON.stringify(previous) !== JSON.stringify(value)) {
+            oldValues[key] = previous ?? null;
+            newValues[key] = value;
+          }
         }
-      }
-      recordResult({ target_name: name, old_values: oldValues, new_values: newValues, updated_at: updatedAt });
-      return json({ saved: true, profile: readSubmarketProfileRow(data, name), profilePublished: publish });
-    });
+        return { target_name: name, old_values: oldValues, new_values: newValues, updated_at: updatedAt };
+      });
+      return json({ saved: true, profile, profilePublished: publish });
+    }, 'after-response');
   } catch (error) {
     console.error('[api/map/submarket] update failed', error);
     return json({ error: '子市场资料保存失败，请稍后重试' }, 500);
   }
-}
+});

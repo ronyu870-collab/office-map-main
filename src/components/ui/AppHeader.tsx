@@ -1,3 +1,4 @@
+import { DraftCenterEntry } from "@/src/components/drafts/DraftCenterEntry";
 import { NotificationBell } from "@/src/components/notifications/NotificationBell";
 import type { ReactNode } from "react";
 
@@ -50,6 +51,7 @@ export function AppHeader({
         </h1>
       </div>
       {status ? <div className="hidden shrink-0 sm:block">{status}</div> : null}
+      {homeHref && <DraftCenterEntry />}
       <NotificationBell />
       {homePosition === "end" ? homeLink : null}
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}

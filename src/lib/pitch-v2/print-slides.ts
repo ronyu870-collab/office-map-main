@@ -1,5 +1,6 @@
 import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { PDFDocument } from 'pdf-lib';
+import { preservePrintedChinese } from './pdf-text';
 import { pitchChartPointColor, stackedLegendColors } from './commercial-graphics';
 import { boxStyle, displaySize, slideTextLayout } from './slide-style';
 import { pitchTextRuns, plainPitchText } from './emphasis';
@@ -11,7 +12,8 @@ import type { PitchDeck } from './types';
 import { layoutPitchExportPage, type PitchExportOptions } from './export-content';
 
 export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0}' +
-  'article{position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
+  // Keep Latin words searchable instead of splitting fi/fl ligatures into independent text runs.
+  'article{font-variant-ligatures:none;position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
   '.mark,.copy{position:absolute;overflow:hidden}.copy{white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
   'article img,article>svg{position:absolute;inset:0;width:100%;height:100%}img{object-fit:contain}' +
   'table{width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.2;white-space:pre-line}' +
@@ -21,6 +23,9 @@ export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*
   '.plot{line-height:0}.plot>svg{display:block;width:100%;height:100%}</style>';
 
 const css = pitchPrintCss;
+// macOS Chrome splits PingFang into many Type 3 fonts. Prefer a single CJK
+// TrueType face when present so a title remains one searchable line.
+const printFonts = pitchTypography.fonts.web.replace('"PingFang SC"', '"STHeiti", "PingFang SC"');
 const escape = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const position = (box: PitchBox) => Object.entries(boxStyle(box)).map(([key, value]) => key + ':' + value).join(';');
 function frame(page: PresentationDeck['slides'][number], charts = '') {
@@ -59,7 +64,7 @@ function frame(page: PresentationDeck['slides'][number], charts = '') {
       + (mark.showHeader === false ? '' : '<thead>' + row(mark.columns.map(c => c.label), -1) + '</thead>')
       + '<tbody>' + mark.rows.map(row).join('') + '</tbody></table></div>';
   }).join('');
-  return '<article style="font-family:' + escape(pitchTypography.fonts.web) + ';background:' + palette.canvas + ';color:' + palette.ink
+  return '<article style="font-family:' + escape(printFonts) + ';background:' + palette.canvas + ';color:' + palette.ink
     + ';--page-rule:' + palette.line + ';--page-accent:' + palette.accent + '">' + html + charts + '</article>';
 }
 
@@ -176,6 +181,7 @@ async function printPages(pages: AsyncIterable<string>, title: string, language?
     if (!count) return;
     const batch = await PDFDocument.load(await print(html));
     if (batch.getPageCount() !== count) throw Error('PITCH_PRINT_PAGINATION');
+    preservePrintedChinese(batch, html);
     const copies = await doc.copyPages(batch, batch.getPageIndices());
     for (const page of copies) {
       page.setSize(pitchCanvas.width, pitchCanvas.height);

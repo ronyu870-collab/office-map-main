@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { managementClient } from '../managementAccess'
 
@@ -15,7 +16,7 @@ const input = z.discriminatedUnion('action', [
 ])
 const failure = (error: string, status: number) => Response.json({ error }, { status })
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('admin/building-sort', async function (request: Request) {
   try {
     const client = await managementClient(request)
     if (!client) return failure('请使用管理员本人账号操作', 403)
@@ -41,4 +42,4 @@ export async function POST(request: Request) {
   } catch {
     return failure('暂未确认保存结果，请重试', 503)
   }
-}
+});

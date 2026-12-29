@@ -1,17 +1,15 @@
 import { z } from 'zod';
 import { distance } from 'fastest-levenshtein';
 import { FIELD_CONFIG } from './leaseTransactionChangeHistory';
-import { isLeaseYear, monthlyRent, matchesLeasePeriod } from './leaseEntryModel';
-import type { leaseIndustryDictionary } from './industryDictionary';
+import { formatLeaseStartMonth, leaseMonthPattern, isLeaseYear, monthlyRent, matchesLeasePeriod } from './leaseEntryModel';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 
-export const fields = FIELD_CONFIG.map(([key]) => key);
+export const fields = FIELD_CONFIG.map(([key]) => key).filter(key => key !== 'industry' && key !== 'sub_industry');
 export type Field = (typeof fields)[number];
-export const labels = Object.fromEntries(FIELD_CONFIG) as Record<Field, string>;
+export const labels = Object.fromEntries(FIELD_CONFIG.filter(([key]) => fields.includes(key as Field))) as Record<Field, string>;
 type Building = { id: string; name: string; former_names?: readonly string[] | null };
 type Context = {
   buildings: readonly Building[];
-  dictionary?: ReturnType<typeof leaseIndustryDictionary>;
   demands?: SystemConfig['industry_dictionary']['demand_types'];
 };
 export const modelItem = z.strictObject({
@@ -46,6 +44,7 @@ const amount = /^(area_sqm|face_rent|effective_rent|transaction_year|.*_months)$
 export function displayValue(field: Field, value: Suggestion['value'], unit?: Suggestion['unit']) {
   if (Number.isNaN(value)) return '待填写';
   if (typeof value === 'boolean') return value ? '是' : '否';
+  if (field === 'lease_start_month') return formatLeaseStartMonth(String(value));
   if (field === 'area_sqm') return Number(value).toLocaleString('zh-CN') + ' ㎡';
   if (field.endsWith('_months')) return value + ' 个月';
   if (unit) return value + ' 元/㎡/' + (unit === 'daily' ? '日' : '月');
@@ -80,9 +79,7 @@ export function invalidItem({ field: f, value: v, unit }: Suggestion, ctx: Conte
       !isLeaseYear(+v.slice(0, 4)) || !matchesLeasePeriod(v, +v.slice(0, 4), 'Q' + Math.ceil(+v.slice(5, 7) / 3))
     );
   if (f === 'demand_type' && ctx.demands) return !ctx.demands.some((d) => d.enabled && d.name === v);
-  if (f === 'industry' && ctx.dictionary) return !ctx.dictionary.names.includes(v);
-  if (f === 'sub_industry' && ctx.dictionary)
-    return !ctx.dictionary.names.some((n) => ctx.dictionary!.resolve(n, v));
+  if (f === 'lease_start_month') return !leaseMonthPattern.test(v);
   return !!enums[f] && !enums[f].includes(v);
 }
 export function matchBuilding(name: string, buildings: Context['buildings']) {
@@ -147,8 +144,6 @@ const num = '(?:\\d+(?:\\.\\d+)?|[一二三四五六七八九十百千两俩零�
 const labelsByField: Partial<Record<Field, string>> = {
   company: '企业名称|公司名称|承租方|企业|客户|company|tenant',
   suspected_company_fullname: '疑似企业全称|企业全称|公司全称|全称',
-  industry: '所属行业|行业分类|行业',
-  sub_industry: '所属子行业|子行业',
   new_building: '交易楼宇|成交楼宇|新址楼宇|楼宇|项目|新址|building',
   old_address: '原址楼宇|原址|原楼宇|旧址',
   sub_market: '子市场',
@@ -177,12 +172,26 @@ function reviewReason(...reasons: (string | undefined)[]) {
   return [...new Set(reasons.filter(Boolean))].join('；');
 }
 
+// Remove only the start expression so a separate deal date in the same sentence survives.
+function withoutLeaseStarts(text: string, onMonth?: (month: string) => void) {
+  return text.replace(
+    /(?<!\d)(起租(?:时间|日期|日|年月)?\s*[:：]?\s*(?:为|是|于)?\s*)?(\d{4})\s*(?:年|[-/.])\s*(\d{1,2})(?!\d)(?:月(?:\s*\d{1,2}[日号]?)?|[-/.]\d{1,2})?(\s*(?:开始|正式)?起租(?!时间|日期|日|年月|[:：]))?/g,
+    (match, before, year, month, after) => {
+      if (!before && !after) return match;
+      onMonth?.(year + '-' + month.padStart(2, '0'));
+      return ' ';
+    },
+  );
+}
+
 // Evidence is a quote, while the value may be a normalized number, unit, dictionary entry or name.
 export function verifiedSuggestion(raw: string, item: Suggestion, ctx: Context): Suggestion | undefined {
   const { field, sourceSnippet, unit } = item;
   const quote = compact(sourceSnippet);
+  const evidence = field.startsWith('transaction_') ? withoutLeaseStarts(raw) : raw;
   if (
     !quote ||
+    !fields.includes(field) ||
     field.startsWith('is_manual') ||
     invalidItem(item, ctx) ||
     !!unit !== (field === 'face_rent' || field === 'effective_rent') ||
@@ -195,8 +204,8 @@ export function verifiedSuggestion(raw: string, item: Suggestion, ctx: Context):
     (/^(新租|搬迁|续租|扩租)$/.test(quote) || genericTenant.test(String(item.value)))
   )
     return;
-  if (raw.includes(sourceSnippet)) return item;
-  if (!compact(raw).includes(quote)) return;
+  if (evidence.includes(sourceSnippet)) return item;
+  if (!compact(evidence).includes(quote)) return;
   const warning = '原文空白有差异，请核对';
   return {
     ...item,
@@ -236,7 +245,7 @@ function mergeSuggestion(found: Map<Field, DealItem>, item: Suggestion, ctx: Con
     const semantic =
       correction.test(sourceSnippet) ||
       /不是.+是/.test(sourceSnippet) ||
-      ['industry', 'sub_industry', 'demand_type', 'enterprise_type'].includes(field) ||
+      ['demand_type', 'enterprise_type'].includes(field) ||
       (amount.test(field) && /[零一二两俩三四五六七八九十百千万半块]/.test(sourceSnippet));
     const preferModel = previous.confidence !== 'high' || !!previous.uncertainReason || semantic;
     const [chosen, other] = preferModel ? [next, previous] : [previous, next];
@@ -360,22 +369,14 @@ export function extractDeal(raw: string, ctx: Context, ai: Suggestion[] = []): D
     const markers = [...t.matchAll(new RegExp('(' + labelPattern + ')\\s*[:：]\\s*', 'gi'))];
     for (const [i, m] of markers.entries()) {
       const f = textLabels.find(([, v]) => v.split('|').includes(m[1].toLowerCase()))?.[0];
-      let v = t
+      const v = t
         .slice(m.index + m[0].length, markers[i + 1]?.index)
-        .split(/(?:面积|租期|租金|免租|成交季度|需求类型|交易楼宇)[:：]/)[0]
+        .split(/(?:面积|租期|租金|免租|成交季度|需求类型|交易楼宇|起租(?:时间|日期)?|(?:所属)?子?行业(?:分类)?)[:：]/)[0]
         .trim();
       if (!f || !v || ignore.test(v)) continue;
       if (f === 'company' && genericTenant.test(v)) continue;
       if (f === 'new_building' || f === 'old_address') building(f, v);
-      else {
-        if (f === 'industry') v = ctx.dictionary?.industryName(v) || v;
-        if (f === 'sub_industry' && ctx.dictionary) {
-          const dictionary = ctx.dictionary;
-          const candidates = dictionary.names.flatMap((n) => dictionary.resolve(n, v)?.sub_industry ?? []);
-          if (candidates.length === 1) v = candidates[0];
-        }
-        add(f, v);
-      }
+      else add(f, v);
     }
     if (/^(?:备注|remarks)[:：]/i.test(t)) continue;
     const company =
@@ -389,15 +390,6 @@ export function extractDeal(raw: string, ctx: Context, ai: Suggestion[] = []): D
       !/^(?:企业类型|公司全称|企业全称)/.test(t)
     )
       add('company', company[1].trim());
-    if (!markers.length && ctx.dictionary) {
-      for (const name of ctx.dictionary.names) {
-        const sub = ctx.dictionary.options(name).find((v) => v.length > 1 && t.includes(v));
-        if (t.includes(name) || sub) {
-          add('industry', name, sub && !t.includes(name) ? '按子行业关联，请确认' : undefined);
-          if (sub) add('sub_industry', sub);
-        }
-      }
-    }
     if (!markers.some((m) => /楼宇|原址|旧址|项目|building/i.test(m[1]))) {
       const matches = ctx.buildings.flatMap((b) =>
         [b.name, ...(b.former_names ?? [])]
@@ -530,7 +522,8 @@ export function extractDeal(raw: string, ctx: Context, ai: Suggestion[] = []): D
         });
       else add(f, months, reason);
     }
-    for (const m of t.matchAll(/(?<!\d)(20\d\d)\s*(?:年|[-/.])\s*(\d{1,2})(?:月|[-/.])(\d{1,2})日?/g)) {
+    const dealText = withoutLeaseStarts(t, (month) => add('lease_start_month', month));
+    for (const m of dealText.matchAll(/(?<!\d)(20\d\d)\s*(?:年|[-/.])\s*(\d{1,2})(?:月|[-/.])(\d{1,2})日?/g)) {
       const date = [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-');
       if (
         !invalidItem({ field: 'transaction_date', value: date, sourceSnippet: source, confidence: 'high' }, ctx)

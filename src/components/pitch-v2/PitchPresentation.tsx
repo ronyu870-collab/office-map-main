@@ -1,11 +1,13 @@
 'use client';
 
+import { useDraftOwner } from '@/src/hooks/useCloudDraft';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 
 import { ArrowLeft, ArrowRight, Maximize, Minimize, PanelsTopLeft, StickyNote, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
+import { forgetTourDraft } from './localTourDraft';
 import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, shareAccessDenied, useShareTelemetry } from './ClientPitchTools';
 import { PresenterView, usePitchPresenter } from './PitchPresenter';
 import { SlideFrame } from './SlideFrame';
@@ -59,6 +61,7 @@ export function PitchPresentation(props: Props) {
   const { deck, mode } = props;
   const [index, setIndex] = useState(() => Math.max(0, Math.min(props.initialIndex ?? 0, deck.slides.length - 1)));
   const [notesOpen, setNotesOpen] = useState(false);
+  const trialOwner = useDraftOwner(mode === 'client');
   const [trials, setTrials] = useState<Record<string, { areaSqm: number; freeMonths: number } | undefined>>({});
   const bookingPanel = useRef<HTMLDivElement>(null);
   const jumpToBooking = useRef(false);
@@ -88,10 +91,12 @@ export function PitchPresentation(props: Props) {
   const page = deck.slides[index];
   const expiresAt = mode === 'client' ? props.expiresAt : undefined;
   const shareId = mode === 'client' ? props.shareId : undefined;
+  useEffect(() => { if (expired && shareId) forgetTourDraft(shareId); }, [expired, shareId]);
+  const trialKey = JSON.stringify([trialOwner, shareId, page.id]);
   const interaction = mode === 'client' && !playback ? page.interaction : undefined;
   const floor = interaction?.kind === 'stacking-plan' ? interaction : undefined;
   const model = interaction && 'candidates' in interaction ? interaction : undefined;
-  const reading = !playback && !trials[page.id] && page.reading;
+  const reading = !playback && !trials[trialKey] && page.reading;
   const comparison = Boolean(reading && reading.some(block => 'columns' in block && block.columns.length && block.rows.length));
   const reflow = !page.hasVisual && !floor && !model && Boolean(comparison || (reading && reading.some(block => 'text' in block && block.text)));
   const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length
@@ -243,7 +248,7 @@ export function PitchPresentation(props: Props) {
       <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
     </div> : <div data-reflow={reflow}
       className={flow ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
-      {(!comparison || floor) && <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[page.id], deck.language) : page}>
+      {(!comparison || floor) && <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[trialKey], deck.language) : page}>
         {floor && <ClientFloorDetails floors={floor.floors} language={deck.language} />}
       </SlideFrame>}
       {comparison && page.hasVisual && !floor && <details key={page.id} className={styles.originalSlide}>
@@ -251,10 +256,10 @@ export function PitchPresentation(props: Props) {
         <SlideFrame page={page} />
       </details>}
       {reading && <ClientReading page={page} comparison={comparison} />}
-      {model && <ClientTrialControls model={model} trial={trials[page.id]} language={deck.language}
-        onChange={trial => setTrials(current => ({ ...current, [page.id]: trial }))} />}
+      {model && <ClientTrialControls key={trialKey} trialScope={shareId ? 'share/' + shareId + '/slide/' + page.id : undefined} model={model} trial={trials[trialKey]} language={deck.language}
+        onChange={trial => setTrials(current => ({ ...current, [trialKey]: trial }))} />}
       {bookingEnabled && shareId && deck.tourBuildings && <div ref={bookingPanel} hidden={!booking}>
-        <TourBooking shareId={shareId} buildings={deck.tourBuildings} language={deck.language}
+        <TourBooking key={shareId} shareId={shareId} buildings={deck.tourBuildings} language={deck.language}
           booked={booked} onRevoked={onRevoked} attempts={tourAttempts} onBooked={() => setBooked(true)} />
       </div>}
     </div>}

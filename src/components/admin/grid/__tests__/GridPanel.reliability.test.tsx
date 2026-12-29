@@ -16,6 +16,9 @@ vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }))
 vi.mock('../useXlsxImport', () => ({ useXlsxImport: () => ({ uploading: false, importErrors: [], fileInputRef: { current: null }, setImportErrors: vi.fn(), downloadTemplate: vi.fn(), triggerUpload: vi.fn(), handleFileSelect: vi.fn() }) }))
 vi.mock('../useExcelExport', () => ({ useExcelExport: (_config: unknown, _dicts: unknown, rows: any[]) => ({ exportToExcel: () => { db.exported = rows } }) }))
 import { GridPanel } from '../GridPanel'
+import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
+import { useAppSession } from '@/src/components/SessionProvider'
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness'
 const config: TableConfig = { table: 'synthetic', label: '合成记录', cols: [{ key: 'id', label: 'ID', type: 'uuid', hidden: true, readOnly: true }, { key: 'name', label: '名称', type: 'text', required: true }, { key: 'amount', label: '面积', type: 'number' }, { key: 'enabled', label: '启用', type: 'boolean' }, { key: 'building_id', label: '关联项目', type: 'uuid', foreignKey: 'buildings' }] }
 const dicts = { buildings: { b: '合成关联' } }
 beforeEach(() => {
@@ -99,4 +102,34 @@ describe('mobile record controller and confirmation', () => {
     expect(event.defaultPrevented).toBe(true)
     await waitFor(() => expect(Object.keys(sessionStorage).some(key => key.includes('test-user') && sessionStorage.getItem(key)?.includes('返回恢复'))).toBe(true))
   })
+})
+
+it('后台同一管理员身份补齐时保留表格输入和文件框，注销后移除', async () => {
+  const ws = formHarness()
+  const operator = { userId: ws.owner, sessionId: null, email: 'operator@example.test' }
+  const page = () => <AdminOperatorContext.Provider value={operator}>
+    <GridPanel config={config} dicts={dicts} />
+  </AdminOperatorContext.Provider>
+  vi.mocked(useAppSession).mockReturnValue({ ...ws.account, session: null, status: 'loading' })
+  const view = render(page())
+  try {
+    await screen.findByRole('button', { name: '合成甲' })
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0])
+    const editor = await screen.findByRole('dialog', { name: '编辑记录' })
+    const input = within(editor).getByLabelText(/名称/)
+    fireEvent.change(input, { target: { value: '首次登录核对中' } })
+    const picker = () => view.container.querySelector('input[type=file]')
+    const original = picker()
+    expect(original).toBeInTheDocument()
+    vi.mocked(useAppSession).mockReturnValue(ws.account)
+    view.rerender(page())
+    expect(picker()).toBe(original)
+    expect(input).toBeInTheDocument()
+    expect(input).toHaveValue('首次登录核对中')
+    vi.mocked(useAppSession).mockReturnValue({ ...ws.account, session: null, status: 'unauthenticated' })
+    view.rerender(page())
+    expect(original).not.toBeInTheDocument()
+    expect(input).not.toBeInTheDocument()
+    expect(db.writes).not.toHaveBeenCalled()
+  } finally { view.unmount(); ws.restore() }
 })

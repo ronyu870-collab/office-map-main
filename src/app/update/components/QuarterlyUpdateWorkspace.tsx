@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
 import { PreviousQuarterButton } from '../backfill/Backfill';
 import { baselineComparator } from '@/src/lib/buildings/baselineSort';
 import { evaluatePermission } from '@/src/lib/permissions';
@@ -47,7 +51,7 @@ import {
 } from './ThreeQuarterComparison';
 
 import { editReturnPath, readEditPeriod } from '../quarterlyEditLinks';
-import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, type DraftPayload, type DraftStorage } from '../quarterlyDraftStore';
+import { QuarterlyDraftStore, packDraft, unpackDraft, recoverQuarterlyPayload, hasConfirmedDraftPeriod, type DraftPayload, type DraftStorage } from '../quarterlyDraftStore';
 import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
 import { readQuarterlyPages } from '../quarterlyReadPages';
@@ -321,9 +325,12 @@ export function QuarterlyUpdateWorkspace() {
   } | null>(null);
   const [validationScope, setValidationScope] = React.useState('');
   const [batchStatus, setBatchStatus] = React.useState<{ scope: string; text: string }>();
-  const submissionLock = React.useRef(false);
+  const submissionLock = React.useRef<object | null>(null);
   const tabSwitchLock = React.useRef(false);
   const [stores] = React.useState(() => new Map<string, QuarterlyDraftStore>());
+  // A lost reply must retain its request ID even when browser storage rejects
+  // every write and the operator switches categories before retrying.
+  const [attempts] = React.useState(() => new Map<string, QuarterlySubmissionAttempt>());
   const queuedDraftSaves = React.useRef(new Map<QuarterlyDraftStore, 'verify' | 'save'>());
   const activeDraftRetries = React.useRef(new Set<QuarterlyDraftStore>());
   const overrideActions = React.useRef<HTMLDivElement>(null);
@@ -436,6 +443,22 @@ export function QuarterlyUpdateWorkspace() {
   const targetKey = target ? `${draftUserId}:${submitYear}:Q${submitQuarter}:${projectKey(target)}` : '';
   const currentTab: DraftTab = tabSelection?.targetKey === targetKey ? tabSelection.tab
     : target?._category ?? tabSelection?.tab ?? 'GradeA';
+  const chooseDraftTab = (requested: { parts: string[] }) => {
+    const [year, quarter, key] = requested.parts;
+    const tab = DRAFT_TABS.find(tab => tab === key);
+    if (submissionLock.current || !tab || allMode || !periodReady || !scopeReady || year !== String(submitYear) || quarter !== 'Q' + submitQuarter) return false;
+    setTabSelection({ tab, targetKey });
+    return true;
+  };
+  useDraftEntry('quarter', chooseDraftTab);
+  useDraftEntry('quarterPaste', requested => {
+    const key = requested.parts[2];
+    const rows = myBuildings.filter(item => item._category === key);
+    if (!rows.length || !chooseDraftTab(requested)) return false;
+    setBatch({ scope: draftUserId + ':' + submitYear + ':' + submitQuarter + ':' + key,
+      row: 0, column: 0, text: '', projectKeys: rows.map(projectKey) });
+    return true;
+  });
   const targetRow = target?._category === currentTab ? projectKey(target) : undefined;
   const targetRowRef = React.useRef<HTMLTableRowElement>(null);
   React.useEffect(() => {
@@ -445,6 +468,10 @@ export function QuarterlyUpdateWorkspace() {
   React.useEffect(() => {
     let cancelled = false;
     setAssignmentsError(null);
+    // A prior account's unresolved command stays in its own attempts map
+    // entry. It must neither lock this workspace nor release the next lock.
+    submissionLock.current = null;
+    setSubmitting(false);
     setPeriodReady(false);
     setResolvedScope(null);
     setDraftUserId('');
@@ -687,6 +714,11 @@ export function QuarterlyUpdateWorkspace() {
     return { GradeA: get('GradeA'), GradeB: get('GradeB'), BP: get('BP') };
   }, [draftUserId, draftUserName, isImpersonating, isPreview, storage, stores, submitQuarter, submitYear, userRole]);
   const draftStore = draftStores[currentTab];
+  const activeSubmissionScope = React.useRef<object | null>(null);
+  React.useLayoutEffect(() => {
+    activeSubmissionScope.current = scopeReady && periodReady ? {} : null;
+    return () => { activeSubmissionScope.current = null; };
+  }, [draftStore, requestedScope, scopeReady, periodReady]);
   const observedDrafts = React.useMemo(() => observeDraftStores(draftStores), [draftStores]);
   const draftSnapshots = React.useSyncExternalStore(observedDrafts.subscribe, observedDrafts.getSnapshot, observedDrafts.getSnapshot);
   const draftSnapshot = draftSnapshots[currentTab];
@@ -743,21 +775,22 @@ export function QuarterlyUpdateWorkspace() {
     return () => { for (const tab of background) draftStores[tab].cancelLoad(); };
   }, [currentTab, draftStores, draftUserId, overrideTabs, periodMismatch]);
   const staleOverrides = overrideCandidates.flatMap(change => {
-    const { loaded, quarantined, conflict, remoteMissing, payload } = draftSnapshots[change.tab];
-    if (!loaded || quarantined || conflict || remoteMissing) return [];
+    const { loaded, error, conflict, remoteMissing, payload } = draftSnapshots[change.tab];
+    if (conflict || remoteMissing || (!loaded && (!error || change.tab !== currentTab))) return [];
     const { kind, id, row, legacyId } = change;
-    const before = payload[kind][id] ?? (legacyId ? payload[kind][legacyId] : undefined);
+    // The formal record remains authoritative when the old backup is invalid
+    // or offline. Require a per-record decision before starting a blank row.
+    const before: QuarterlyDraftRow | undefined = payload[kind][id] ?? (legacyId ? payload[kind][legacyId] : undefined)
+      ?? (!loaded ? {} : undefined);
     if (!before || payload.acknowledgedOverrideIds?.[id] === row.id) return [];
     const after = formalDraft(row);
     const diffs = draftFields.filter(column => String(before[column.field] ?? '') !== String(after[column.field] ?? ''));
     return [{ ...change, before, after, diffs }];
   });
   const conflictPending = staleOverrides.length > 0;
-  const waitingOverrideTabs = overrideTabs.filter(tab => !draftSnapshots[tab].loaded);
-  const overrideScanPending = waitingOverrideTabs.length > 0;
-  const failedOverrideTabs = waitingOverrideTabs.filter(tab => draftSnapshots[tab].error);
-  const overrideScanLoading = waitingOverrideTabs.length > failedOverrideTabs.length;
-  const showOverrideDialog = conflictPending && !overrideScanLoading;
+  const waitingOverrideTabs = overrideTabs.filter(tab => !draftSnapshots[tab].loaded && !draftSnapshots[tab].error);
+  const overrideScanPending = waitingOverrideTabs.includes(currentTab) || (conflictPending && waitingOverrideTabs.length > 0);
+  const showOverrideDialog = conflictPending && !overrideScanPending;
   const otherPendingDrafts = DRAFT_TABS.filter(tab => tab !== currentTab && draftSnapshots[tab].dirty);
   const otherDraftSaveErrors = otherPendingDrafts.filter(tab => draftSnapshots[tab].error);
   const resolveOverride = (change: typeof staleOverrides[number], sync: boolean) => {
@@ -802,7 +835,7 @@ export function QuarterlyUpdateWorkspace() {
       await Promise.all(scopeStores.map(async store => {
         const snapshot = store.getSnapshot();
         const queued = queuedDraftSaves.current.get(store);
-        if (store !== draftStore && !queued) return;
+        if (store !== draftStore && (!queued || (!snapshot.loaded && queued !== 'verify'))) return;
         if (!snapshot.dirty && !snapshot.error) queuedDraftSaves.current.delete(store);
         if (activeDraftRetries.current.has(store)) return;
         if (snapshot.quarantined || snapshot.saving || snapshot.conflict || snapshot.remoteMissing || (!snapshot.dirty && !snapshot.error)) return;
@@ -841,18 +874,22 @@ export function QuarterlyUpdateWorkspace() {
     return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', online); };
   }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalError, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
 
+  const accountHasPendingWork = React.useCallback((userId: string | null) =>
+    Array.from(stores.values()).some(store => store.identity.userId === userId &&
+      (store.getSnapshot().dirty || store.getSnapshot().saving || attempts.get(store.key)?.hasPending())),
+  [attempts, stores]);
   React.useEffect(() => {
-    const hasUnsaved = () => Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving);
+    const hasUnsaved = () => accountHasPendingWork(operatorUserId.current);
     const beforeUnload = (event: BeforeUnloadEvent) => { if (hasUnsaved() || submissionLock.current) { event.preventDefault(); event.returnValue = ''; } };
     const guardLink = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest('a[href]');
-      if (link && (hasUnsaved() || submissionLock.current) && !window.confirm('仍有未确认的云端保存或提交。离开前建议先保存；本机恢复副本会保留。确定离开？')) { event.preventDefault(); event.stopPropagation(); }
+      if (link && (hasUnsaved() || submissionLock.current) && !window.confirm('仍有未确认的保存或提交。请先核验提交或导出备份，离开后可能无法恢复。确定离开？')) { event.preventDefault(); event.stopPropagation(); }
     };
     window.addEventListener('beforeunload', beforeUnload);
     document.addEventListener('click', guardLink, true);
     return () => { window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('click', guardLink, true); };
-  }, [stores]);
+  }, [accountHasPendingWork]);
 
   const switchTab = async (nextTab: DraftTab) => {
     if (nextTab === currentTab || tabSwitchLock.current || submissionLock.current) return;
@@ -864,7 +901,9 @@ export function QuarterlyUpdateWorkspace() {
         && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && !draftSnapshot.quarantined;
       const safeToSaveOnSwitch = canSave && !referencePending && !conflictPending && !overrideScanPending && !formalWriteBlocked;
       const outgoingDraft = draftStore.getSnapshot();
+      const scope = activeSubmissionScope.current;
       if (safeToSaveOnSwitch && (outgoingDraft.dirty || outgoingDraft.saving) && !await manualSave()) return;
+      if (scope !== activeSubmissionScope.current || submissionLock.current) return;
       if (canSave && formalWriteBlocked && outgoingDraft.dirty) queuedDraftSaves.current.set(draftStore, 'verify');
       setValidationScope('');
       setTabSelection({ tab: nextTab, targetKey });
@@ -1014,8 +1053,36 @@ export function QuarterlyUpdateWorkspace() {
   const submittedCount = categoryFormalRows.length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
   const incompleteBuildings = filteredBuildings.filter((building: any) => !isQuarterlyRowComplete(rowState(building)));
-  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || periodMismatch || conflictPending || overrideScanPending || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
+  const attemptState = React.useMemo(() => {
+    if (!draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return { attempt: null, error: null };
+    try {
+      let attempt = attempts.get(draftStore.key);
+      if (!attempt) {
+        attempt = new QuarterlySubmissionAttempt(draftStore.identity, storage);
+        attempts.set(draftStore.key, attempt);
+      }
+      return { attempt, error: null };
+    } catch (error) { return { attempt: null, error: error instanceof Error ? error.message : '提交恢复副本读取失败' }; }
+  }, [attempts, draftStore, draftUserId, isImpersonating, isPreview, storage, userRole]);
+
+  const hasPendingSubmission = Boolean(attemptState.attempt?.hasPending());
+  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || periodMismatch || conflictPending || overrideScanPending || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined && hasPendingSubmission);
   const periodLag = React.useMemo(() => assessSubmissionPeriodLag(submitYear, submitQuarter, now), [now, submitQuarter, submitYear]);
+  const [acknowledged, setAcknowledged] = React.useState<DraftPayload>();
+  const backup = React.useMemo(() => ({ payload: draftSnapshot.payload }), [draftSnapshot.payload]);
+  const protectedDraft = useFormDraft({
+    form: formDraft('quarter', submitYear, 'Q' + submitQuarter, currentTab),
+    enabled: canRememberReferenceChoice && !periodMismatch && !allMode && !noTasks && editingAcknowledged,
+    dirty: draftSnapshot.dirty && acknowledged !== draftSnapshot.payload,
+    value: submitting ? undefined : backup,
+    matchLoaded: draftSnapshot.loaded && !draftSnapshot.dirty,
+    onRecover: restored => {
+      if (readOnly || draftSnapshot.conflict || draftSnapshot.remoteMissing || !draftSnapshot.loaded)
+        throw new Error('请先核对当前季度版本。');
+      const payload = recoverQuarterlyPayload(restored.payload);
+      if (!draftStore.replaceFromFormal(payload)) throw new Error('原有版本未能暂存，请先导出备份。');
+    },
+  });
   const hasUnsentDraft = !formalLoading && !formalError && filledDraftCount > 0 && submittedCount === 0;
   const showFormalRestoreBanner = draftSnapshot.loaded && !formalLoading && !formalError && submittedCount > 0 && filledDraftCount === 0 && !draftSnapshot.conflict && !draftSnapshot.remoteMissing && !draftSnapshot.quarantined;
 
@@ -1080,12 +1147,6 @@ export function QuarterlyUpdateWorkspace() {
     setBatch({ scope: mobileScope, row, column, text, projectKeys: filteredBuildings.map(projectKey) });
   };
 
-  const attemptState = React.useMemo(() => {
-    try { return { attempt: new QuarterlySubmissionAttempt(draftStore.identity, isPreview || isImpersonating ? null : storage), error: null }; }
-    catch (error) { return { attempt: null, error: error instanceof Error ? error.message : '提交恢复副本读取失败' }; }
-  }, [draftStore, isImpersonating, isPreview, storage]);
-
-  const hasPendingSubmission = Boolean(attemptState.attempt?.hasPending());
   const canRetrySubmission = !periodMismatch && !formalWriteBlocked && !conflictPending && !overrideScanPending && scopeReady && periodReady && currentUser?.id === draftUserId
     && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
@@ -1110,7 +1171,19 @@ export function QuarterlyUpdateWorkspace() {
   };
 
   const prepareSubmission = async (): Promise<QuarterlyBatch> => {
-    if (!await manualSave()) throw new Error('草稿尚未获云端确认，已停止提交。请先处理保存失败或冲突。');
+    // Give the legacy draft a short chance to acknowledge. A confirmed
+    // conflict remains blocking, an unavailable backup does not own the write.
+    if (!draftStore.getSnapshot().quarantined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([manualSave().catch(() => false), new Promise<void>(resolve => {
+          timer = setTimeout(resolve, 260);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+    const latest = draftStore.getSnapshot();
+    if (latest.conflict || latest.remoteMissing) throw new Error('请先核对其他窗口修改过的草稿。');
+    if (!isDraftOperator(draftUserId)) throw new Error('当前登录身份已变化，请重新打开任务。');
     const regularRows: Record<string, unknown>[] = [];
     const futureRows: Record<string, unknown>[] = [];
     const snapshot = draftStore.getSnapshot().payload;
@@ -1140,7 +1213,9 @@ export function QuarterlyUpdateWorkspace() {
     const ids = new Set(regularRows.map(row => String(row.building_id)));
     if (!ids.size) return true;
     const submitted = filteredBuildings.filter(b => !b._isFutureSupply && ids.has(b.id));
+    const scope = activeSubmissionScope.current;
     const latest = await readSubmissionAreas([...ids]);
+    if (!scope || scope !== activeSubmissionScope.current) return false;
     if (!isDraftOperator(draftUserId)) throw new Error('当前登录身份已变化，请重新打开任务。');
     const changes = changedMasterAreas(submitted, latest, openedAreas.current);
     if (!changes.length) return true;
@@ -1155,35 +1230,48 @@ export function QuarterlyUpdateWorkspace() {
     }
     await mutate(rows => (rows ?? protectedBuildings)?.map(row => areas.has(row.id)
       ? { ...row, total_area: areas.get(row.id) } : row), { revalidate: false });
+    if (scope !== activeSubmissionScope.current || !isDraftOperator(draftUserId)) return false;
     setAreaReview({ scope: mobileScope, before, checkCompleteness });
     return false;
   };
 
   const executeSubmit = async () => {
     const retryPending = hasPendingSubmission && canRetrySubmission;
-    if (submissionLock.current || formalWriteBlocked || (readOnly && !retryPending) || revealErrors()) return;
-    submissionLock.current = true;
+    const scope = activeSubmissionScope.current;
+    if (!scope || submissionLock.current || formalWriteBlocked || (readOnly && !retryPending) || revealErrors()) return;
+    submissionLock.current = scope;
     setShowIncompleteDialog(false);
     setSubmitting(true);
     setSubmitError(null);
     setCompletionNotice(null);
+    const current = () => scope === activeSubmissionScope.current && isDraftOperator(draftUserId);
     let sentRows: QuarterlyBatch['p_regular_rows'] = [];
     try {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
       const batch = retryPending ? null : await prepareSubmission();
+      if (!current()) return;
       // Verify before persisting a new request. A lost receipt must keep its
       // original idempotency key and frozen payload.
       if (batch && !await verifyMasterAreas(batch.p_regular_rows)) return;
+      const revision = !retryPending && protectedDraft.cloud.identity
+        ? await protectedDraft.prepare({ payload: draftStore.getSnapshot().payload }) : null;
+      if (!current()) return;
       let submitted = batch ?? attemptState.attempt.getPendingBatch();
+      let auditRequestId: string | undefined;
       const { receipt, reused } = await attemptState.attempt.submitWithOutcome(batch, async (pendingBatch, requestId) => {
+        if (!current()) throw new Error('当前登录身份已变化，请重新打开任务。');
+        auditRequestId = requestId;
         // A second window may have left a different request pending.
         submitted = pendingBatch;
         sentRows = pendingBatch.p_regular_rows;
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
-      });
+      }, revision);
+      // The old account keeps its durable receipt, including across a logout.
+      // Never publish it, archive work or attribute an action to a new account.
+      if (!current()) return;
       if (submitted) {
         const regularCleared = draftStore.acknowledgeMasterEdits('regular', submitted.p_regular_rows);
         const futureCleared = draftStore.acknowledgeMasterEdits('future', submitted.p_future_rows);
@@ -1193,6 +1281,23 @@ export function QuarterlyUpdateWorkspace() {
           if (!queuedDraftSaves.current.has(draftStore)) queuedDraftSaves.current.set(draftStore, 'save');
           void manualSave();
         }
+      }
+      // The durable attempt owns a frozen copy, never the caller's reference.
+      // Another window can leave a different batch pending under this scope.
+      const binding = attemptState.attempt.confirmedDraft();
+      const confirmed = revision ?? protectedDraft.cloud.snapshot?.().cloud;
+      const matched = batch && submitted && JSON.stringify(submitted) === JSON.stringify(batch);
+      const exactRetry = binding && confirmed && binding.id === confirmed.id && binding.version === confirmed.version;
+      if (confirmed && (revision && matched || retryPending && exactRetry) &&
+          !protectedDraft.cloud.snapshot?.().pending && !confirmed.conflict_count && confirmed.status === 'active') {
+        setAcknowledged(draftStore.getSnapshot().payload);
+        await protectedDraft.complete(confirmed);
+        if (!current()) return;
+      }
+      if (batch && !matched) {
+        setSubmitError('已核实此前的提交。本次修改仍保留，请核对后提交。');
+        setFormalRefresh(value => value + 1);
+        return;
       }
       const total = receipt.regular_count + receipt.future_count;
       logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', {
@@ -1204,6 +1309,7 @@ export function QuarterlyUpdateWorkspace() {
         quarter: submitQuarter,
         record_count: total,
         reused_receipt: reused,
+        request_id: auditRequestId,
         target_name: `${submitYear} Q${submitQuarter} · ${currentTab} 季度填报`,
       });
       setCompletionNotice({
@@ -1217,13 +1323,19 @@ export function QuarterlyUpdateWorkspace() {
       });
       if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
+      if (!current()) return;
+      if ((error as {message?:string})?.message === 'submission_request_payload_mismatch') {
+        setSubmitError('原提交与本机记录不一致。已保留草稿，请先核对提交记录，再决定是否重新提交。');
+        setFormalRefresh(value => value + 1);
+        return;
+      }
       if (isMasterAreaChanged(error)) {
         try {
-          if (await verifyMasterAreas(sentRows)) {
+          if (await verifyMasterAreas(sentRows) && current()) {
             setSubmitError('提交时主档面积发生变化，草稿已保留。请核对当前面积和空置率后重新提交。');
           }
         } catch {
-          setSubmitError('主档面积已变化，暂时无法读取最新面积。草稿已保留，请重试复核。');
+          if (current()) setSubmitError('主档面积已变化，暂时无法读取最新面积。草稿已保留，请重试复核。');
         }
         return;
       }
@@ -1234,7 +1346,12 @@ export function QuarterlyUpdateWorkspace() {
       }
       const message = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? '未知错误');
       setSubmitError(attemptState.attempt?.hasPending() ? `提交未确认：${message}。草稿已保留；重试会核验原请求，避免重复写入。` : `提交未完成：${message}。草稿已保留，请修正后重新提交。`);
-    } finally { submissionLock.current = false; setSubmitting(false); }
+    } finally {
+      if (submissionLock.current === scope) {
+        submissionLock.current = null;
+        setSubmitting(false);
+      }
+    }
   };
 
   const submitData = async () => {
@@ -1242,7 +1359,9 @@ export function QuarterlyUpdateWorkspace() {
     // The old denominator can prevent even building the payload. Check
     // only these stock rows before treating an upper bound as final.
     if (!hasPendingSubmission && validationErrors.length && validationErrors.every(issue => issue.areaLimit)) {
-      submissionLock.current = true;
+      const scope = activeSubmissionScope.current;
+      if (!scope) return;
+      submissionLock.current = scope;
       setSubmitting(true);
       setSubmitError(null);
       setCompletionNotice(null);
@@ -1251,10 +1370,13 @@ export function QuarterlyUpdateWorkspace() {
         setValidationScope(mobileScope);
         if (await verifyMasterAreas(rows, true)) revealErrors();
       } catch {
-        setSubmitError('无法核实最新主档面积，请检查网络后重试。草稿已保留。');
+        if (scope === activeSubmissionScope.current && isDraftOperator(draftUserId))
+          setSubmitError('无法核实最新主档面积，请检查网络后重试。草稿已保留。');
       } finally {
-        submissionLock.current = false;
-        setSubmitting(false);
+        if (submissionLock.current === scope) {
+          submissionLock.current = null;
+          setSubmitting(false);
+        }
       }
       return;
     }
@@ -1332,7 +1454,7 @@ export function QuarterlyUpdateWorkspace() {
       <a className="inline-block py-2 font-medium text-[#003e7e] underline" href={editReturnPath(searchParams)}>返回填报管理</a>
     </div>
   </QuarterlyStateShell>;
-  if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
+  if (allMode) return <AdminQuarterlyEditor key={JSON.stringify([draftUserId, submitYear, submitQuarter, searchParams.get('buildingId')])} year={submitYear} quarter={submitQuarter}
     actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
   const refreshAfterImport = () => {
     setFormalRefresh(value => value + 1);
@@ -1398,8 +1520,9 @@ export function QuarterlyUpdateWorkspace() {
           </span>}
           status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `${userRole === 'admin' || isImpersonating ? '管理员预览' : '只读预览'} · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
-          actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
+          actions={(!protectedDraft.cloud.identity || saveState === 'error' || submitting) && saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
+        <FormDraftPanel draft={protectedDraft} allowDialog={!readOnly && draftSnapshot.loaded && !draftSnapshot.conflict && !draftSnapshot.remoteMissing} />
         {admin && <AdminScope year={submitYear} quarter={submitQuarter} actorId={draftUserId} onImported={refreshAfterImport} />}
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
@@ -1427,6 +1550,7 @@ export function QuarterlyUpdateWorkspace() {
         {submitError && <p role="alert">{submitError}</p>}
       </Dialog>
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
+        form={formDraft('quarterPaste', submitYear, 'Q' + submitQuarter, currentTab)}
         initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
         onClose={() => setBatch(null)} onApply={applyBatch} />}
       {note && notedBuilding && <Dialog open onOpenChange={open => { if (!open) setNote(null); }} title="单元格备注"
@@ -1528,10 +1652,7 @@ export function QuarterlyUpdateWorkspace() {
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}
       {overrideScanPending && !showOverrideDialog && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm text-slate-700 sm:px-5">
-        {failedOverrideTabs.length ? <>
-          <p role="alert">{failedOverrideTabs.map(tab => TAB_LABELS[tab]).join('、')}草稿暂未读取，请重试后核对管理员修改。</p>
-          <Button variant="secondary" onClick={() => { for (const tab of failedOverrideTabs) void draftStores[tab].load(); }}>重试读取草稿</Button>
-        </> : <p role="status">正在核对管理员修改…</p>}
+        <p role="status">正在核对管理员修改…</p>
       </div>}
       {formalError && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm text-amber-900 sm:px-5">
         <p role="alert">本季度提交记录暂不可用，核对管理员修改后可保存或提交。</p>
@@ -1544,6 +1665,8 @@ export function QuarterlyUpdateWorkspace() {
 
       {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || hasPendingSubmission) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
         {draftSnapshot.error && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.error}</div>}
+        {!draftSnapshot.loaded && draftSnapshot.error && !draftSnapshot.quarantined && <Button variant="secondary"
+          onClick={() => { void draftStore.load(); }}>重试读取草稿</Button>}
         {draftSnapshot.localError && !isPreview && !isImpersonating && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.localError}</div>}
         {attemptState.error && <div role="alert" className="mt-1 text-rose-700">{attemptState.error}</div>}
         {hasPendingSubmission && <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-800">
@@ -1587,10 +1710,11 @@ export function QuarterlyUpdateWorkspace() {
           {draftSnapshot.quarantined && <details open className="mt-3"><summary>草稿无法读取</summary><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(draftSnapshot.quarantined.raw, null, 2)}</pre></details>}
           {draftSnapshot.historical && <details className="mt-3"><summary>原有草稿 {draftSnapshot.historical.year} Q{draftSnapshot.historical.quarter}（季度待核对）</summary><p className="my-1 break-words text-zinc-500">保存于 <time dateTime={draftSnapshot.historical.updatedAt}>{new Date(draftSnapshot.historical.updatedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' })}</time></p>{referenceChoice && !readOnly && <button type="button" className="my-1 min-h-9 rounded border px-3 py-1" disabled={!historicalProjects.length} onClick={restoreLegacyDraft}>载入草稿</button>}{referenceChoice && canRememberReferenceChoice && <button type="button" className="ml-3 min-h-9 px-2 text-zinc-500" disabled={submitting || Boolean(draftSnapshot.quarantined)} onClick={() => rememberReferenceChoice('ignored')}>暂不恢复</button>}<pre className="whitespace-pre-wrap break-all text-[13px]">{JSON.stringify(packDraft(historicalPayload), null, 2)}</pre></details>}
           {!readOnly && <button type="button" className="mt-2 underline" disabled={draftSnapshot.dirty || draftSnapshot.saving || Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)} onClick={() => {
-            if (window.confirm('清除此分类已保存的本机备份？')) draftStore.clearAcknowledgedLocalCopy();
+            if (window.confirm('清除此分类已保存的本机备份？') && !draftStore.clearAcknowledgedLocalCopy())
+              setSubmitError('本机备份已变化或无法确认，未执行清除。');
           }}>清除此分类的本机备份</button>}
           {!readOnly && <button type="button" className="ml-3 mt-2 underline" onClick={() => {
-            if (Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving)) { setSubmitError('仍有未同步修改，请先保存或导出，不能清除恢复副本。'); return; }
+            if (accountHasPendingWork(draftUserId)) { setSubmitError('仍有未同步修改或未确认提交，请先核对，不能清除恢复副本。'); return; }
             try {
               const inspection = inspectAccountRecovery(window.localStorage, draftUserId);
               if (inspection.status === 'invalid') { setSubmitError('无法确认本机恢复副本状态，未执行清除。请先导出并检查异常副本。'); return; }
@@ -1824,7 +1948,7 @@ export function QuarterlyUpdateWorkspace() {
                 </span>
               )}
             >
-              {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={formalWriteBlocked || saveState === 'saving' || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:px-3"><Save size={13} aria-hidden="true" className="hidden sm:block" /> 保存草稿</button>}
+              {!readOnly && !draftSnapshot.quarantined && <button type="button" onClick={() => { void manualSave(); }} disabled={formalWriteBlocked || saveState === 'saving' || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:px-3"><Save size={13} aria-hidden="true" className="hidden sm:block" /> 保存草稿</button>}
               {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={formalWriteBlocked || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#003e7e] px-2.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50 sm:px-3.5">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
               {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
               {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}

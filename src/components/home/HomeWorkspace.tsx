@@ -1,5 +1,6 @@
 'use client';
 
+import { DraftCenterEntry } from '@/src/components/drafts/DraftCenterEntry';
 import { NotificationBell } from '@/src/components/notifications/NotificationBell';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import { useLanguage } from '@/src/i18n/useLanguage';
@@ -210,6 +211,7 @@ function HomeHeader({
       </div>
       <div className={styles.tools}>
         <BrokerSearchLink />
+        <DraftCenterEntry />
         <NotificationBell />
         <div
           ref={menuRef}
@@ -496,7 +498,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
   const secondaryRows = chunkSecondaryWorkspaceRows(secondaryWorkspaces, SECONDARY_ROW_MAX_ITEMS);
   const secondaryColumns = Math.min(secondaryWorkspaces.length, SECONDARY_ROW_MAX_ITEMS);
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
-  const feedbackTrigger = activeSession?.user.email ? (
+  const feedbackTrigger = !simulatedRoleView && activeSession?.user.email ? (
     <React.Suspense fallback={null}>
       <FeedbackPanel
         key={activeSession.user.id}

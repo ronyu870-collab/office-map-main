@@ -1,6 +1,11 @@
 'use client';
 import {createReadingContext,readingHeaders} from '@/src/utils/readingAuditContext';
 
+import { useDraftTarget, useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -42,8 +47,9 @@ import {
 import { beginResearchDirectoryRead, clearResearchDirectories, invalidateResearchDirectories, researchDirectoryParent, subscribeResearchDirectoryChanges } from '@/src/components/oss/directorySnapshot';
 
 type UploadStatus = 'queued' | 'confirming' | 'cancelled' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
-type UploadEntry = { id: string; name: string; status: UploadStatus; progress: number; message?: string };
-type UploadWork = { file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean };
+type UploadEntry = { operation?: string; transferred?: boolean; id: string; name: string; status: UploadStatus; progress: number; message?: string };
+const uuid = (value?: string) => value && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined;
+type UploadWork = { sent?: boolean; file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean };
 type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
 type BatchDeleteTarget = { item: ResearchLibraryItem; hidden: boolean };
 type DirectoryRequest = {
@@ -201,6 +207,48 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
   const isImpersonating = targetUserId !== null;
   const canManage = isResearchLibraryManager(role) && !isImpersonating;
+  const target = useDraftTarget();
+  const [queueEnabled, setQueueEnabled] = React.useState(false);
+  useDraftEntry('ossUpload', () => {
+    if (!canManage) return false;
+    setQueueEnabled(true);
+    return true;
+  });
+  const [queuePrefix, setQueuePrefix] = React.useState('');
+  const armed = React.useRef<number | null>(null);
+  const finishing = React.useRef(false);
+  const [archiving, setArchiving] = React.useState(false);
+  const pendingUploads = uploads.filter(entry => ['queued', 'uploading', 'confirming', 'error'].includes(entry.status));
+  // OSS policies and signatures stay in the transfer. The account-bound UUID
+  // lets confirm-upload verify a lost response without retransmitting bytes.
+  const queueState = (entries: UploadEntry[]) => ({
+    prefix: queuePrefix, jobs: entries.map(({ id, status, progress, operation, transferred }) => ({
+      id, status, progress: Math.floor(progress / 10) * 10, operation: uuid(operation), transferred: !!transferred,
+    })),
+  });
+  const uploadDraft = useFileFormDraft({
+    enabled: canManage && queueEnabled, form: formDraft('ossUpload', 'research'),
+    value: queueState(pendingUploads),
+    dirty: !!pendingUploads.length, paused: !pendingUploads.length && target?.form !== 'ossUpload',
+    onRecover: ({ prefix, jobs }, originals) => {
+      if (uploadBatchActive.current || typeof prefix !== 'string' || prefix.startsWith('/') || prefix.includes('..'))
+        throw new Error('请核对目标文件夹。');
+      armed.current = null;
+      uploadWork.clear();
+      setQueuePrefix(prefix);
+      setUploads(jobs.flatMap(job => {
+        const source = originals.find(file => file.slot === job.id);
+        return source ? [{ ...job, name: source.name, status: 'error' as const, operation: uuid(job.operation),
+          message: job.transferred ? '原传输待核实' : '已中断 · 上次 ' + job.progress + '%' }] : [];
+      }));
+    },
+  });
+  const { items: queueFiles, setItems: setQueueFiles } = uploadDraft;
+  React.useEffect(() => {
+    const pending = new Set(pendingUploads.map(entry => entry.id));
+    if (!pending.size || !queueFiles.some(file => !pending.has(file.slot))) return;
+    setQueueFiles(current => current.filter(file => pending.has(file.slot)));
+  }, [pendingUploads, queueFiles, setQueueFiles]);
   const visibleItems = React.useMemo(
     () => filterAndSortLibraryItems(items, { query, type: typeFilter, sort }),
     [items, query, typeFilter, sort],
@@ -410,16 +458,69 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     });
   };
 
+  const [resuming, setResuming] = React.useState(true);
+  const folderKey = (prefix: string) => formDraft('ossFolder', 'folder/' + prefix);
+  const moveKey = (source: string) => formDraft('ossRename', 'file/' + source);
+  const fromCenter = resuming && !showCreateFolderModal && !showRenameModal ? target : null;
+  const resumeFolder = fromCenter?.form === 'ossFolder';
+  const resumeMove = fromCenter?.form === 'ossRename';
+  const folderValue = { prefix: currentPrefix, name: folderName };
+  const renameValue = { source: targetItem?.name ?? '', name: newName };
+  const validPath = (value: string) => typeof value === 'string' && !value.startsWith('/') &&
+    !value.split('/').some(part => part === '..' || part === '.') && value.length <= 1024;
+  const folder = useFormDraft({
+    form: resumeFolder ? { ...folderKey(''), draftId: fromCenter.draft_id } : folderKey(currentPrefix),
+    enabled: canManage && (showCreateFolderModal || resumeFolder), value: showCreateFolderModal ? folderValue : undefined,
+    dirty: showCreateFolderModal && !!folderName,
+    onRecover: item => {
+      if (!validPath(item.prefix) || typeof item.name !== 'string' ||
+        (resumeFolder ? fromCenter.draft_id !== folderKey(item.prefix).draftId : item.prefix !== currentPrefix)) throw Error('请核对原目录。');
+      setResuming(false);
+      if (item.prefix !== currentPrefix) void loadReports(item.prefix, true);
+      setFolderName(item.name);
+      setShowCreateFolderModal(true);
+    },
+  });
+  const [resumeName, setResumeName] = React.useState<typeof renameValue>();
+  const rename = useFormDraft({
+    form: resumeMove ? { ...moveKey(''), draftId: fromCenter.draft_id } : moveKey(renameValue.source),
+    enabled: canManage && (showRenameModal || resumeMove), value: showRenameModal ? renameValue : undefined,
+    dirty: showRenameModal && newName !== targetItem?.name,
+    onRecover: item => {
+      if (!item.source || !validPath(item.source) || typeof item.name !== 'string' ||
+        (resumeMove ? fromCenter.draft_id !== moveKey(item.source).draftId : item.source !== targetItem?.name))
+        throw Error('请核对原文件。');
+      if (resumeMove) {
+        setResumeName(item);
+        void loadReports(researchDirectoryParent(item.source), true);
+      } else setNewName(item.name);
+    },
+  });
+  useDraftEntry('ossRename', () => {
+    if (!resumeName || loading || !canManage || currentPrefix !== researchDirectoryParent(resumeName.source)) return false;
+    const file = items.find(item => item.type === 'file' && item.name === resumeName.source);
+    if (!file) return false;
+    setResuming(false);
+    setTargetItem(file);
+    setNewName(resumeName.name);
+    setResumeName(undefined);
+    setShowRenameModal(true);
+    return true;
+  });
+
   const openCreateFolder = () => {
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以创建文件夹。' });
+    setResuming(false);
+    setResumeName(undefined);
     setFolderName('');
     setShowCreateFolderModal(true);
   };
 
   const createFolder = async () => {
-    if (!folderName.trim()) return setNotice({ tone: 'warning', text: '请输入文件夹名称。' });
+    if (!canManage || operationInProgress || !folderName.trim()) return setNotice({ tone: 'warning', text: '请输入文件夹名称。' });
     setOperationInProgress(true);
     try {
+      const revision = await folder.prepare(folderValue);
       const headers = await authHeaders();
       const response = await fetch('/api/oss?action=create-folder', {
         method: 'POST',
@@ -428,6 +529,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.status !== 'success') throw new Error(result.message || '创建失败');
+      await folder.complete(revision);
       setShowCreateFolderModal(false);
       setNotice({ tone: 'success', text: '文件夹已创建。' });
       await refreshDirectory(currentPrefix);
@@ -442,7 +544,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
   };
 
-  const confirmTransfer = async (work: UploadWork) => {
+  const confirmTransfer = async (work: Pick<UploadWork, 'receipt' | 'transferred'>) => {
     const authorization = await listAuthorization();
     if (!mounted.current || !authorization) throw new Error('登录身份已变化，请重新核对文件版本。');
     const response = await fetch('/api/oss?action=confirm-upload', {
@@ -462,6 +564,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     let succeeded = 0;
     let failed = 0;
     try {
+      if (uploadDraft.cloud.identity && !uploadDraft.progress.missing) await uploadDraft.prepare();
       // An interrupted response may follow a successful upload. Verify its
       // original receipt before asking storage to accept any bytes again.
       const pending: UploadWork[] = [];
@@ -488,6 +591,21 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         });
         const signature = await response.json().catch(() => ({}));
         if (!response.ok || signature.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : signature.message || '暂时无法开始上传。');
+        if (uploadDraft.cloud.identity) {
+          const registered = pendingUploads.map(entry => {
+            const work = pending.find(row => row.id === entry.id);
+            if (!work) return entry;
+            const permit = signature.files?.find((item: { file_name: string }) => item.file_name === work.prefix + work.file.name);
+            const operation = uuid(permit?.operation_id);
+            if (!operation) throw new Error('无法核对上传编号，请重新尝试。');
+            work.receipt = operation;
+            updateUpload(entry.id, { operation, transferred: false });
+            return { ...entry, operation, transferred: false };
+          });
+          // Record all issued operation identifiers before the first byte goes
+          // to OSS, including when two transfers start concurrently.
+          await uploadDraft.checkpoint(queueState(registered));
+        }
         let next = 0;
         const uploadNext = async () => {
           while (next < pending.length && mounted.current) {
@@ -511,16 +629,30 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               formData.append('success_action_status', '200');
               formData.append('file', file);
               work.receipt = permit.operation_id;
-              updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
+              updateUpload(id, { status: 'uploading', operation: uuid(work.receipt), progress: 1, message: undefined });
+              work.sent = true;
               await uploadToOSS(signature.host, formData, progress => updateUpload(id, { progress }), controller.signal);
               work.transferred = true;
-              updateUpload(id, { status: 'confirming', progress: 100 });
+              updateUpload(id, { status: 'confirming', transferred: true, progress: 100 });
               await confirmTransfer(work);
               succeeded++;
               updateUpload(id, { status: 'success', progress: 100 });
               uploadWork.delete(id);
             } catch (error) {
-              if (!controller.signal.aborted) {
+              if (controller.signal.aborted && work.sent && work.receipt && mounted.current) {
+                updateUpload(id, { status: 'confirming', message: '正在核对停止前的上传结果' });
+                try {
+                  if (await confirmTransfer(work)) {
+                    work.transferred = true;
+                    succeeded++;
+                    updateUpload(id, { status: 'success', progress: 100, message: '停止前已上传完成' });
+                  } else updateUpload(id, { status: 'cancelled', message: '已停止传输' });
+                } catch {
+                  failed++;
+                  updateUpload(id, { status: 'error', message: '传输已中断，请重试核对上传结果。' });
+                }
+                uploadWork.delete(id);
+              } else if (!controller.signal.aborted) {
                 failed++;
                 updateUpload(id, { status: 'error', message: error instanceof Error ? error.message : '上传失败' });
               }
@@ -530,7 +662,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, pending.length) }, uploadNext));
       }
       if (mounted.current) {
-        const cancelled = jobs.filter(work => work.controller.signal.aborted).length;
+        const cancelled = jobs.length - succeeded - failed;
         setNotice(jobs.length + skipped > 1 ? { tone: failed || cancelled || skipped ? 'warning' : 'success', text: `成功 ${succeeded} 个，失败 ${failed} 个，未上传 ${cancelled + skipped} 个。` } : null);
       }
     } catch (error) {
@@ -550,7 +682,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const executeUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!files.length || loading || loadError || truncated || uploadBatchActive.current) return;
+    if (!files.length || loading || loadError || truncated || uploadBatchActive.current || archiving || pendingUploads.length) return;
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以上传文件。' });
 
     const namesInBatch = new Set<string>();
@@ -571,36 +703,101 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       }
       return { file, entry };
     });
+    let originals;
+    try { originals = queue.flatMap(({ file, entry }) => entry.status === 'queued' ? [draftOriginal(file, entry.id)] : []); }
+    catch { setNotice({ tone: 'warning', text: '请检查文件名和大小。' }); return; }
+    setQueueEnabled(originals.length > 0);
+    setQueuePrefix(currentPrefix);
+    uploadDraft.setItems(originals);
     setUploads(queue.map(({ entry }) => entry));
     uploadWork.clear();
     for (const { file, entry } of queue) {
       if (entry.status === 'queued') uploadWork.set(entry.id, { file, id: entry.id, prefix: currentPrefix, controller: new AbortController() });
     }
-    await runUploads([...uploadWork.values()], queue.length - uploadWork.size);
+    armed.current = uploadWork.size ? queue.length - uploadWork.size : null;
   };
+
+  const advanceQueue = React.useEffectEvent(() => {
+    if (!queueEnabled || uploading || uploadBatchActive.current) return;
+    if (armed.current !== null && uploadWork.size) {
+      const skipped = armed.current;
+      armed.current = null;
+      void runUploads([...uploadWork.values()], skipped);
+      return;
+    }
+    if (!pendingUploads.length && uploads.length && !finishing.current && !uploadDraft.offered) {
+      finishing.current = true;
+      setArchiving(true);
+      void uploadDraft.currentRevision().then(revision => uploadDraft.complete(revision))
+        .then(done => {
+          if (!done) throw new Error('请核对队列草稿。');
+          setQueueEnabled(false);
+        })
+        .catch(() => setNotice({ tone: 'warning', text: '请核对上传结果，队列草稿暂未归档。' }))
+        .finally(() => setArchiving(false));
+    }
+    if (pendingUploads.length) finishing.current = false;
+  });
+  React.useEffect(() => {
+    let live = true;
+    queueMicrotask(() => { if (live) advanceQueue(); });
+    return () => { live = false; };
+  }, [queueEnabled, uploading, uploads, uploadDraft.offered]);
+
+  function retryUpload(entry: UploadEntry) {
+    if (uploading || uploadDraft.offered || queuePrefix !== currentPrefix || loading || truncated || loadError) return;
+    const file = uploadDraft.items.find(row => row.slot === entry.id)?.file;
+    if (!file && entry.operation) {
+      uploadBatchActive.current = true;
+      setUploading(true);
+      updateUpload(entry.id, { status: 'confirming' });
+      void confirmTransfer({ receipt: entry.operation, transferred: entry.transferred }).then(confirmed => {
+        if (!confirmed) throw new Error('文件尚未上传，请回到原设备继续。');
+        updateUpload(entry.id, { status: 'success', progress: 100 });
+        return refreshDirectory(queuePrefix);
+      }).catch(error => updateUpload(entry.id, { status: 'error', message: error.message }))
+        .finally(() => { uploadBatchActive.current = false; setUploading(false); });
+      return;
+    }
+    if (!file) return;
+    if (!entry.operation && isDuplicateUploadName(items, file.name)) {
+      updateUpload(entry.id, { message: '目录已有同名文件，请先核对，未覆盖原件。' }); return;
+    }
+    const work = uploadWork.get(entry.id) ?? { id: entry.id, file, prefix: queuePrefix,
+      controller: new AbortController(), receipt: uuid(entry.operation), transferred: !!entry.transferred };
+    uploadWork.set(entry.id, work);
+    void runUploads([work]);
+  }
 
   const cancelUpload = (id: string) => {
     const work = uploadWork.get(id);
     if (!work || work.transferred) return;
     work.controller.abort();
+    if (work.sent && work.receipt) {
+      updateUpload(id, { status: 'confirming', message: '正在核对停止前的上传结果' });
+      return;
+    }
     uploadWork.delete(id);
-    updateUpload(id, { status: 'cancelled', message: work.receipt ? '已停止传输' : undefined });
+    updateUpload(id, { status: 'cancelled' });
   };
 
   const openRename = (item: ResearchLibraryItem) => {
     if (!canManage) return setNotice({ tone: 'warning', text: '当前为只读模式。' });
     setTargetItem(item);
+    setResuming(false);
+    setResumeName(undefined);
     setNewName(item.name);
     setShowRenameModal(true);
   };
 
   const renameItem = async () => {
-    if (!targetItem || !newName.trim() || newName.trim() === targetItem.name) return;
+    if (!canManage || operationInProgress || !targetItem || !newName.trim() || newName.trim() === targetItem.name) return;
     const oldKey = targetItem.name;
     const newKey = newName.trim();
     const refreshMove = () => refreshDirectory(researchDirectoryParent(oldKey), [researchDirectoryParent(newKey)], oldKey.endsWith('/') ? [oldKey, newKey] : []);
     setOperationInProgress(true);
     try {
+      const revision = await rename.prepare(renameValue);
       const headers = await authHeaders();
       const response = await fetch('/api/oss?action=move', {
         method: 'POST',
@@ -612,6 +809,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         if (result.stats?.copied || result.stats?.deleted) await refreshMove();
         throw new Error(result.message || '重命名失败');
       }
+      await rename.complete(revision);
       setShowRenameModal(false);
       setNotice({ tone: 'success', text: result.message || '名称已更新。' });
       await refreshMove();
@@ -719,8 +917,9 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             <Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)} disabled={loading}><RefreshCw size={14} />刷新</Button>
             {canManage ? <>
               <Button variant="secondary" size="sm" onClick={openCreateFolder}><FolderPlus size={14} />新建文件夹</Button>
+              {!queueEnabled && <Button size="sm" variant="ghost" disabled={loading} onClick={() => setQueueEnabled(true)}>继续上传草稿</Button>}
               <input ref={fileInputRef} type="file" multiple accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx" className="hidden" onChange={(event) => void executeUpload(event)} />
-              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError) || truncated}><Upload size={14} />上传文件</Button>
+              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError) || truncated || uploadDraft.offered || archiving || !!pendingUploads.length}><Upload size={14} />上传文件</Button>
             </> : null}
           </div>
         </div>
@@ -753,14 +952,22 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         {moreError ? <span role="status">{moreError}</span> : null}
       </div> : null}
 
+      <FormDraftPanel draft={uploadDraft} />
+      {resumeFolder && <FormDraftPanel draft={folder} />}
+      {resumeMove && <FormDraftPanel draft={rename} />}
+      {resumeName && !loading && <p role="status">请在原目录核对文件，未显示时可加载更多。不会自动移动文件。</p>}
+      {queueEnabled && pendingUploads.length > 0 && queuePrefix !== currentPrefix &&
+        <Button variant="ghost" onClick={() => void loadReports(queuePrefix, true)}>返回上传目录 {queuePrefix || '根目录'}</Button>}
       {uploads.length ? <div className="mx-3 mt-3 shrink-0 rounded-md border border-slate-200 bg-white p-3 shadow-[0_1px_3px_rgba(23,32,51,0.03)] sm:mx-4">
-        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => { setUploads([]); uploadWork.clear(); }} disabled={uploading} className="text-xs text-slate-500 transition hover:text-slate-800">清除</button></div>
+        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => {
+          setUploads([]); uploadWork.clear(); uploadDraft.setItems([]); setQueueEnabled(false);
+        }} disabled={uploading || archiving} className="text-xs text-slate-500 transition hover:text-slate-800">清除</button></div>
         <div className={`grid max-h-40 gap-1.5 overflow-y-auto ${uploads.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {uploads.map((entry) => <div key={entry.id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-100 bg-slate-50/50 px-2 py-1.5 text-xs">
             {entry.status === 'success' ? <CheckCircle2 size={13} className="shrink-0 text-emerald-600" /> : entry.status === 'error' || entry.status === 'unsupported' || entry.status === 'duplicate' ? <XCircle size={13} className="shrink-0 text-rose-500" /> : <Upload size={13} className="shrink-0 text-[var(--cd-color-brand)]" />}
             <div className="min-w-0 flex-1 sm:max-w-[calc(100%_-_7rem)] sm:flex-initial"><div className="truncate font-medium text-slate-700">{entry.name}</div><div className={entry.status === 'error' ? 'text-rose-700' : 'text-slate-500'}>{entry.status === 'uploading' ? `${entry.progress}% · 正在上传` : entry.message || UPLOAD_STATUS_LABELS[entry.status]}</div></div>
             {(entry.status === 'queued' || entry.status === 'uploading') && <button type="button" aria-label={'取消上传 ' + entry.name} className="min-h-8 px-2 text-xs text-slate-600" onClick={() => cancelUpload(entry.id)}>取消</button>}
-            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading} className="min-h-8 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => { const work = uploadWork.get(entry.id); if (work) void runUploads([work]); }}>{uploadWork.get(entry.id)?.transferred ? '重试确认' : '重试'}</button>}
+            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading || (!entry.operation && !uploadDraft.items.some(file => file.slot === entry.id && file.file)) || queuePrefix !== currentPrefix || uploadDraft.offered} className="min-h-8 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => retryUpload(entry)}>{entry.transferred ? '重试确认' : '重试'}</button>}
             {entry.status === 'uploading' ? <div className="h-1 w-16 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[var(--cd-color-brand)]" style={{ width: `${entry.progress}%` }} /></div> : null}
           </div>)}
         </div>
@@ -782,9 +989,9 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
       {canManage && selectedItems.size ? <div className="shrink-0 border-t border-slate-200 bg-[#f8fafc] px-3 py-2 sm:px-4"><div className="flex items-center justify-between gap-3"><span className="text-xs text-slate-600">已选择 {selectedItems.size} 项</span><Button variant="danger" size="sm" disabled={operationInProgress} onClick={openBatchDelete}><Trash2 size={13} />删除选中</Button></div></div> : null}
 
-      <Modal isOpen={showCreateFolderModal} onClose={() => !operationInProgress && setShowCreateFolderModal(false)} title="新建文件夹"><label className="block text-xs font-medium text-slate-700">文件夹名称<Input autoFocus value={folderName} onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void createFolder()} className="mt-1.5" /></label><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowCreateFolderModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button></div></Modal>
+      <Modal isOpen={showCreateFolderModal} onClose={() => !operationInProgress && setShowCreateFolderModal(false)} title="新建文件夹"><FormDraftPanel draft={folder} /><label className="block text-xs font-medium text-slate-700">文件夹名称<Input disabled={operationInProgress} autoFocus value={folderName} onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void createFolder()} className="mt-1.5" /></label><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowCreateFolderModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button></div></Modal>
 
-      <Modal isOpen={showRenameModal} onClose={() => !operationInProgress && setShowRenameModal(false)} title="重命名或移动"><label className="block text-xs font-medium text-slate-700">目标路径<Input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void renameItem()} className="mt-1.5 font-mono" /></label><p className="mt-2 text-xs text-slate-500">修改完整云端存储路径可移动文件；服务端移动逻辑保持不变。</p><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowRenameModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void renameItem()} disabled={operationInProgress || !newName.trim() || newName.trim() === targetItem?.name}>{operationInProgress ? '处理中…' : '确认'}</Button></div></Modal>
+      <Modal isOpen={showRenameModal} onClose={() => !operationInProgress && setShowRenameModal(false)} title="重命名或移动"><FormDraftPanel draft={rename} /><label className="block text-xs font-medium text-slate-700">目标路径<Input disabled={operationInProgress} autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void renameItem()} className="mt-1.5 font-mono" /></label><p className="mt-2 text-xs text-slate-500">修改完整云端存储路径可移动文件；服务端移动逻辑保持不变。</p><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowRenameModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void renameItem()} disabled={operationInProgress || !newName.trim() || newName.trim() === targetItem?.name}>{operationInProgress ? '处理中…' : '确认'}</Button></div></Modal>
 
       <Modal isOpen={showDeleteModal} onClose={() => !operationInProgress && setShowDeleteModal(false)} title="确认删除" danger><div className="rounded-md border border-rose-200 bg-rose-50 p-3"><p className="text-xs text-rose-900">确定删除以下{targetItem?.type === 'folder' ? '文件夹' : '文件'}？</p><p className="mt-2 break-all font-mono text-xs font-semibold text-rose-700">{targetItem ? itemDisplayName(targetItem) : ''}</p>{targetItem?.type === 'folder' ? <p className="mt-2 text-xs font-medium text-rose-700">文件夹删除会递归删除其中所有对象，无法撤销。</p> : null}</div><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowDeleteModal(false)} disabled={operationInProgress}>取消</Button><Button variant="danger" size="sm" onClick={() => void deleteOne()} disabled={operationInProgress}><Trash2 size={13} />{operationInProgress ? '删除中…' : '确认删除'}</Button></div></Modal>
 

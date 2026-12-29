@@ -1,3 +1,4 @@
+import { feedbackRowId, submitFeedbackTransition, type Submission } from './feedbackSubmission';
 import { supabase } from '@/src/services/supabaseClient';
 
 export type AdminFeedbackStatus = 'open' | 'in_progress' | 'resolved' | 'wontfix' | 'duplicate';
@@ -87,11 +88,14 @@ export async function getAdminFeedbackIssues(): Promise<AdminFeedbackIssue[]> {
 }
 
 export async function adminReplyToFeedback(params: {
+  draft?: Submission;
   issueId: string;
   content: string;
   images?: string[];
   nextStatus?: AdminFeedbackStatus | null;
 }): Promise<void> {
+  if (params.draft) return submitFeedbackTransition(params.draft, params.issueId, params.content,
+    params.images ?? [], params.nextStatus ?? null, false);
   const { error } = await supabase.rpc('feedback_admin_reply', {
     p_issue_id: params.issueId,
     p_content: params.content.trim(),
@@ -112,6 +116,8 @@ export async function updateAdminFeedbackPriority(issueId: string, priority: Adm
 }
 
 export async function createAdminFeedback(input: {
+  draft?: Submission;
+  images?: string[];
   title: string;
   description: string;
   priority: AdminFeedbackPriority;
@@ -119,17 +125,26 @@ export async function createAdminFeedback(input: {
   module: string;
   createdBy: string;
 }): Promise<void> {
+  const id = await feedbackRowId(input.draft);
   const { error } = await supabase.from('admin_issues').insert({
+    ...(id && { id }),
     title: input.title.trim(),
     description: input.description.trim(),
     priority: input.priority,
     category: input.category,
     module: input.module,
-    images: [],
+    images: input.images ?? [],
     created_by: input.createdBy,
     source: 'admin',
     status: 'open',
   });
+  if (id && error?.code === '23505') {
+    const prior = await supabase.from('admin_issues').select('id,title,description,images,created_by')
+      .eq('id', id).eq('source', 'admin').single();
+    const row = prior.data;
+    if (row?.id === id && row.title === input.title.trim() && row.description === input.description.trim()
+      && row.created_by === input.createdBy && JSON.stringify(row.images) === JSON.stringify(input.images ?? [])) return;
+  }
   if (error) throw new Error(`创建问题失败：${error.message}`);
 }
 

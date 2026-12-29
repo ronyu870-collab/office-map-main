@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -86,7 +87,7 @@ async function createAssessmentGuard(req: NextRequest, role: EffectiveRequestIde
 
 /** Explicit opt-in from the settled company-name field. Only the derived
  * assessment cache is mutated, never any deal or other business record. */
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('lease-transactions/read', async function (req: NextRequest) {
   const headers = { 'Cache-Control': 'private, no-store' };
   if (req.nextUrl.searchParams.get('company_lookup') !== 'assess') {
     return NextResponse.json({ error: '无效的企业查询' }, { status: 400, headers });
@@ -121,7 +122,7 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({ error: '暂时无法安排企业匹配' }, { status: 500, headers });
   }
-}
+});
 
 export async function GET(req: NextRequest) {
   const timing = createIsolatedRequestTiming(req);
@@ -173,7 +174,7 @@ export async function GET(req: NextRequest) {
     let query = supabaseAdmin
       .from('lease_transactions_read_v1')
       .select(
-        countOnly ? 'read_id' : 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,remarks,agency_company,agency_person,quality_status',
+        countOnly ? 'read_id' : 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,lease_start_month,is_lease_start_unknown,remarks,agency_company,agency_person,quality_status',
         countOnly ? { count: 'exact', head: true } : includeCount ? { count: 'exact' } : undefined,
       );
 

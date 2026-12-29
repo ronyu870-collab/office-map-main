@@ -1,3 +1,6 @@
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { ProtectedReasonDialog } from '@/src/components/drafts/ProtectedReasonDialog';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { directEdit } from '@/src/app/update/quarterlyEditLinks';
 import * as React from 'react';
 import styles from './market.module.css';
@@ -111,9 +114,16 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   );
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [rollbackTarget, setRollbackTarget] = React.useState<string>();
   const running = React.useRef(false);
   const label = periodLabel(report.period);
   const status = state.data;
+  useDraftEntry('quarterlyRollback', target => {
+    if (!status?.published || !status.snapshotId || state.error ||
+        target.draft_id !== formDraft('quarterlyRollback', report.period.year, report.period.quarter, status.snapshotId).draftId) return false;
+    setRollbackTarget(status.snapshotId);
+    return true;
+  });
   const invalid = report.latest.filter((d) => d.values.issues.length).length;
   const warningCount = report.latest.filter((d) => d.warnings.length).length;
   const latest = new Map(report.latest.map((d) => [d.source.building_id, d]));
@@ -149,7 +159,10 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   };
 
   async function apply(body: PublishAction) {
-    if (running.current) return;
+    if (running.current) {
+      if (body.action === 'rollback') throw new Error('请等待当前操作完成。');
+      return;
+    }
     running.current = true;
     setBusy(true);
     setError('');
@@ -158,6 +171,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
       clearMapReadCache();
       refresh();
     } catch (e) {
+      if (body.action === 'rollback') throw e;
       setError(e instanceof Error ? e.message : '操作未确认，请刷新后核对');
     } finally {
       running.current = false;
@@ -181,10 +195,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
 
   function rollback() {
     if (!snapshotId) return;
-    const reason = window
-      .prompt('将整季恢复至 ' + label + ' 发布前的快照，包括撤销本次发布后的勘误。请填写回滚原因。')
-      ?.trim();
-    if (reason) void apply({ action: 'rollback', snapshotId, reason });
+    setRollbackTarget(snapshotId);
   }
 
   function patch(rows: typeof pending) {
@@ -197,6 +208,15 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
 
   return (
     <div className="mb-4 space-y-3 text-sm">
+      {rollbackTarget && <ProtectedReasonDialog key={rollbackTarget}
+        form={formDraft('quarterlyRollback', report.period.year, report.period.quarter, rollbackTarget)}
+        title="整季回滚" label="回滚原因" confirmLabel="确认回滚" onClose={() => setRollbackTarget(undefined)}
+        onConfirm={async reason => {
+          if (rollbackTarget !== snapshotId || !published) throw new Error('发布快照已变化，请重新核对。');
+          await apply({ action: 'rollback', snapshotId, reason });
+        }}>
+        <p>将 {label} 恢复至发布前的快照，发布后的勘误也会撤销。</p>
+      </ProtectedReasonDialog>}
       {pending.length > 0 && (
         <div className="rounded-[13px] border border-[#f5d89e] bg-[#fffbf2] px-5 py-3.5 text-[#7a4405]">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2">

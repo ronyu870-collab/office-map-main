@@ -1,11 +1,10 @@
+import { leaseDraftDate, leaseDraftValues, parseLeaseDraft } from '@/src/app/lease-submission/leaseDraftShape';
 import { supabase } from './supabaseClient';
 
 export interface LeaseTransactionDraftSnapshot {
   version: 1;
   values: Record<string, unknown>;
   ui: {
-    isCustomSubIndustry: boolean;
-    customSubIndustryText: string;
     isOnBehalf: boolean;
     behalfUserId: string;
     manualBuilding: boolean;
@@ -43,8 +42,8 @@ export async function getLeaseTransactionDraft(userId: string): Promise<LeaseTra
   if (error) throw new Error(`读取租赁成交草稿失败: ${error.message}`);
   if (!data) return null;
 
-  const draft = data.draft_data as LeaseTransactionDraftSnapshot | null;
-  if (!draft || draft.version !== 1 || !draft.values || !draft.ui) return null;
+  const draft = parseLeaseDraft(data.draft_data);
+  if (!draft || !leaseDraftDate(data.updated_at)) throw new Error('旧版租赁草稿格式不完整，原稿已保留。');
   return { draft, updatedAt: data.updated_at };
 }
 
@@ -60,9 +59,13 @@ export function readLeaseRecovery(userId: string, recordId?: string): LocalRecov
     const raw = sessionStorage.getItem(recoveryKey(userId, recordId));
     if (!raw) return null;
     const value = JSON.parse(raw);
-    if (value?.draft?.version !== 1 || !value.draft.values || !value.draft.ui ||
-      !(value.updatedAt === null || typeof value.updatedAt === 'string')) return null;
-    return value;
+    const draft = parseLeaseDraft(value?.draft);
+    if (!draft || !(value.updatedAt === null || leaseDraftDate(value.updatedAt)) ||
+      (value.saved !== undefined && typeof value.saved !== 'boolean')) return null;
+    const baseline = value.baseline == null ? undefined : leaseDraftValues(value.baseline);
+    if (baseline === null || (value.uiBaseline != null &&
+      !parseLeaseDraft({ version: 1, values: {}, ui: value.uiBaseline }))) return null;
+    return { draft, baseline, updatedAt: value.updatedAt, saved: value.saved, uiBaseline: value.uiBaseline };
   } catch { return null; }
 }
 
@@ -90,6 +93,7 @@ export async function saveLeaseTransactionDraft(
   const { data, error } = await write.select('updated_at').maybeSingle();
   if (error && error.code !== '23505') throw new Error(`保存租赁成交草稿失败: ${error.message}`);
   if (!data || error) throw new Error('云端草稿已在其他窗口变更。可继续提交当前成交，或放弃本次修改后重新打开云端草稿。');
+  if (!leaseDraftDate(data.updated_at)) throw new Error('未收到有效的草稿保存回执。');
   return data.updated_at;
 }
 

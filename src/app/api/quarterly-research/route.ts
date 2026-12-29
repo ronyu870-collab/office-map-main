@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
@@ -41,5 +42,5 @@ async function serve(request: NextRequest, head = false) {
     return reject('暂时无法读取报告，请稍后重试', 503);
   }
 }
-export async function GET(request: NextRequest) { return serve(request); }
+export const GET = withAuditOutcome('quarterly-research', async function (request: NextRequest) { return serve(request); });
 export async function HEAD(request: NextRequest) { return serve(request, true); }

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { resolvePermissionContext } from '@/src/lib/permissions/server';
 import { configClient } from '@/src/lib/system-config/service';
@@ -60,7 +61,7 @@ export async function GET(request: Request) {
   }
 }
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('company-registry', async function (request: Request) {
   const token = tokenFrom(request);
   if (!token) return handleError(new Error('QUERY_UNAUTHENTICATED'));
   if (request.headers.has(IMPERSONATION_REQUEST_HEADER) || !isQuerySameOrigin(request))
@@ -122,4 +123,4 @@ export async function POST(request: Request) {
     if (error instanceof SyntaxError) return reply({ message: '请核对企业名称或税号。' }, 400);
     return handleError(error);
   }
-}
+});

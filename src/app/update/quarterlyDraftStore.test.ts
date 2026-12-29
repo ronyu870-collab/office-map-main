@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  QuarterlyDraftStore, InvalidDraftPayloadError, draftCacheKey, hasConfirmedDraftPeriod, unpackDraft, packDraft, type DraftIdentity, type DraftPayload,
+  QuarterlyDraftStore, InvalidDraftPayloadError, draftCacheKey, hasConfirmedDraftPeriod, unpackDraft, packDraft, recoverQuarterlyPayload, type DraftIdentity, type DraftPayload,
   type DraftStorage, type DraftTransport, type RemoteDraft,
 } from './quarterlyDraftStore';
 
@@ -362,6 +362,63 @@ describe('QuarterlyDraftStore recovery and concurrency', () => {
     expect(storage.setItem).not.toHaveBeenCalledWith(draftCacheKey(identity), expect.any(String));
   });
 
+  it.each([null, {}, { old: 'unknown' }, { regular: ['bad'] }, { future: {}, regular: 0 },
+    { regular: { 甲: 'text' } }, { future: { 甲: false } }, { regular: {}, acknowledgedOverrideIds: [] },
+    { regular: { 甲: { qRemark: { invalid: true } } } }])('拒绝损坏的恢复内容，不能当作空白或伪造行 %#', raw => {
+    expect(() => recoverQuarterlyPayload(raw)).toThrow(InvalidDraftPayloadError);
+  });
+
+  it.each(['regular', 'future'] as const)('兼容旧版单侧 %s 的本机副本与云端稀疏删除标记', kind => {
+    const { storage } = memoryStorage();
+    const rows = { 甲: { qQuote: 0, qRemark: '保留' } };
+    const full = { regular: {}, future: {}, [kind]: rows };
+    cache(storage, true, Date.now(), { payload: { [kind]: rows }, updatedAt: { invalid: true } });
+    expect(new QuarterlyDraftStore(identity, transport(), storage).getSnapshot()).toMatchObject({
+      dirty: true, payload: full, updatedAt: null,
+    });
+    expect(recoverQuarterlyPayload({ [kind]: { 甲: { ...rows.甲, qOwner: null }, 乙: null },
+      acknowledgedOverrideIds: { 甲: '确认', 乙: null } })).toEqual({ ...full, acknowledgedOverrideIds: { 甲: '确认' } });
+  });
+
+  it('禁用本机存储时空白编辑区仍可恢复，有输入后拒绝覆盖', async () => {
+    const store = new QuarterlyDraftStore(identity, transport(), null);
+    await store.load();
+    expect(store.replaceFromFormal(payload('首份'))).toBe(true);
+    edit(store, '最新输入');
+    expect(store.replaceFromFormal(payload('后到的旧稿'))).toBe(false);
+    expect(store.getSnapshot().payload).toEqual(payload('最新输入'));
+  });
+
+  it('单分类清理不能清掉其他窗口后来暂存的唯一副本', async () => {
+    const { storage } = memoryStorage();
+    const first = new QuarterlyDraftStore(identity, transport(), storage);
+    await first.load();
+    const second = new QuarterlyDraftStore(identity, transport(), storage);
+    edit(second, '新输入');
+    expect(first.clearAcknowledgedLocalCopy()).toBe(false);
+    expect(new QuarterlyDraftStore(identity, transport(), storage).getSnapshot()).toMatchObject({
+      dirty: true, payload: payload('新输入'),
+    });
+  });
+
+  it.each([true, false])('存储不可用，保存回执丢失后核对重排的 JSONB，内容一致 %s', async same => {
+    const api = transport();
+    const store = new QuarterlyDraftStore(identity, api, null);
+    await store.load();
+    store.edit('regular', '甲', 'qQuote', '100');
+    store.edit('regular', '甲', 'qFace', '90');
+    store.acknowledgeOverride('regular', '甲', '已核对');
+    api.save.mockRejectedValueOnce(new Error('回执丢失'));
+    api.read.mockResolvedValueOnce({ ...remote(''), payload: {
+      acknowledgedOverrideIds: { 甲: '已核对' }, future: {},
+      regular: { 甲: { qFace: same ? '90' : '89', qQuote: '100' } },
+    } });
+    expect(await store.flush()).toBe(same);
+    expect(Boolean(store.getSnapshot().conflict)).toBe(!same);
+    expect(store.getSnapshot().payload.regular.甲.qFace).toBe('90');
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
   it('does not clear unsynced work on cleanup', () => {
     const { storage } = memoryStorage(); const store = new QuarterlyDraftStore(identity, transport(), storage);
     edit(store, 'unsynced'); expect(store.clearAcknowledgedLocalCopy()).toBe(false);
@@ -496,7 +553,7 @@ describe('QuarterlyDraftStore recovery and concurrency', () => {
 
 describe('malformed draft quarantine', () => {
   const malformed = { 'synthetic-building': null, __quarterly_meta__: { version: 2, revision: 0 } };
-  it('retains raw remote JSON and local edits, blocks every write path, and recovers after explicit valid reload', async () => {
+  it('preserves raw invalid remote JSON while allowing separate local editing and safe reload', async () => {
     const { storage } = memoryStorage(); const api = transport();
     const store = new QuarterlyDraftStore(identity, api, storage);
     await store.load(); edit(store, 'local retained');
@@ -505,17 +562,17 @@ describe('malformed draft quarantine', () => {
     await store.load();
     expect(store.getSnapshot()).toMatchObject({ loaded: false, dirty: true, quarantined: { raw: malformed }, payload: payload('local retained') });
     expect(storage.getItem(draftCacheKey(identity))).toBe(cached);
-    edit(store, 'must not replace');
+    edit(store, 'new independent edit');
     expect(store.replaceFromFormal(payload('must not restore'))).toBe(false);
     expect(await store.flush()).toBe(false);
     expect(await store.resolveConflict('remote')).toBe(false);
     expect(api.save).not.toHaveBeenCalled();
-    expect(store.getSnapshot().payload).toEqual(payload('local retained'));
+    expect(store.getSnapshot().payload).toEqual(payload('new independent edit'));
     expect(JSON.parse(JSON.stringify(store.getSnapshot())).quarantined.raw).toEqual(malformed);
     api.read.mockResolvedValue(null); await store.load();
     expect(store.getSnapshot().quarantined).toBeUndefined();
     expect(await store.flush()).toBe(true);
-    expect(api.save).toHaveBeenCalledExactlyOnceWith(payload('local retained'), 0);
+    expect(api.save).toHaveBeenCalledExactlyOnceWith(payload('new independent edit'), 0);
   });
   it('quarantines malformed failed-save readback and stops subsequent retries', async () => {
     const api = transport(); const store = new QuarterlyDraftStore(identity, api, memoryStorage().storage);

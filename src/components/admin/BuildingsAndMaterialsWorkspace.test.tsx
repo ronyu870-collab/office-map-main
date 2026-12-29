@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { buildingReceipt } from './buildings/identity'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SWRConfig } from 'swr'
@@ -448,4 +450,46 @@ it('does not claim automatic retention when a name was already present or a save
   expect(buildingReceipt(prior)).toBe('楼宇已更名为「新楼」，原名称「旧楼」已在曾用名中。')
   expect(buildingReceipt({ ...prior, renamed_from: null })).toBe('档案已保存')
   expect(buildingReceipt({ ...prior, former_names: [] })).toBe('楼宇已更名为「新楼」。')
+})
+
+it('打开知识台账不读私稿，编辑时恢复关联原件的十万字 Markdown 和版本', async () => {
+  const ws = formHarness()
+  const body = ('楼宇资料正文\n').repeat(14285).padEnd(100000, '甲')
+  try {
+    ws.seed(formDraft('knowledge', material.id, 'edit'), {
+      content: body, filename: material.markdown_filename, building_id: material.building_id,
+      base: material.revision, bodySlot: '', originalSlot: '', originals: [],
+    })
+    const page = workspace('library')
+    const edit = await screen.findByText('查看与编辑')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(edit)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect((await screen.findByDisplayValue(body, { normalizer: text => text })).tagName).toBe('TEXTAREA')
+    expect(mock.fetch.mock.calls.filter(([, options]) => !!options?.body)).toHaveLength(0)
+    page.unmount()
+  } finally { ws.restore() }
+})
+
+
+it('楼宇实景照片按楼宇编号找回，未点击继续上传不写入正式照片库', async () => {
+  const ws = formHarness()
+  try {
+    const { BuildingMedia } = await import('./buildings/BuildingMedia')
+    const { draftOriginal, sourceMetadata } = await import('@/src/hooks/useFileFormDraft')
+    const { draftStore } = await import('@/src/lib/drafts/localStore')
+    const photo = new File(['test-photo'], '楼宇实景.png', { type: 'image/png' })
+    const original = draftOriginal(photo)
+    vi.spyOn(draftStore, 'original').mockImplementation(async (_owner, slot) => slot === original.slot ? photo : undefined)
+    ws.seed(formDraft('buildingMedia', 'stock'), { buildingId: 'stock', originals: [sourceMetadata(original)] })
+    const view = render(<SWRConfig value={{ provider: () => new Map() }}><BuildingMedia id="stock" /></SWRConfig>)
+    const resume = await screen.findByRole('button', { name: '找回未上传照片' })
+    expect(ws.actions).toEqual([])
+    fireEvent.click(resume)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText('楼宇实景.png')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: '继续上传照片' })).toBeEnabled())
+    expect(mock.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+    view.unmount()
+  } finally { ws.restore() }
 })

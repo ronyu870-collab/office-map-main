@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
@@ -83,6 +87,31 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   const toggleButtonRef = useRef<HTMLButtonElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   const draftSegmentsRef = useRef<MarketSegment[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [segments, setSegments] = useState<MarketSegment[]>([]);
+  const [restored, setRestored] = useState(0);
+  // Keep one editor for the compact and full-screen views. Only the selected
+  // reply ID is saved, never someone else's message or the member directory.
+  useDraftEntry('communication', target => {
+    if (isImpersonating || loading || target.parts[0] !== 'market') return false;
+    setFullscreen(true);
+    setEditing(true);
+    return true;
+  });
+  const draft = useFormDraft({
+    form: formDraft('communication', 'market'), enabled: editing && !isImpersonating,
+    value: { segments, replyToId }, dirty: !!segments.length || replyToId !== null,
+    onRecover: value => {
+      const recovered = value.segments.length ? normalizeMarketSegments(value.segments, true) : [];
+      if (!recovered) throw new Error('消息格式已变化，请从草稿历史核对原文。');
+      draftSegmentsRef.current = recovered;
+      setSegments(recovered); setRestored(n => n + 1);
+      const canReply = value.replyToId == null || messages.some(message => message.id === value.replyToId);
+      setReplyToId(canReply ? value.replyToId : null);
+      setSendError(!canReply ? '原消息已不在当前列表，请重新选择回复对象。'
+        : recovered.length > 100 || segmentText(recovered).length > 2000 ? '已恢复完整内容，请精简后再发送。' : null);
+    },
+  });
   const fullscreenRef = useRef(false);
   const historyEntryRef = useRef(false);
   const wasFullscreenRef = useRef(false);
@@ -114,7 +143,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     // Keep initial/realtime updates inside the board; scrollIntoView also scrolls the homepage.
     const viewport = messagesViewportRef.current;
-    viewport?.scrollTo({ top: viewport.scrollHeight, behavior });
+    viewport?.scrollTo?.({ top: viewport.scrollHeight, behavior });
     isNearBottomRef.current = true;
     setHasNewMessages(false);
   }, []);
@@ -296,12 +325,13 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
 
   const handleSendMessage = async (segments: MarketSegment[]): Promise<boolean> => {
     const msgContent = segmentText(segments);
-    if (!msgContent.trim() || sendingRef.current) return false;
+    if (!msgContent.trim() || sendingRef.current || draft.offered || draft.busy) return false;
     sendingRef.current = true;
     setSending(true);
     setSendError(null);
 
     try {
+      const revision = await draft.prepare({ segments, replyToId });
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error('登录状态已失效，请重新登录');
       const result = await fetch('/api/communication', {
@@ -317,7 +347,9 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
         const body = await result.json().catch(() => ({}));
         throw new Error(typeof body.error === 'string' ? body.error : '发送失败');
       }
+      await draft.complete(revision);
       if (mountedRef.current) {
+        draftSegmentsRef.current = []; setSegments([]); setEditing(false);
         setReplyToId(null);
         void refreshMentions();
       }
@@ -456,7 +488,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
                 </p>
                 {!isImpersonating && (
                   <button type="button" onClick={() => {
-                    setReplyToId(msg.id);
+                    setEditing(true); setReplyToId(msg.id);
                     // Replies need their context and optional rich tools in the full editor.
                     if (!fullscreenRef.current) openFullscreen();
                   }}
@@ -491,6 +523,9 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
           <CommunicationComposer
             onSend={handleSendMessage}
             draftRef={draftSegmentsRef}
+            draftStatus={<FormDraftPanel draft={draft} />} restored={restored}
+            onStart={() => setEditing(true)} onDraftChange={next => { setEditing(true); setSegments(next); }}
+            blocked={draft.offered || draft.busy}
             compact={!fullscreen}
             sending={sending}
             sendError={sendError}

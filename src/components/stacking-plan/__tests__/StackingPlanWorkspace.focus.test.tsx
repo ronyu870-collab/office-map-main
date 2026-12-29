@@ -1,3 +1,12 @@
+import * as workbook from '@/src/hooks/useDraftWorkbook';
+import { draftStore } from '@/src/lib/drafts/localStore';
+import { DraftError } from '@/src/lib/drafts/api';
+import * as attachments from '@/src/hooks/useDraftAttachments';
+import { draftIdentity, draftKey } from '@/src/lib/drafts/identity';
+import { buildStackingImportTemplate } from '@/src/lib/stacking-plan/initializationExcel';
+import { workbookBytes } from '@/src/lib/excel';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { StackingPlanInitialization } from '../StackingPlanInitialization';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postcss from 'postcss';
@@ -380,3 +389,129 @@ vi.mock('@/src/lib/system-config/client', async original => ({
   usePermissionContext: () => adminPermissions,
 }));
 import { adminPermissions } from '@/src/lib/permissions/testing';
+
+describe('叠楼图私人草稿', () => {
+  let workspace: ReturnType<typeof formHarness>;
+  beforeEach(() => { workspace = formHarness(); });
+  afterEach(() => workspace.restore());
+
+  it('仅在编辑单元时读取草稿，保存前的备注与租金阶段都能重开并核对新版', async () => {
+    const open = async () => {
+      const view = render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+      fireEvent.click(await screen.findByRole('button', { name: /奥迪/ }));
+      return view;
+    };
+    const first = await open();
+    expect(workspace.request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /编辑信息/ }));
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: '续租待确认' } });
+    fireEvent.click(screen.getByText('添加租金阶段'));
+    fireEvent.change(screen.getByLabelText('月租金（元/㎡）'), { target: { value: '327' } });
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+    expect(workspace.first()).toMatchObject({
+      module: 'stacking-plan', draft_id: 'unit:' + BUILDING_ID + ':' + unitA,
+      data: { form: { revision: 1, edit: { notes: '续租待确认', steps: [{ face_rent_monthly: '327' }] } } },
+    });
+    first.unmount();
+    const latest = { ...fixture, spaces: fixture.spaces.map(space => ({ ...space, revision: 2 })) };
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => latest } as Response);
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /编辑信息/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText('备注')).toHaveValue('续租待确认');
+    expect(screen.getByLabelText('月租金（元/㎡）')).toHaveValue('327');
+    expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '已核对，保留我的修改' }));
+    expect(screen.getByRole('button', { name: '保存修改' })).toBeEnabled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('楼座初始化在确认前保护未完成的楼层范围', async () => {
+    const save = vi.fn();
+    const open = () => render(<StackingPlanInitialization buildingId={BUILDING_ID} mode="tower"
+      existing={{ towers: [], floors: [], spaces: [] }} onClose={vi.fn()} onSave={save} onSaved={vi.fn()} />);
+    const first = open();
+    fireEvent.change(screen.getByLabelText('楼座名称'), { target: { value: '东座' } });
+    fireEvent.change(screen.getByLabelText('起始楼层'), { target: { value: 'B2' } });
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+    expect(workspace.first().draft_id).toBe('setup:' + BUILDING_ID + ':tower');
+    first.unmount();
+    open();
+    fireEvent.click(await screen.findByText('继续编辑'));
+    expect(screen.getByLabelText('楼座名称')).toHaveValue('东座');
+    expect(screen.getByLabelText('起始楼层')).toHaveValue('B2');
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+it('叠楼图原件上传后、预览完成前关闭，重开能重新解析且误选文件不清空预览', async () => {
+  const workspace = formHarness();
+  try {
+    const book = buildStackingImportTemplate();
+    book.worksheets[0].getRow(2).values = ['合成楼座', 'B2', null, '01', 123.5, '空置'];
+    const bytes = await workbookBytes(book);
+    const file = new File([new Uint8Array(bytes)], '楼座原件.xlsx');
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+    const load = vi.fn(async () => file);
+    vi.spyOn(workbook, 'useDraftWorkbook').mockReturnValue({
+      load, failed: false, pending: false, retry: vi.fn(), waitLocal: vi.fn(),
+      notice: '', blocked: false, rejected: false, current: () => true, assertAllowed: vi.fn(),
+    });
+    const identity = draftIdentity(workspace.owner, 'stacking-plan', 'setup:' + BUILDING_ID + ':import');
+    workspace.remote.set(draftKey(identity), {
+      ...identity, id: crypto.randomUUID(), version: 1, updated_at: new Date().toISOString(), status: 'active',
+      conflicts: [], files: [], conflict_count: 0, data: { form: {
+        fields: { tower: '', start: '', end: '', area: '', skip: '' }, rows: [], filename: file.name, source: workbook.workbookSource(file),
+      } },
+    });
+    render(<StackingPlanInitialization buildingId={BUILDING_ID} mode="import"
+      existing={{ towers: [], floors: [], spaces: [] }} onClose={vi.fn()} onSave={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(await screen.findByText('继续编辑'));
+    // jsdom does not implement dialog.showModal(). Model its open and close state.
+    const dialog = screen.getByText('重新解析原件').closest('dialog')!;
+    dialog.close = () => { dialog.open = false; };
+    dialog.open = true;
+    fireEvent.click(screen.getByText('重新解析原件'));
+    expect(await screen.findByText('1 行可导入')).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('选择楼层导入文件'), { target: { files: [new File(['a'], '误选.csv')] } });
+    expect(screen.getByText('楼座原件.xlsx')).toBeVisible();
+    expect(screen.getByText('1 行可导入')).toBeVisible();
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it.each(['500', 'timeout', 'quota', 'attachment'] as const)(
+  '叠楼导入原件 %s 不拦截已校验的楼层与单元', async fault => {
+    const workspace = formHarness();
+    try {
+      if (fault === '500' || fault === 'quota') workspace.request.mockRejectedValue(new DraftError('offline', 500));
+      if (fault === 'timeout') workspace.request.mockImplementation(() => new Promise(() => {}));
+      if (fault === 'quota') {
+        vi.spyOn(draftStore, 'original').mockRejectedValue(new DOMException('denied', 'SecurityError'));
+        vi.spyOn(draftStore, 'mutate').mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
+      }
+      const upload = vi.fn(() => new Promise<never>(() => {}));
+      vi.spyOn(attachments, 'useDraftAttachments').mockReturnValue({ upload, state: 'idle' });
+      const book = buildStackingImportTemplate();
+      book.worksheets[0].getRow(2).values = ['合成楼座', 'B2', null, '01', 123.5, '空置'];
+      const bytes = await workbookBytes(book);
+      const file = new File([new Uint8Array(bytes)], '批量导入.xlsx');
+      Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+      const save = vi.fn(async () => ({ towers: 1, floors: 1, spaces: 1 }));
+      const saved = vi.fn();
+      render(<StackingPlanInitialization buildingId={BUILDING_ID} mode="import"
+        existing={{ towers: [], floors: [], spaces: [] }} onClose={vi.fn()} onSave={save} onSaved={saved} />);
+      const picker = screen.getByLabelText('选择楼层导入文件');
+      const dialog = picker.closest('dialog')!;
+      dialog.close = () => { dialog.open = false; };
+      dialog.open = true;
+      fireEvent.change(picker, { target: { files: [file] } });
+      const button = await screen.findByText('导入 1 行');
+      if (fault === 'attachment') await waitFor(() => expect(upload).toHaveBeenCalledOnce(), { timeout: 4500 });
+      await waitFor(() => expect(button).toBeEnabled(), { timeout: 1800 });
+      fireEvent.click(button);
+      await waitFor(() => expect(saved).toHaveBeenCalledOnce(), { timeout: 2500 });
+      expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'import_units',
+        rows: [expect.objectContaining({ tower: '合成楼座', level: -2, unit: '01', area: 123.5 })] }));
+    } finally { cleanup(); workspace.restore(); }
+  });

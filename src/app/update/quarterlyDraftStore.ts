@@ -36,7 +36,11 @@ export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
 const EMPTY = (): DraftPayload => ({ regular: {}, future: {} });
 const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const LOCAL_SAVE_FAILED = '浏览器暂存失败，请先保存草稿或导出备份。';
-export const payloadEqual = (a: DraftPayload, b: DraftPayload) => JSON.stringify(a) === JSON.stringify(b);
+// PostgreSQL jsonb can return object fields in a different order after a lost
+// save reply. Compare every nested value without relying on insertion order.
+const orderedPayload = (payload: DraftPayload) => JSON.stringify(payload, (_, value: unknown) =>
+  isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+export const payloadEqual = (a: DraftPayload, b: DraftPayload) => orderedPayload(a) === orderedPayload(b);
 export const draftCacheKey = (id: DraftIdentity) => `quarterly-draft:v1:${encodeURIComponent(id.userId)}:${id.year}:Q${id.quarter}:${id.tab}`;
 
 export function hasConfirmedDraftPeriod(value: unknown, revision: number, year: number, quarter: number): boolean {
@@ -80,10 +84,44 @@ export function unpackDraft(value: unknown): DraftPayload {
   if (!validRows(regular) || !validRows(future)) throw new InvalidDraftPayloadError(value);
   return { ...(acknowledgedOverrideIds && { acknowledgedOverrideIds }), regular: regular as DraftPayload['regular'], future: future as DraftPayload['future'] };
 }
+// Sparse workspace patches use null to mark a removed row or field. Reuse the
+// same payload validator as legacy storage before an explicit recovery.
+export function recoverQuarterlyPayload(payload: unknown): DraftPayload {
+  if (!isRecord(payload) || (!isRecord(payload.regular) && !isRecord(payload.future))) throw new InvalidDraftPayloadError(payload);
+  // One side of a sparse document may be absent. Distinguish null deletion
+  // markers from malformed arrays, scalar rows and unknown containers.
+  const rows = (source: unknown) => {
+    if (source == null) return {};
+    if (!isRecord(source)) throw new InvalidDraftPayloadError(payload);
+    return Object.fromEntries(Object.entries(source).flatMap(([id, row]) => {
+      if (row == null) return [];
+      if (!isRecord(row)) throw new InvalidDraftPayloadError(payload);
+      const fields = Object.entries(row).filter(([, value]) => value != null);
+      return fields.length ? [[id, Object.fromEntries(fields)]] : [];
+    }));
+  };
+  const acknowledgements = payload.acknowledgedOverrideIds;
+  if (acknowledgements != null && !isRecord(acknowledgements)) throw new InvalidDraftPayloadError(payload);
+  return unpackDraft({
+    ...rows(payload.regular), __futureSupply__: rows(payload.future),
+    __acknowledgedOverrideIds__: acknowledgements == null ? undefined : Object.fromEntries(
+      Object.entries(acknowledgements).filter(([, value]) => value != null)),
+  });
+}
+
 export const packDraft = (payload: DraftPayload) => ({ ...payload.regular, __futureSupply__: payload.future,
   ...(payload.acknowledgedOverrideIds && { __acknowledgedOverrideIds__: payload.acknowledgedOverrideIds }) });
 
 /** One controller per account/quarter/category. No auth tokens are persisted. */
+async function draftIO<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('草稿暂时不可用')), 3500);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class QuarterlyDraftStore {
   private snapshot: DraftSnapshot = { payload: EMPTY(), revision: 0, dirty: false, loaded: false, saving: false, conflict: null, remoteMissing: false, historical: null, error: null, localError: null, locallyPersisted: false, updatedAt: null, retryCount: 0 };
   private listeners = new Set<() => void>();
@@ -104,7 +142,15 @@ export class QuarterlyDraftStore {
       this.lastPersisted = raw ?? null;
       if (raw) {
         const cached = JSON.parse(raw) as CachedDraft;
-        if (cached.version !== 1 || draftCacheKey(cached.identity) !== this.key || !validAcknowledgements(cached.payload?.acknowledgedOverrideIds) || !validRows(cached.payload?.regular) || !validRows(cached.payload?.future) || !Number.isSafeInteger(cached.revision)) throw new Error('invalid_cache');
+        if (cached.version !== 1 || draftCacheKey(cached.identity) !== this.key
+          || !isRecord(cached.payload) || (!isRecord(cached.payload.regular) && !isRecord(cached.payload.future))
+          || !validAcknowledgements(cached.payload.acknowledgedOverrideIds)
+          || !validRows(cached.payload.regular ?? {}) || !validRows(cached.payload.future ?? {})
+          || !Number.isSafeInteger(cached.revision) || cached.revision < 0
+          || typeof cached.dirty !== 'boolean' || !Number.isFinite(cached.cachedAt)) throw new Error('invalid_cache');
+        cached.payload.regular ??= {};
+        cached.payload.future ??= {};
+        if (typeof cached.updatedAt !== 'string' || !Number.isFinite(Date.parse(cached.updatedAt))) cached.updatedAt = null;
         // Only acknowledged copies expire. Unsynced work never expires silently.
         if (!cached.dirty && Date.now() - cached.cachedAt > 30 * 86400_000) storage?.removeItem(this.key);
         else this.snapshot = { ...this.snapshot, payload: cached.payload, revision: cached.revision, dirty: cached.dirty, locallyPersisted: true, updatedAt: cached.updatedAt };
@@ -123,7 +169,7 @@ export class QuarterlyDraftStore {
   }
   private quarantine(error: unknown): boolean {
     if (!(error instanceof InvalidDraftPayloadError)) return false;
-    this.publish({ loaded: false, saving: false, quarantined: { raw: error.raw }, error: '云端草稿格式异常，原始内容已隔离保留；请导出并联系管理员，修复后重试读取。' });
+    this.publish({ loaded: false, saving: false, quarantined: { raw: error.raw }, error: '云端草稿格式异常，原稿已隔离。可继续填写和提交，原稿可在历史记录中导出。' });
     return true;
   }
   private persist() {
@@ -170,7 +216,6 @@ export class QuarterlyDraftStore {
   }
 
   acknowledgeMasterEdits(kind: 'regular' | 'future', rows: Record<string, unknown>[]) {
-    if (this.snapshot.quarantined) return false;
     // A newer edit made while the receipt was pending must survive.
     const cells = rows.flatMap(row => {
       const id = String(kind === 'regular' ? row.building_id : row.future_supply_id);
@@ -189,7 +234,9 @@ export class QuarterlyDraftStore {
   }
 
   editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: QuarterlyDraftRow[string]; legacyId?: string }>) {
-    if (this.snapshot.quarantined || !cells.length) return;
+    // The quarantined source remains immutable. Current-period cells live in
+    // the independent working copy and are never flushed into that source.
+    if (!cells.length) return;
     const next = { ...this.snapshot.payload, regular: { ...this.snapshot.payload.regular }, future: { ...this.snapshot.payload.future } };
     for (const { kind, id, field, value, legacyId } of cells) {
       const rows = next[kind];
@@ -204,13 +251,16 @@ export class QuarterlyDraftStore {
     this.persist();
   }
   acknowledgeOverride(kind: 'regular' | 'future', id: string, overrideId: string, replacement?: QuarterlyDraftRow, legacyId?: string) {
-    if (this.snapshot.quarantined || this.snapshot.conflict || this.snapshot.remoteMissing || !overrideId) return false;
+    if (this.snapshot.conflict || this.snapshot.remoteMissing || !overrideId) return false;
     const payload = copy(this.snapshot.payload);
     payload.acknowledgedOverrideIds = { ...payload.acknowledgedOverrideIds, [id]: overrideId };
     if (replacement) {
-      payload[kind][id] = replacement;
+      // An empty working row can take the reviewed formal record without
+      // overwriting any input. Never replace existing work without a backup.
+      const existing = payload[kind][id] ?? (legacyId ? payload[kind][legacyId] : undefined);
+      if (existing && !this.preserveVersion('before-formal-restore', this.snapshot.payload)) return false;
+      payload[kind][id] = copy(replacement);
       if (legacyId && legacyId !== id) delete payload[kind][legacyId];
-      return this.replaceFromFormal(payload);
     }
     this.editVersion++;
     this.publish({ payload, dirty:true, locallyPersisted:false });
@@ -219,7 +269,8 @@ export class QuarterlyDraftStore {
   }
   replaceFromFormal(payload: DraftPayload) {
     if (this.snapshot.quarantined) return false;
-    if (!this.preserveVersion('before-formal-restore', this.snapshot.payload)) return false;
+    if ((this.snapshot.dirty || !payloadEqual(this.snapshot.payload, EMPTY()))
+      && !this.preserveVersion('before-formal-restore', this.snapshot.payload)) return false;
     this.editVersion++;
     this.publish({ payload: copy(payload), dirty: true, locallyPersisted: false });
     this.persist();
@@ -231,7 +282,7 @@ export class QuarterlyDraftStore {
     const generation = ++this.generation;
     this.loading = (async () => {
       try {
-        const remote = await this.transport.read();
+        const remote = await draftIO(this.transport.read());
         if (generation !== this.generation) return;
         if (remote && (!Number.isSafeInteger(remote.revision) || remote.revision < 0 || !Number.isFinite(Date.parse(remote.updatedAt)))) throw new Error('invalid_remote_revision');
         this.publish({ quarantined: undefined });
@@ -288,7 +339,7 @@ export class QuarterlyDraftStore {
       const expectedRevision = this.snapshot.revision;
       this.publish({ saving: true, error: null });
       try {
-        const ack = await this.transport.save(payload, expectedRevision);
+        const ack = await draftIO(this.transport.save(payload, expectedRevision));
         if (!Number.isSafeInteger(ack.revision) || ack.revision !== expectedRevision + 1 || !Number.isFinite(Date.parse(ack.updatedAt))) throw new Error('invalid_draft_ack');
         this.publish({ revision: ack.revision, updatedAt: ack.updatedAt, dirty: this.editVersion !== version, retryCount: 0 });
         this.persist();
@@ -296,7 +347,7 @@ export class QuarterlyDraftStore {
         // A response may have been lost after commit. Read back before any retry;
         // never replace another writer's payload using a guessed revision.
         try {
-          const remote = await this.transport.read();
+          const remote = await draftIO(this.transport.read());
           if (remote && Number.isSafeInteger(remote.revision) && remote.revision > expectedRevision && isCurrentDraft(remote, this.identity) && payloadEqual(remote.payload, payload)) {
             this.publish({ revision: remote.revision, updatedAt: remote.updatedAt, dirty: this.editVersion !== version, retryCount: 0 });
             this.persist();
@@ -321,7 +372,7 @@ export class QuarterlyDraftStore {
     const previouslyShown = this.snapshot.conflict;
     if (this.snapshot.quarantined || (!previouslyShown && !this.snapshot.remoteMissing)) return false;
     let remote: RemoteDraft | null;
-    try { remote = await this.transport.read(); } catch (error) { this.quarantine(error); return false; }
+    try { remote = await draftIO(this.transport.read()); } catch (error) { this.quarantine(error); return false; }
     if (this.snapshot.quarantined) return false;
     if ((remote?.revision ?? 0) !== (previouslyShown?.revision ?? 0)) {
       this.publish({ conflict: remote, remoteMissing: remote === null, error: '云端版本再次变化，请重新核对。' });
@@ -335,7 +386,11 @@ export class QuarterlyDraftStore {
   }
   clearAcknowledgedLocalCopy(): boolean {
     if (this.snapshot.quarantined || this.snapshot.dirty || this.snapshot.saving || this.snapshot.conflict || this.snapshot.remoteMissing) return false;
-    try { this.storage?.removeItem(this.key); } catch { return false; }
+    try {
+      if (!this.storage || this.storage.getItem(this.key) !== this.lastPersisted) return false;
+      this.storage.removeItem(this.key);
+      this.lastPersisted = null;
+    } catch { return false; }
     if (this.snapshot.locallyPersisted) this.publish({ locallyPersisted: false });
     return true;
   }

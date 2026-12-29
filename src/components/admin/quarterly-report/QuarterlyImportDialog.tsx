@@ -1,12 +1,21 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import * as React from 'react';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { confirmWorkbookExit, isWorkbookSource, useDraftWorkbook, useWorkbookAccount, workbookSource, type WorkbookSource } from '@/src/hooks/useDraftWorkbook';
+import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { isDraftObject } from '@/src/lib/drafts/form';
+import type { DraftDocument, DraftFile } from '@/src/lib/drafts/types';
+import type { OverrideRequest } from '@/src/lib/drafts/quarterly';
 import { AlertCircle, AlertTriangle, CheckCircle2, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
 import { Button, Dialog } from '@/src/components/ui';
 import { useSystemConfig } from '@/src/lib/system-config/client';
 import type { Period } from './model';
 import {
   analyzeQuarterlyWorkbookImport,
+  reviseCandidate, importColumnMap, importReviewIndex, reviewCheckpoint, recheckImportRows, type ImportReview, type ImportFieldDiff,
   commitQuarterlyImport,
   type ImportCandidateRow,
   type ImportTab,
@@ -14,7 +23,49 @@ import {
 } from './importQuarterlyWorkbook';
 
 const tabNames = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
-type SavedTab = { tab: ImportTab; count: number; keys: string[] };
+type SavedTab = { tab: ImportTab; count: number; keys: string[]; id?: string; submittedAt?: string };
+type Corrections = Record<string, Partial<Record<ImportFieldDiff['field'], string>>>;
+type ImportTask = ImportReview & {
+  source: WorkbookSource; period: Period;
+  columns: ReturnType<typeof importColumnMap>; selected: string[]; reason: string; completed: SavedTab[];
+  failure: string; failedKeys: string[]; corrections: Corrections; request: OverrideRequest | null;
+};
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const strings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string');
+
+function validProgress(value: unknown): value is SavedTab[] {
+  if (!Array.isArray(value)) return false;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!item || !Object.hasOwn(tabNames, item.tab) || !strings(item.keys) || !item.keys.length
+      || item.count !== item.keys.length || (item.id != null && (typeof item.id !== 'string' || !uuid.test(item.id)))
+      || (item.submittedAt != null && (typeof item.submittedAt !== 'string' || !Number.isFinite(Date.parse(item.submittedAt))))) return false;
+    for (const key of item.keys) {
+      if (!/^(stock|future):.+$/.test(key) || seen.has(key)) return false;
+      seen.add(key);
+    }
+  }
+  return true;
+}
+
+function readablePreview(value: QuarterlyImportAnalysis, period: Period) {
+  if (value.period?.year !== period.year || value.period?.quarter !== period.quarter ||
+    !Array.isArray(value.candidates)) return false;
+  const seen = new Set<string>();
+  return value.candidates.every(row => {
+    if (!row || !['stock', 'future'].includes(row.kind) || typeof row.id !== 'string' || !row.id ||
+      row.key !== row.kind + ':' + row.id || seen.has(row.key) || !Object.hasOwn(tabNames, row.tab)) return false;
+    seen.add(row.key);
+    return typeof row.name === 'string' && typeof row.submarket === 'string' && Number.isFinite(row.totalArea)
+      && (row.liveExpectedId === null || typeof row.liveExpectedId === 'string')
+      && isDraftObject(row.draft) && Object.values(row.draft).every(value => value == null || typeof value === 'string')
+      && [row.computedRent, row.computedVacancyRate].every(number => number === null || Number.isFinite(number))
+      && strings(row.errors) && strings(row.warnings) && Array.isArray(row.diffs) && row.diffs.length
+      && row.diffs.every(diff => diff && [diff.field, diff.label, diff.before, diff.after].every(text => typeof text === 'string'));
+  });
+}
 
 function readProgress(key: string | null): { completed: SavedTab[]; selected: Set<string> | null } {
   const empty = { completed: [], selected: null };
@@ -23,9 +74,8 @@ function readProgress(key: string | null): { completed: SavedTab[]; selected: Se
     const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     // Older receipts have no selection history. Require explicit selection on resume.
     const completed = Array.isArray(saved) ? saved : saved?.completed;
-    if (!Array.isArray(completed) || !completed.length || !completed.every(item => item && Object.hasOwn(tabNames, item.tab)
-      && Number.isInteger(item.count) && Array.isArray(item.keys))) return empty;
-    return { completed, selected: new Set(Array.isArray(saved.selected) ? saved.selected : []) };
+    if (!validProgress(completed) || !completed.length) return empty;
+    return { completed, selected: new Set(strings(saved.selected) ? saved.selected : []) };
   } catch { return empty; }
 }
 
@@ -37,7 +87,7 @@ function saveProgress(key: string | null, completed: SavedTab[], selected: Set<s
   } catch { /* The open dialog still retains each receipt in memory. */ }
 }
 
-function pendingRows(rows: ImportCandidateRow[], saved: SavedTab[]) {
+export function pendingRows(rows: ImportCandidateRow[], saved: SavedTab[]) {
   const keys = new Set(saved.flatMap(item => item.keys));
   return rows.filter(row => !keys.has(row.key));
 }
@@ -54,7 +104,13 @@ interface Props {
   triggerVariant?: 'capsule' | 'button';
 }
 
-export function QuarterlyImportControl({
+export function QuarterlyImportControl(props: Props) {
+  const owner = useWorkbookAccount(props.actorId);
+  const key = JSON.stringify([owner, props.actorId, props.openPeriod?.year, props.openPeriod?.quarter]);
+  return <ScopedImport key={key} {...props} actorId={props.actorId ?? owner[0]} />;
+}
+
+function ScopedImport({
   openPeriod,
   disabled,
   actorId,
@@ -64,7 +120,15 @@ export function QuarterlyImportControl({
   const config = useSystemConfig();
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  const source = React.useRef<{ file: File; key: string | null } | null>(null);
+  const prefix = formDraft('quarterlyImport', openPeriod?.year ?? 0, 'Q' + (openPeriod?.quarter ?? 0));
+  const [task, setTask] = React.useState('');
+  const [original, setOriginal] = React.useState<File | null>(null);
+  const [metadata, setMetadata] = React.useState<WorkbookSource | null>(null);
+  const [corrections, setCorrections] = React.useState<Corrections>({});
+  const [failedKeys, setFailedKeys] = React.useState<string[]>([]);
+  const [pendingRequest, setPendingRequest] = React.useState<OverrideRequest | null>(null);
+  const source = React.useRef<{ file: File | null; key: string | null } | null>(null);
+  React.useLayoutEffect(() => () => { source.current = null; }, []);
   const [saved, setSaved] = React.useState<SavedTab[]>([]);
   const [retrying, setRetrying] = React.useState(false);
   const [parsing, setParsing] = React.useState(false);
@@ -76,25 +140,119 @@ export function QuarterlyImportControl({
   const [commitError, setCommitError] = React.useState('');
   const [notice, setNotice] = React.useState('');
 
+  const [review, setReview] = React.useState<ImportReview>({ analysis: null });
+  const [rebuild, setRebuild] = React.useState(false);
+  const showReview = (result: QuarterlyImportAnalysis) => {
+    setReview(reviewCheckpoint(result));
+    setAnalysis(result);
+  };
+  const snapshot = (completed = saved, request = pendingRequest): ImportTask | undefined =>
+    metadata && openPeriod ? {
+      ...review, source: metadata, period: openPeriod,
+      columns: importColumnMap(), selected: [...selectedKeys], reason, completed,
+      failure: commitError, failedKeys, request, corrections,
+    } : undefined;
+  const draft = useFormDraft<ImportTask>({
+    form: { ...prefix, draftId: task }, enabled: !!openPeriod && task.startsWith(prefix.draftId + ':') && !disabled,
+    value: committing ? undefined : snapshot(), dirty: !!metadata,
+    onRecover: data => {
+      if (!openPeriod || data.period?.year !== openPeriod.year || data.period.quarter !== openPeriod.quarter ||
+          data.columns?.template !== importColumnMap().template) throw new Error('任务季度或模板不匹配。');
+      const completed = data.completed ?? [];
+      const edits = data.corrections ?? {};
+      const request = data.request ?? null;
+      if (!isWorkbookSource(data.source) || !validProgress(completed) || !isDraftObject(edits)
+        || Object.values(edits).some(fields => fields != null && (!isDraftObject(fields) ||
+          Object.values(fields).some(value => value != null && typeof value !== 'string')))
+        || (data.analysis != null && !readablePreview(data.analysis, openPeriod))
+        || (data.index != null && (!Array.isArray(data.index) || !data.index.every(entry => Array.isArray(entry)
+          && typeof entry[0] === 'string' && typeof entry[1] === 'boolean' && typeof entry[2] === 'boolean')))
+        || (request && (typeof request.id !== 'string' || !uuid.test(request.id) || !Object.hasOwn(tabNames, request.tab)
+          || typeof request.body !== 'string'))) throw new Error('无法恢复预检，请重新核对原件。');
+      const restored = data.analysis ? remaining(data.analysis, completed) : null;
+      if (restored) restored.candidates = restored.candidates.map(row => {
+        let reviewed = row;
+        for (const diff of row.diffs) {
+          const value = edits[row.key]?.[diff.field];
+          if (typeof value === 'string') reviewed = reviseCandidate(reviewed, diff.field, value, data.period, config);
+        }
+        return reviewed;
+      });
+      // Validate and replay all corrections before changing any visible state.
+      setMetadata(data.source);
+      setOriginal(null);
+      setSaved(completed);
+      setCorrections(edits);
+      setReview({ analysis: data.analysis ?? null, index: data.index });
+      setAnalysis(restored);
+      setRebuild(!restored && !!data.index);
+      setSelectedKeys(new Set(strings(data.selected) ? data.selected : []));
+      setReason(typeof data.reason === 'string' ? data.reason : 'Excel 总表批量导入');
+      setRetrying(!!data.failure || !!completed.length || !!request);
+      setCommitError(typeof data.failure === 'string' ? data.failure : '');
+      setFailedKeys(strings(data.failedKeys) ? data.failedKeys : []);
+      setPendingRequest(request);
+      source.current = { file: null, key: null };
+    },
+  });
+  const attached = React.useCallback((attachment: DraftFile) =>
+    setMetadata(previous => previous ? { ...previous, attachment } : null), []);
+  const workbook = useDraftWorkbook(draft.cloud, metadata, original, attached, actorId);
+  const selectTask = (id: string) => {
+    setTask(id); setMetadata(null); setOriginal(null); setAnalysis(null); setSaved([]);
+    setReview({ analysis: null }); setRebuild(false);
+    setSelectedKeys(new Set()); setCorrections({}); setFailedKeys([]); setCommitError('');
+    setRetrying(false); setNotice(''); setPendingRequest(null); source.current = null;
+    setReason('Excel 总表批量导入');
+  };
+
+  useDraftEntry('quarterlyImport', target => {
+    if (!openPeriod || disabled || task || !target.draft_id.startsWith(prefix.draftId + ':') ||
+        !/^[0-9a-f-]{36}$/i.test(target.parts[2])) return false;
+    selectTask(target.draft_id);
+    return true;
+  });
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !openPeriod || committing || parsing) return;
+    if (!file || !openPeriod || disabled || committing || parsing) return;
 
     setParseError('');
     setCommitError('');
     setNotice('');
     setParsing(true);
     try {
+      const meta = workbookSource(file);
+      const taskId = prefix.draftId + ':' + crypto.randomUUID();
+      selectTask(taskId);
+      setOriginal(file);
+      setMetadata(meta);
+      source.current = { file, key: null };
       const analyzed = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
-      const key = analyzed.workbookId
+      if (source.current?.file !== file) return;
+      const legacyKey = analyzed.workbookId
         ? `quarterly-import:${actorId ?? ''}:${openPeriod.year}:${openPeriod.quarter}:${analyzed.workbookId}` : null;
+      // Existing, unscoped progress is read once for compatibility. New cloud
+      // tasks always own their receipts, even for identical source bytes.
+      const claim = legacyKey && legacyKey + ':adopted';
+      const cloudTask = !!actorId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(actorId);
+      const key = cloudTask && legacyKey ? legacyKey + ':' + taskId : legacyKey;
       source.current = { file, key };
-      const { completed, selected } = readProgress(key);
+      let legacy = legacyKey;
+      try { if (cloudTask && claim && sessionStorage.getItem(claim)) legacy = null; }
+      catch { /* Storage may be unavailable, readProgress handles that too. */ }
+      const progress = readProgress(legacy);
+      const labels = new Map(analyzed.candidates.map(row => [row.key, row.tab]));
+      const mismatch = progress.completed.some(item => item.keys.some(key => labels.has(key) && labels.get(key) !== item.tab));
+      const { completed, selected } = mismatch ? { completed: [], selected: null } : progress;
+      if (completed.length && cloudTask && claim) {
+        try { sessionStorage.setItem(claim, taskId); } catch { /* The original receipt remains available. */ }
+      }
       setSaved(completed);
       setRetrying(completed.length > 0);
       const result = remaining(analyzed, completed);
-      setAnalysis(result);
+      showReview(result);
       setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected && (!selected || selected.has(c.key))).map(c => c.key)));
       setReason('Excel 总表批量导入');
     } catch (err) {
@@ -113,11 +271,14 @@ export function QuarterlyImportControl({
     if (saved.length) saveProgress(source.current?.key ?? null, saved, next);
   };
 
-  const handleClose = () => {
+  const handleClose = async () => {
     if (committing || parsing) return;
-    source.current = null;
-    setAnalysis(null);
-    setCommitError('');
+    try { await workbook.waitLocal(draft.waitLocal); if (workbook.current()) selectTask(''); }
+    catch {
+      if (!workbook.current()) return;
+      if (confirmWorkbookExit()) selectTask('');
+      else setCommitError('本机保存未完成，请先导出草稿。');
+    }
   };
 
   const selectedRows = React.useMemo(
@@ -126,22 +287,22 @@ export function QuarterlyImportControl({
   );
 
   const refreshPending = async () => {
-    if (!analysis || !source.current || committing || parsing) return;
+    if (!openPeriod || !source.current || committing || parsing) return;
     setParsing(true);
     try {
-      const fresh = await analyzeQuarterlyWorkbookImport(source.current.file, analysis.period, config);
-      const previous = new Map(analysis.candidates.map(row => [row.key, row]));
+      const file = source.current.file ?? await workbook.load();
+      workbook.assertAllowed();
+      const fresh = await analyzeQuarterlyWorkbookImport(file, openPeriod, config, corrections);
+      if (!workbook.current()) return;
       const result = remaining(fresh, saved);
-      // Re-reading the master cannot turn a previously untouched default into an edit.
-      result.candidates = result.candidates.flatMap(row => {
-        const prior = previous.get(row.key);
-        if (!prior) return [];
-        const diffs = row.diffs.filter(diff => !['owner', 'property_management'].includes(diff.field)
-          || prior.diffs.some(old => old.field === diff.field));
-        return diffs.length ? [{ ...row, diffs }] : [];
-      });
-      setAnalysis(result);
-      const next = new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key));
+      const index = review.index ?? (analysis ? importReviewIndex(analysis.candidates) : undefined);
+      if (index) result.candidates = recheckImportRows(result.candidates, index);
+      showReview(result);
+      // Retain an explicit selection, even for a conflict the operator already
+      // reviewed, only while its live record and affected master fields match.
+      const next = new Set(result.candidates.filter(row => index
+        ? selectedKeys.has(row.key) && !row.errors.length && !row.baselineChanged
+        : row.defaultSelected).map(row => row.key));
       setSelectedKeys(next);
       if (saved.length) saveProgress(source.current.key, saved, next);
       setCommitError('');
@@ -152,27 +313,54 @@ export function QuarterlyImportControl({
     }
   };
 
+  const restoreLargePreview = React.useEffectEvent(() => {
+    void refreshPending().finally(() => setRebuild(false));
+  });
+  React.useEffect(() => {
+    if (rebuild) restoreLargePreview();
+  }, [rebuild]);
+
   const handleCommit = async () => {
-    if (!analysis || selectedRows.length === 0 || committing || parsing) return;
+    if (!analysis || selectedRows.length === 0 || disabled || committing || parsing ||
+        workbook.blocked || draft.busy || draft.offered) return;
     setCommitting(true);
     setCommitError('');
     const completed = [...saved];
+    let request = pendingRequest;
     const key = source.current?.key ?? null;
     try {
-      await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows) => {
-        completed.push({ tab, count: rows.length, keys: rows.map(row => row.key) });
+      let finalDraft: DraftDocument | null = null;
+      const result = await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows, id, receipt) => {
+        if (!workbook.current()) throw new Error('当前账号或任务已切换。');
+        completed.push({ tab, count: rows.length, keys: rows.map(row => row.key), id, submittedAt: receipt.submitted_at });
+        request = null;
+        setPendingRequest(null);
         saveProgress(key, completed, selectedKeys);
         setSaved([...completed]);
         setAnalysis(remaining(analysis, completed));
         onCommitted?.(completed.reduce((sum, item) => sum + item.count, 0));
+        const progress = snapshot([...completed], null);
+        if (!finalDraft && progress) void draft.capture(progress).catch(() => {});
+      }, async (tab, body, final) => {
+        workbook.assertAllowed();
+        const id = request?.tab === tab && request.body === body ? request.id : crypto.randomUUID();
+        request = { id, tab, body, final };
+        setPendingRequest(request);
+        const revision = await draft.prepare(snapshot([...completed], request));
+        workbook.assertAllowed();
+        if (final) finalDraft = revision;
+        return { id, revision };
       });
+      if (result.savedCount !== selectedRows.length) throw new Error('导入数量未确认，请刷新核对。');
+      await draft.complete(finalDraft, true).catch(() => false);
+      if (!workbook.current()) return;
       saveProgress(key, [], selectedKeys);
-      source.current = null;
-      setAnalysis(null);
+      selectTask('');
       setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
     } catch (err) {
       setRetrying(true);
       const pending = pendingRows(selectedRows, completed);
+      setFailedKeys(pending.map(row => row.key));
       const failed = (['GradeA', 'GradeB', 'BP'] as const).find(tab => pending.some(row => row.tab === tab));
       const message = err instanceof Error ? err.message : '导入提交未确认，请刷新核对。';
       setCommitError(failed ? `${tabNames[failed]}导入未完成，待重试。${message}` : message);
@@ -229,6 +417,13 @@ export function QuarterlyImportControl({
         </Button>
       )}
 
+      {openPeriod && <DraftPicker prefix={prefix} label="继续导入" disabled={disabled || parsing || committing}
+        onSelect={selectTask} />}
+      {!analysis && task && <FormDraftPanel draft={draft}>
+        {metadata && !parsing && <Button size="sm" onClick={() => void refreshPending()}>重新解析原件</Button>}
+        {metadata && workbook.failed && <Button size="sm" onClick={workbook.retry}>重试上传原件</Button>}
+        {commitError && <p role="alert">{commitError}</p>}
+      </FormDraftPanel>}
       {parseError ? (
         <Dialog open onOpenChange={open => { if (!open) setParseError(''); }} title="无法导入这份 Excel" size="sm">
           <div className="space-y-3 text-sm text-slate-700">
@@ -260,6 +455,13 @@ export function QuarterlyImportControl({
       >
         {analysis ? (
           <div className="space-y-4 text-sm">
+            <FormDraftPanel draft={draft} />
+            {metadata && <div className="flex flex-wrap items-center gap-2 break-all">
+              <span>{metadata.name}</span>
+              {workbook.notice && <span role="status">{workbook.notice}</span>}
+              {workbook.failed ? <Button variant="secondary" size="sm" onClick={workbook.retry}>重试上传原件</Button>
+                : workbook.pending && !workbook.notice ? <span>原件等待同步</span> : metadata.attachment && <span>原件已保存</span>}
+            </div>}
             {saved.length > 0 && (
               <p role="status" className="font-medium text-emerald-800">
                 已导入 {saved.map(item => `${tabNames[item.tab]}（${item.count} 项）`).join('、')}
@@ -293,7 +495,7 @@ export function QuarterlyImportControl({
               ) : null}
               {conflictCount > 0 ? (
                 <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900">
-                  {conflictCount} 项导出后线上有新提交（默认跳过）
+                  {conflictCount} 项的正式记录或主档已变化（默认跳过）
                 </span>
               ) : null}
               {errorCount > 0 ? (
@@ -351,7 +553,7 @@ export function QuarterlyImportControl({
                               {row.conflict ? (
                                 <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
                                   <AlertTriangle size={12} aria-hidden="true" />
-                                  导出后有新提交（勾选即覆盖）
+                                  {row.baselineChanged ? '上次校对后有变化，请核对后重新勾选' : '导出后有新提交（勾选即覆盖）'}
                                 </span>
                               ) : null}
                             </div>
@@ -395,6 +597,23 @@ export function QuarterlyImportControl({
                             ) : null}
                           </div>
                         </label>
+                        <details className="w-full">
+                          <summary className="cursor-pointer text-sm text-[#003e7e]">校对修改</summary>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            {row.diffs.map(diff => <label key={diff.field}>{diff.label}
+                              <input className="block min-h-10 w-full rounded border px-2" value={diff.after}
+                                disabled={committing || parsing} onChange={event => {
+                                  const text = event.target.value;
+                                  const reviewed = reviseCandidate(row, diff.field, text, analysis.period, config);
+                                  setCorrections(old => ({ ...old, [row.key]: { ...old[row.key], [diff.field]: text } }));
+                                  setAnalysis({ ...analysis, candidates: analysis.candidates.map(item => item === row ? reviewed : item) });
+                                  if (reviewed.errors.length) setSelectedKeys(old => {
+                                    const next = new Set(old); next.delete(row.key); return next;
+                                  });
+                                }} />
+                            </label>)}
+                          </div>
+                        </details>
                       </div>
                     </div>
                   );
@@ -435,7 +654,7 @@ export function QuarterlyImportControl({
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={committing || parsing || selectedRows.length === 0}
+                  disabled={disabled || committing || parsing || workbook.blocked || draft.busy || draft.offered || selectedRows.length === 0}
                   onClick={() => void handleCommit()}
                 >
                   {committing ? '正在写入…' : `${retrying ? '重试导入' : '确认导入'}（${selectedRows.length} 项）`}

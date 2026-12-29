@@ -4,7 +4,10 @@
  * @description 提供租赁成交数据的填报、查询和进度追踪功能
  */
 
-import { matchesLeasePeriod, isLeaseYear } from "@/src/app/lease-submission/leaseEntryModel";
+import { matchesLeasePeriod, isLeaseYear, leaseMonthPattern } from "@/src/app/lease-submission/leaseEntryModel";
+import { draftSubmissionStatus, submissionIntent } from "@/src/lib/drafts/submission";
+import type { DraftDocument } from "@/src/lib/drafts/types";
+import { matchesLeaseRevision, unconfirmedLeaseRevision } from "@/src/app/lease-submission/leaseRevisionReceipt";
 import { adminSubmission } from "./adminSubmission";
 import { logAction } from "@/src/utils/audit";
 import { withImpersonationHeaders } from "@/src/services/impersonationHeaders";
@@ -140,6 +143,105 @@ export async function checkFuzzyDuplicate(
   }
 }
 
+type CreationTask = { draft_id: string; owner_id: string };
+const creationTaskPattern = /^new:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+// A receipt identifies the operation. It is not proof that a later read still
+// describes the same deal. Compare every supplied field, including start state.
+function sameCreation(row: Record<string, unknown>, result: Record<string, unknown> | null) {
+  if (!result || typeof result.id !== 'string' || !result.id) return false;
+  // A replay may still find the original fields after the row was voided
+  // or superseded. Never present a historical row as the current deal.
+  if ('record_status' in result && result.record_status !== 'active') return false;
+  return Object.entries(row).every(([field, value]) => {
+    const actual = result[field];
+    if (actual === value || (value == null && actual == null)) return true;
+    if (typeof value === 'number' && typeof actual === 'string' && actual.trim()) return Number(actual) === value;
+    if (field === 'transaction_date' && typeof actual === 'string') return actual.slice(0, 10) === value;
+    return false;
+  });
+}
+
+async function boundedRead<T>(read: () => PromiseLike<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([Promise.resolve().then(read), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('未收到确认')), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+function leaseCreationDenial(response: unknown): SubmissionResult | undefined {
+  if (!response || typeof response !== 'object' || !('status' in response)) return;
+  if (response.status === 401) return { success: false, error: '登录已失效，请重新登录后核对。' };
+  if (response.status === 403) return { success: false, error: '当前账号无权提交这笔成交，请核对填报人。' };
+  if (response.status === 409) return { success: false, error: '草稿版本或已提交内容有变化，请刷新并核对原记录。' };
+}
+
+/** An uncertain commit must keep the same business task, even when draft
+ * availability changes between attempts. Never retry through a direct INSERT. */
+async function insertLeaseTask(row: Record<string, unknown>, task: CreationTask, draft?: DraftDocument): Promise<SubmissionResult> {
+  if (!creationTaskPattern.test(task.draft_id) || !task.owner_id || (draft && draft.module !== 'lease-submission')) {
+    return { success: false, error: '请选择当前的新增成交草稿。' };
+  }
+  const taskId = task.draft_id.slice(4);
+  const intent = draft
+    ? { ...submissionIntent(draft, draft.id), draft_id: draft.draft_id }
+    : { draft_id: task.draft_id, owner_id: task.owner_id, operation_id: taskId };
+  const unconfirmed = { success: false, error: '未能确认成交回执，请保留当前表单并按原编号重试。' };
+  try {
+    const response = await boundedRead(() => supabase.rpc('submit_lease_transaction_draft_v1', {
+      p_transaction: row, p_draft: intent,
+    }), 15000);
+    const { data, error } = response;
+    // A gateway refusal can have an empty body and no database error code.
+    const denial = leaseCreationDenial(response) ?? leaseCreationDenial(error);
+    if (denial) return denial;
+    if (!error && data?.id) return sameCreation(row, data) ? { success: true, data: data as LeaseTransaction } : unconfirmed;
+    if (error?.message === 'LEASE_START_UPDATE_REQUIRED') {
+      return { success: false, error: '起租年月暂时无法保存，请保留当前输入，稍后重试。' };
+    }
+    if (error?.code === '40001' || error?.code === '22023') {
+      return { success: false, error: '草稿版本或已提交内容有变化，请刷新并核对原记录。' };
+    }
+    if (error?.code === '42501') return { success: false, error: '当前账号无权提交这笔成交，请核对填报人。' };
+  } catch (error) {
+    const denial = leaseCreationDenial(error);
+    if (denial) return denial;
+    // A connection can close after the database has committed.
+  }
+  try {
+    let recordId: string | undefined;
+    if (draft) {
+      const receipt = await boundedRead(() => draftSubmissionStatus(draft, draft.id), 900).catch(() => null);
+      if (receipt) {
+        if (receipt.operation_id !== draft.id || receipt.version !== draft.version) return unconfirmed;
+        recordId = receipt.submission_id;
+      }
+    }
+    if (!recordId) {
+      const { data, error } = await boundedRead(() => supabase.rpc('lease_creation_receipt_v1', {
+        p_task_id: taskId, p_transaction: row,
+      }), 1300);
+      if (error || !data || (draft && data.draft_pk != null && (data.draft_pk !== draft.id || data.version !== draft.version))) return unconfirmed;
+      recordId = data.submission_id;
+    }
+    if (typeof recordId !== 'string' || !recordId) return unconfirmed;
+    const { data, error } = await boundedRead(() => supabase.from('lease_transactions').select()
+      .eq('id', recordId).maybeSingle(), 1500);
+    if (!error && data?.id === recordId && sameCreation(row, data)) return { success: true, data: data as LeaseTransaction };
+  } catch {
+    // Retain this exact editor task for a safe retry.
+  }
+  return unconfirmed;
+}
+
+function validLeaseStart(month: unknown, unknownFlag: unknown) {
+  if (unknownFlag === true) return month == null;
+  return unknownFlag === false && typeof month === 'string' &&
+    month.endsWith('-01') && leaseMonthPattern.test(month.slice(0, -3));
+}
+
 /**
  * 提交租赁成交记录
  * @param transaction 成交记录数据
@@ -157,6 +259,8 @@ export async function checkFuzzyDuplicate(
  */
 export async function submitTransaction(
   transaction: LeaseTransaction,
+  draft?: DraftDocument,
+  task?: CreationTask,
 ): Promise<SubmissionResult> {
   try {
     // ========== 必填字段验证 ==========
@@ -181,6 +285,10 @@ export async function submitTransaction(
 
     if (!isLeaseYear(transaction.transaction_year)) {
       return { success: false, error: "成交年份须为 2000–2050 年" };
+    }
+
+    if (!validLeaseStart(transaction.lease_start_month, transaction.is_lease_start_unknown ?? false)) {
+      return { success: false, error: "请选择起租年月，或勾选未知" };
     }
 
     // ========== 数据清洗 ==========
@@ -314,8 +422,10 @@ export async function submitTransaction(
       suspected_company_fullname:
         transaction.suspected_company_fullname || null,
       enterprise_type: transaction.enterprise_type || null,
-      industry: transaction.industry || null,
-      sub_industry: transaction.sub_industry || null,
+      industry: null,
+      sub_industry: null,
+      lease_start_month: transaction.lease_start_month || null,
+      is_lease_start_unknown: transaction.is_lease_start_unknown ?? false,
       demand_type: transaction.demand_type || null,
       relocation_area_change: transaction.relocation_area_change || null,
       new_building: cleanedBuildingName,
@@ -347,6 +457,8 @@ export async function submitTransaction(
       original_submitter_id: transaction.submitter_id,
       original_submitter_name: transaction.submitter_name,
     };
+
+    if (draft || task) return await insertLeaseTask(insertRow, draft ?? task!, draft);
 
     let { data, error } = await supabase
       .from("lease_transactions")
@@ -650,7 +762,7 @@ export async function updateTransaction(
 
     const { data: existing, error: fetchError } = await supabase
       .from("lease_transactions_active_v1")
-      .select("submitter_id, face_rent, effective_rent, new_building, updated_at")
+      .select("submitter_id, family_id, version_no, face_rent, effective_rent, new_building, updated_at, lease_start_month, is_lease_start_unknown")
       .eq("id", id.trim())
       .single();
 
@@ -683,6 +795,21 @@ export async function updateTransaction(
     }
 
     // ========== 数据清洗 ==========
+    const month = transaction.lease_start_month;
+    const unknownFlag = transaction.is_lease_start_unknown;
+    if (month !== undefined || unknownFlag !== undefined) {
+      if (month === undefined || unknownFlag === undefined) {
+        return { success: false, error: "起租月份和未知标记须同时提交" };
+      }
+      const uncollected = month === null && unknownFlag === false;
+      if (uncollected && (existing.lease_start_month != null || existing.is_lease_start_unknown)) {
+        return { success: false, error: "已采集的起租时间不能清空，请选择年月或勾选未知" };
+      }
+      if (!uncollected && !validLeaseStart(month, unknownFlag)) {
+        return { success: false, error: "请选择起租年月，或勾选未知" };
+      }
+    }
+
     const cleanedData: Partial<LeaseTransaction> = {};
 
     // 清洗数值字段
@@ -768,8 +895,8 @@ export async function updateTransaction(
       "company",
       "suspected_company_fullname",
       "enterprise_type",
-      "industry",
-      "sub_industry",
+      "lease_start_month",
+      "is_lease_start_unknown",
       "demand_type",
       "relocation_area_change",
       "sub_market",
@@ -851,9 +978,13 @@ export async function updateTransaction(
       ...(transaction.modification_reason && {p_reason:transaction.modification_reason}),
       p_request_id: crypto.randomUUID(),
     };
+    const confirmRevision = (row: unknown): SubmissionResult =>
+      matchesLeaseRevision(row, request, existing)
+        ? { success: true, data: row as LeaseTransaction }
+        : { success: false, error: unconfirmedLeaseRevision };
     if (isAdmin) {
       const revised = await adminSubmission<LeaseTransaction>('lease-submission/revise',request,userId);
-      return {success:true,data:revised};
+      return confirmRevision(revised);
     }
     let { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
     if (
@@ -870,15 +1001,15 @@ export async function updateTransaction(
         }));
       }
     }
-    if (error || !data?.id) {
+    if (error) {
       return {
         success: false,
-        error: error?.message === 'LEASE_VERSION_CONFLICT'
+        error: error.message === 'LEASE_VERSION_CONFLICT'
           ? "该记录已被其他人修改，请返回列表刷新后重新编辑，避免覆盖最新数据。"
           : "成交修改未保存，请核对记录或刷新后重试。",
       };
     }
-    return { success: true, data: data as LeaseTransaction };
+    return confirmRevision(data);
   } catch (error) {
     const message = error instanceof Error ? error.message : "未知错误";
     return {

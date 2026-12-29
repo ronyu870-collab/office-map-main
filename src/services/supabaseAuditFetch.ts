@@ -4,12 +4,20 @@ import {
   type SupabaseMutationNotice,
   type SupabaseMutationOperation,
 } from '@/src/utils/auditMutationBridge';
-import { withImpersonationHeaders } from './impersonationHeaders';
+import { getImpersonationTargetUserId, IMPERSONATION_REQUEST_HEADER } from './impersonationHeaders';
 import { invalidateCompareSnapshot } from './compareSnapshot';
 
-const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts']);
+const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts', 'lease_transaction_drafts', 'pitch_v2_drafts',
+  'workspace_drafts', 'workspace_draft_versions', 'workspace_draft_operations', 'workspace_draft_conflicts',
+  'workspace_draft_files', 'workspace_submission_receipts', 'quarterly_backfill_drafts']);
+const DRAFT_RPCS = new Set([
+  'draft_get', 'draft_center', 'draft_list', 'draft_restart', 'draft_save', 'draft_save_batch', 'draft_versions', 'draft_restore',
+  'draft_authorize_restore', 'draft_resolve_conflict', 'draft_archive', 'draft_submission_status',
+  'draft_file_prepare', 'draft_file_complete', 'save_quarterly_draft', 'save_quarterly_draft_v2',
+  'save_quarterly_backfill_drafts_v1', 'pitch_v2_draft_save', 'pitch_v2_draft_write', 'pitch_v2_draft_scope',
+]);
 const READ_ONLY_RPCS = new Set([
-  'read_quarterly_backfill_v1',
+  'read_quarterly_backfill_v1', 'lease_creation_receipt_v1',
   'project_assignment_snapshot_v1',
   'resolve_building_id',
   'admin_audit_health',
@@ -18,14 +26,15 @@ const READ_ONLY_RPCS = new Set([
   'get_all_tables',
   'get_table_columns',
   'get_all_memo_tags',
-  'admin_get_auth_audit_logs',
+  'admin_get_auth_audit_logs', 'admin_auth_timeline',
   'get_quarterly_submission_summary',
 ]);
 // These RPCs already persist authoritative evidence in the business transaction.
 const QUARTERLY_PUBLICATION_RPCS = ['publish_quarterly_metrics_v1', 'patch_published_building_metric_v1', 'rollback_quarterly_publish_v1'];
-const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'read_quarterly_backfill_v1', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2', 'lease_expiry_review_save',
+const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'submit_quarterly_admin_override_v1', 'submit_quarterly_admin_override_draft_v1', 'submit_lease_transaction_draft_v1', 'lease_creation_receipt_v1', 'read_quarterly_backfill_v1', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2', 'lease_expiry_review_save',
   'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1']);
-const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention']);
+const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention',
+  'lock_quarter_with_reason', 'unlock_quarter_with_reason', 'unlock_row_with_reason']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const COMPARE_TABLES = new Set(['buildings', 'building_metrics', 'building_brochure_data']);
 const COMPARE_RPCS = new Set([...QUARTERLY_PUBLICATION_RPCS, 'admin_rename_building', 'submit_quarterly_batch_v2', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2']);
@@ -37,13 +46,13 @@ function requestUrl(input: RequestInfo | URL): string {
 }
 
 function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
-  return String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  return String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
 }
 
-function mergedHeaders(input: RequestInfo | URL, init?: RequestInit): Headers {
-  const headers = new Headers(input instanceof Request ? input.headers : undefined);
-  if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-  return headers;
+function requestHeaders(input: RequestInfo | URL, init?: RequestInit): Headers {
+  // Fetch replaces the Request header list when init.headers is supplied,
+  // including an empty list. Never revive a header the caller removed.
+  return new Headers(init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined);
 }
 
 function bodyText(init?: RequestInit): string | null {
@@ -92,7 +101,7 @@ function describeMutation(
 
   if (restPath.startsWith('rpc/')) {
     const rpcName = restPath.slice(4).split('/')[0];
-    if (!rpcName || READ_ONLY_RPCS.has(rpcName)) return null;
+    if (!rpcName || READ_ONLY_RPCS.has(rpcName) || DRAFT_RPCS.has(rpcName)) return null;
     return {
       kind: 'rpc',
       target: rpcName,
@@ -107,7 +116,7 @@ function describeMutation(
   if (!table || EXCLUDED_TABLES.has(table)) return null;
   if (table === 'user_roles' && method === 'PATCH' && isSessionIdOnlyMutation(bodyText(init))) return null;
 
-  const headers = mergedHeaders(input, init);
+  const headers = requestHeaders(input, init);
   return {
     kind: 'table',
     target: table,
@@ -119,33 +128,56 @@ function describeMutation(
 }
 
 /**
- * Observes successful browser-side PostgREST writes without touching the request
- * or response body. The original response is returned before any audit parsing
- * runs; all coverage work is deferred to a microtask.
+ * Observe transport outcomes only. Never read a response or mistake receipt
+ * loss for a failed write. A failure of a transaction-audited RPC has no row
+ * trigger to observe it. Draft I/O stays excluded on every path.
  */
 export function createAuditAwareFetch(baseFetch?: typeof fetch): typeof fetch {
   const transport: typeof fetch = baseFetch ?? ((input, init) => globalThis.fetch(input, init));
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const origin = captureSupabaseMutationOrigin();
-    const restPath = requestUrl(input).split('?')[0].split('/rest/v1/')[1];
-    const rpc = restPath?.startsWith('rpc/') && restPath.slice(4);
+    let restPath: string | undefined;
+    try { restPath = requestUrl(input).split(/[?#]/, 1)[0].split('/rest/v1/')[1]; }
+    catch { return transport(input, init); }
+    // Auth, refresh, storage and other transports must not even touch audit state.
+    if (!restPath) return transport(input, init);
+    const rpc = restPath.startsWith('rpc/') && restPath.slice(4);
     const leaseWrite = restPath === 'lease_transactions' && WRITE_METHODS.has(requestMethod(input, init));
     if (leaseWrite || (rpc && REAL_ACTOR_RPCS.has(rpc))) {
-      init = { ...init, headers: withImpersonationHeaders(mergedHeaders(input, init)) };
+      const actor = getImpersonationTargetUserId();
+      if (actor) {
+        const headers = requestHeaders(input, init);
+        headers.set(IMPERSONATION_REQUEST_HEADER, actor);
+        init = { ...init, headers };
+      }
     }
-    const response = await transport(input, init);
-    if (response.ok && typeof window !== 'undefined' && WRITE_METHODS.has(requestMethod(input, init))) {
-      const status = response.status;
+    let origin: SupabaseMutationNotice['origin'];
+    try { origin = captureSupabaseMutationOrigin(); } catch { origin = null; }
+    function observe(status: number) {
+      if (typeof window === 'undefined' || !WRITE_METHODS.has(requestMethod(input, init))) return;
       queueMicrotask(() => {
         try {
           const notice = describeMutation(input, init, status);
-          if (!notice) return;
-          if ((notice.kind === 'table' ? COMPARE_TABLES : COMPARE_RPCS).has(notice.target)) invalidateCompareSnapshot();
-          if (!(notice.kind === 'rpc' && TRANSACTION_AUDITED_RPCS.has(notice.target))
-            && !(notice.target === 'lease_transactions' && notice.operation === 'UPDATE')) reportSupabaseMutation({...notice,origin});
-        } catch { /* observation failures cannot change business HTTP semantics */ }
+          if (!notice || !/^[a-zA-Z0-9_]{1,100}$/.test(notice.target)) return;
+          if (status >= 200 && status < 300) {
+            if ((notice.kind === 'table' ? COMPARE_TABLES : COMPARE_RPCS).has(notice.target)) invalidateCompareSnapshot();
+            if (notice.kind === 'rpc' && TRANSACTION_AUDITED_RPCS.has(notice.target)) return;
+            if (notice.target === 'lease_transactions' && notice.operation === 'UPDATE') return;
+          } else if (status > 0 && status < 400) return;
+          reportSupabaseMutation({ ...notice, origin });
+        } catch { /* Observation cannot change transport semantics. */ }
       });
     }
+    let response: Response;
+    try {
+      response = await transport(input, init);
+    } catch (error) {
+      try {
+        const signal = init?.signal === undefined && input instanceof Request ? input.signal : init?.signal;
+        if (!signal?.aborted && !(!!error && typeof error === 'object' && 'name' in error && error.name === 'AbortError')) observe(0);
+      } catch { /* A scheduler or error getter must not replace the transport failure. */ }
+      throw error;
+    }
+    try { observe(response.status); } catch { /* Preserve the exact response even without a scheduler. */ }
     return response;
   }) as typeof fetch;
 }

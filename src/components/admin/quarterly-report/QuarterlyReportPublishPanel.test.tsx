@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SWRConfig } from 'swr'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -159,4 +161,27 @@ it('prevents non-admin users from loading the report management data', () => {
   mount()
   expect(screen.getByText('此栏目由管理员管理。')).toBeVisible()
   expect(mocks.authFetch).not.toHaveBeenCalled()
+})
+
+it('编辑前不查草稿，按季度、报告和编辑位置恢复，找回范围不触发发布', async () => {
+  const ws = formHarness()
+  try {
+    const key = (tab: string) => formDraft('quarterlyPublish', generated.quarterKey, generated.id, tab)
+    const recovered = '上次编辑的标题'
+    ws.seed(key('content'), { edits: { title: recovered }, coverChange: null, updatedAt: generated.updatedAt, originals: [] })
+    ws.seed(key('visibility'), { visibility: 'all' })
+    mocks.authFetch.mockResolvedValue({ ...list, publications: [generated] })
+    mount()
+    const button = await screen.findByText('继续编辑季报草稿')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByDisplayValue(recovered)).toBeInTheDocument()
+    fireEvent.click(screen.getByText('找回上次选择的范围'))
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+    expect(await screen.findByText(/上次选择了“全员可见”，尚未确认/)).toBeVisible()
+    expect(screen.getByRole('button', { name: '草稿' })).toHaveAttribute('aria-pressed', 'true')
+    expect(mocks.authFetch.mock.calls.filter(([, options]) => !!options?.body)).toEqual([])
+    expect(ws.actions.filter(a => a.action === 'archive')).toEqual([])
+  } finally { ws.restore() }
 })

@@ -1,13 +1,17 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { DEV_PLAN_MODULES, devPlanHref } from '@/src/lib/admin/dev-plans/model';
 import { convertFeedbackToDevPlan } from '@/src/services/devPlanApi';
 
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useFileFormDraft } from '@/src/hooks/useFileFormDraft';
+import { ImagePicker } from '@/src/components/FeedbackImagePicker';
 import * as React from 'react';
 import { Button } from '@/src/components/ui';
 import {
   ChevronDown,
-  ImagePlus,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -109,6 +113,15 @@ function NewIssueDialog({
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
 
+  const protection = useFileFormDraft({
+    form: formDraft('issue'), enabled: open,
+    value: { title, description, category, priority, module },
+    dirty: !!(title || description || category !== 'bug' || priority !== 'medium' || module !== 'general'),
+    onRecover: fields => {
+      setTitle(fields.title); setDescription(fields.description); setCategory(fields.category);
+      setPriority(fields.priority); setModule(fields.module);
+    },
+  });
   React.useEffect(() => {
     if (!open) return;
     setTitle('');
@@ -123,11 +136,15 @@ function NewIssueDialog({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!title.trim() || saving) return;
+    if (!title.trim() || saving || protection.offered || protection.busy || protection.progress.missing) return;
     setSaving(true);
     setError('');
     try {
-      await createAdminFeedback({ title, description, category, priority, module, createdBy: adminEmail });
+      const revision = await protection.prepare();
+      const images = await Promise.all(protection.files.map(file =>
+        uploadIssueImage(file, undefined, protection.items.find(row => row.file === file)?.slot, revision?.owner_id)));
+      await createAdminFeedback({ ...(revision && { draft: revision }), title, description, category, priority, module, createdBy: adminEmail, images });
+      await protection.complete(revision);
       logAction(adminEmail, 'FEEDBACK_ADMIN_CREATED', { category, priority, module });
       await onCreated();
       onClose();
@@ -139,34 +156,37 @@ function NewIssueDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-[var(--cd-z-modal)] flex items-center justify-center bg-[var(--cd-color-overlay)] p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="fixed inset-0 z-[var(--cd-z-modal)] flex items-center justify-center bg-[var(--cd-color-overlay)] p-4" onMouseDown={(event) => { if (!saving && event.target === event.currentTarget) onClose(); }}>
       <form onSubmit={submit} className="w-full max-w-xl overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)]">
         <div className="flex items-center justify-between border-b border-[var(--cd-color-border)] px-5 py-4">
           <div>
             <h3 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">新建内部问题</h3>
             <p className="mt-0.5 text-xs text-[var(--cd-color-text-secondary)]">仅用于内部跟踪，不会显示在普通用户的“我的反馈”中。</p>
           </div>
-          <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)]"><X size={16} /></button>
+          <button type="button" disabled={saving} onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)]"><X size={16} /></button>
         </div>
         <div className="space-y-4 p-5">
+          <FormDraftPanel draft={protection} />
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">标题</label>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="一句话说明事项" className="h-10 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+            <input disabled={saving} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="一句话说明事项" className="h-10 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
           </div>
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">描述</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 py-2 text-sm outline-none focus:border-[var(--cd-color-brand)]" />
+            <textarea disabled={saving} value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 py-2 text-sm outline-none focus:border-[var(--cd-color-brand)]" />
           </div>
+          <ImagePicker compact files={protection.files} onChange={protection.setFiles}
+            disabled={saving || !!protection.progress.missing} />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">分类</label><select value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">优先级</label><select value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">模块</label><select value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">分类</label><select disabled={saving} value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">优先级</label><select disabled={saving} value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">模块</label><select disabled={saving} value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
           </div>
           {error ? <p className="rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p> : null}
         </div>
         <div className="flex justify-end gap-2 border-t border-[var(--cd-color-border)] px-5 py-4">
-          <button type="button" onClick={onClose} className="h-9 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm text-[var(--cd-color-text-secondary)]">取消</button>
-          <button type="submit" disabled={saving || !title.trim()} className="h-9 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-4 text-sm font-medium text-white disabled:opacity-50">{saving ? '创建中…' : '创建'}</button>
+          <button type="button" disabled={saving} onClick={onClose} className="h-9 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm text-[var(--cd-color-text-secondary)]">取消</button>
+          <button type="submit" disabled={saving || protection.offered || protection.busy || !!protection.progress.missing || !title.trim()} className="h-9 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-4 text-sm font-medium text-white disabled:opacity-50">{saving ? '创建中…' : '创建'}</button>
         </div>
       </form>
     </div>
@@ -237,13 +257,17 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
   const { comments, loading: commentsLoading, error: commentsError } = thread;
   const listGeneration = React.useRef(0);
   const [reply, setReply] = React.useState('');
-  const [replyImages, setReplyImages] = React.useState<string[]>([]);
+  const [editing, setEditing] = React.useState(false);
   const [replying, setReplying] = React.useState(false);
-  const [uploading, setUploading] = React.useState(false);
   const [detailError, setDetailError] = React.useState('');
   const [newDialogOpen, setNewDialogOpen] = React.useState(false);
   const [actionMenuOpen, setActionMenuOpen] = React.useState(false);
-  const fileRef = React.useRef<HTMLInputElement>(null);
+  const draft = useFileFormDraft({
+    form: formDraft('issueReply', selected?.id ?? 'none'),
+    enabled: !!selected && editing, value: { reply }, dirty: !!reply,
+    onRecover: value => setReply(value.reply),
+  });
+  const replyImages = draft.files;
 
   const loadIssues = React.useCallback(async () => {
     const generation = ++listGeneration.current;
@@ -298,34 +322,53 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
   };
 
   const openIssue = (issue: AdminFeedbackIssue) => {
+    if (issue.id === selected?.id) {
+      const current = thread.current();
+      if (current?.issueId === issue.id) return loadThread(issue, current);
+    }
     const selection = thread.select(issue.id);
     setSelected(issue);
     setReply('');
-    setReplyImages([]);
+    setEditing(false);
     setDetailError('');
     setActionMenuOpen(false);
     return loadThread(issue, selection);
   };
 
+  useDraftEntry('issue', () => {
+    setNewDialogOpen(true);
+    return true;
+  });
+  useDraftEntry('issueReply', target => {
+    const issue = issues.find(row => String(row.id) === target.parts[0]);
+    if (!issue) return false;
+    void openIssue(issue);
+    setEditing(true);
+    return true;
+  });
   const refreshDetail = async (issue: AdminFeedbackIssue, selection: FeedbackThreadSelection) => {
     await Promise.all([loadIssues(), loadThread(issue, selection)]);
   };
 
   const submitReply = async (nextStatus: AdminFeedbackStatus | null) => {
     const selection = thread.current();
-    if (!selected || selection?.issueId !== selected.id || replying || (!reply.trim() && replyImages.length === 0)) return;
+    if (!selected || !editing || selection?.issueId !== selected.id || draft.offered || draft.busy || draft.progress.missing || replying || (!reply.trim() && replyImages.length === 0)) return;
     setReplying(true);
     setDetailError('');
     setActionMenuOpen(false);
     try {
-      await adminReplyToFeedback({ issueId: selected.id, content: reply, images: replyImages, nextStatus });
+      const revision = await draft.prepare();
+      const images = await Promise.all(replyImages.map(file =>
+        uploadIssueImage(file, undefined, draft.items.find(row => row.file === file)?.slot, revision?.owner_id)));
+      await adminReplyToFeedback({ ...(revision && { draft: revision }), issueId: selected.id, content: reply, images, nextStatus });
+      await draft.complete(revision);
       logAction(adminEmail, 'FEEDBACK_ADMIN_REPLIED', { issue_id: selected.id, next_status: nextStatus, has_images: replyImages.length > 0 });
       if (nextStatus && nextStatus !== selected.status) {
         logAction(adminEmail, 'FEEDBACK_STATUS_CHANGED', { issue_id: selected.id, old_status: selected.status, new_status: nextStatus });
       }
       if (thread.isCurrent(selection)) {
         setReply('');
-        setReplyImages([]);
+        setEditing(false);
       }
       await refreshDetail(selected, selection);
     } catch (err) {
@@ -359,20 +402,6 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
     }
   };
 
-  const uploadReplyImage = async (file: File) => {
-    const selection = thread.current();
-    if (!selection || !file.type.startsWith('image/') || replyImages.length >= 3) return;
-    setUploading(true);
-    try {
-      const url = await uploadIssueImage(file);
-      if (thread.isCurrent(selection)) setReplyImages((current) => [...current, url].slice(0, 3));
-    } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '图片上传失败');
-    } finally {
-      setUploading(false);
-    }
-  };
-
   const removeIssue = async () => {
     const selection = thread.current();
     if (!selected || selection?.issueId !== selected.id || !window.confirm('确定删除这条问题及其沟通记录吗？此操作不可恢复。')) return;
@@ -392,7 +421,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
       ? { label: '回复并标记已解决', status: 'resolved' as AdminFeedbackStatus }
       : { label: '回复', status: null };
 
-  const replyDisabled = replying || (!reply.trim() && replyImages.length === 0);
+  const replyDisabled = !editing || replying || draft.offered || draft.busy || !!draft.progress.missing || (!reply.trim() && replyImages.length === 0);
 
   return (
     <div className="mx-auto flex h-full min-h-[620px] max-w-[1380px] flex-col overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-sm">
@@ -519,14 +548,12 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
 
               <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
                 <label className="block text-[12px] font-semibold text-[var(--cd-color-text-secondary)]">{selected.source === 'user_feedback' ? '回复用户' : '添加处理说明'}</label>
-                <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={4} maxLength={2000} placeholder={selected.source === 'user_feedback' ? '输入回复，例如：问题已经定位，正在处理。' : '添加处理说明…'} className="mt-2.5 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
-
-                {replyImages.length > 0 ? <div className="mt-2 flex flex-wrap gap-2">{replyImages.map((url, index) => <div key={url} className="relative"><img src={url} alt="" className="h-14 w-14 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] object-cover" /><button type="button" onClick={() => setReplyImages((current) => current.filter((_, i) => i !== index))} className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-white"><X size={10} /></button></div>)}</div> : null}
+                <FormDraftPanel draft={draft} />
+                <textarea disabled={replying} value={reply} onFocus={() => setEditing(true)} onChange={(e) => { setEditing(true); setReply(e.target.value); }} rows={4} maxLength={2000} placeholder={selected.source === 'user_feedback' ? '输入回复，例如：问题已经定位，正在处理。' : '添加处理说明…'} className="mt-2.5 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading || replyImages.length >= 3} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50"><ImagePlus size={13} />{uploading ? '上传中…' : '添加截图'}</button>
-                  <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) void uploadReplyImage(file); e.target.value = ''; }} />
-
+                  <ImagePicker files={replyImages} compact disabled={replying || !!draft.progress.missing}
+                    onChange={next => { setEditing(true); draft.setFiles(next); }} />
                   <div className="relative ml-auto flex items-center">
                     <button type="button" onClick={() => void submitReply(primaryReplyAction.status)} disabled={replyDisabled} className="inline-flex h-9 items-center gap-1.5 rounded-l-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3.5 text-xs font-medium text-white disabled:opacity-45"><Send size={13} />{replying ? '发送中…' : primaryReplyAction.label}</button>
                     <button type="button" onClick={() => setActionMenuOpen((value) => !value)} disabled={replyDisabled} className="flex h-9 w-8 items-center justify-center rounded-r-[var(--cd-radius-md)] border-l border-white/20 bg-[var(--cd-color-brand)] text-white disabled:opacity-45" aria-label="更多回复动作"><ChevronDown size={13} /></button>
@@ -547,7 +574,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
         </section>
       </div>
 
-      <NewIssueDialog open={newDialogOpen} adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />
+      {newDialogOpen && <NewIssueDialog open={newDialogOpen} adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />}
     </div>
   );
 }

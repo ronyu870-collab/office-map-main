@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
@@ -54,7 +55,7 @@ export async function GET(request: Request) {
   } catch (error) { return failure(error); }
 }
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('intelligence/pitch/v2/projects', async function (request: Request) {
   const params = new URL(request.url).searchParams;
   try {
     if (params.size === 1 && params.get('action') === 'share_v2_create') {
@@ -74,4 +75,4 @@ export async function POST(request: Request) {
     const { generateClientProposal } = await import('@/src/lib/pitch/business/client-proposal');
     return reply(await generateClientProposal(ctx, input.data));
   } catch (error) { return failure(error); }
-}
+});

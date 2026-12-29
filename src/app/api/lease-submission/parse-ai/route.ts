@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto';
 import { generateText } from 'ai';
 import { z } from 'zod';
@@ -29,7 +30,7 @@ const instructions = [
   '仅返回 JSON {"values":[{"field":"company","value":"原文名称","confidence":"high","sourceSnippet":"逐字证据"}]}。不确定时 confidence 用 medium 或 low 并给出 uncertainReason。缺失则省略，不猜测，不从示例填值。',
   '识别语音错字、中英文、否定和最终改口。多笔或无关则返回空数组。区分企业和业主、原址与新址、表面和有效租金。数字输出数值，面积单位㎡，期限单位月，年份四位数，季度Q1至Q4，日期YYYY-MM-DD。租金必须另带unit为daily或monthly。布尔值仅按明确陈述。手录标记由系统计算。',
   '一天八块五为8.5元/㎡/日，三年半为42个月。日数换算月、仅报一平价格或口径不明均须待核对。租金先不填则省略，免租期没有表示0。',
-  'industry 仅用 industries 中的一级行业名称，sub_industry 优先使用 industryCandidates 中的规范子行业名。sourceSnippet 保留转换前的原文。',
+  '不提取行业和子行业。起租时间用 lease_start_month（YYYY-MM），不可据此推断成交日期、年份或季度。sourceSnippet 保留转换前的原文。',
   JSON.stringify(labels),
 ].join('\n');
 
@@ -61,7 +62,7 @@ function parseResponse(
   return values;
 }
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('lease-submission/parse-ai', async function (request: Request) {
   if (
     request.headers.has(IMPERSONATION_REQUEST_HEADER) ||
     (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)
@@ -109,40 +110,6 @@ export async function POST(request: Request) {
           : [],
       }));
     const config = await getSystemConfigKey('industry_dictionary', client);
-    // Read every enabled category, but only send matching sub-industries and aliases.
-    const names = new Set<string>();
-    const industryCandidates: { industry_level1: string; sub_industry: string; aliases: string[] }[] = [];
-    const lowerText = text.toLowerCase();
-    const matches = (name: string) => !!name.trim() && lowerText.includes(name.trim().toLowerCase());
-    let offset = 0;
-    while (true) {
-      const {
-        data: rows,
-        error,
-        count,
-      } = await client
-        .from('industry_classification')
-        .select('industry_level1,sub_industry,aliases', { count: 'exact' })
-        .eq('is_active', true)
-        .order('id')
-        .range(offset, offset + 499)
-        .abortSignal(signal);
-      if (error || !rows) throw new Error('INDUSTRY_UNAVAILABLE');
-      for (const row of rows) {
-        const name = row.industry_level1?.trim();
-        if (!name) continue;
-        names.add(name);
-        const sub = row.sub_industry?.trim();
-        const aliases = Array.isArray(row.aliases)
-          ? row.aliases.filter((alias): alias is string => typeof alias === 'string' && matches(alias))
-          : [];
-        if (sub && (matches(sub) || aliases.length))
-          industryCandidates.push({ industry_level1: name, sub_industry: sub, aliases });
-      }
-      offset += rows.length;
-      if (!rows.length || count == null || offset >= count) break;
-    }
-    const industries = [...names];
     const demands = config.demand_types
       ?.filter((d) => d.enabled)
       .map((d) => ({ name: d.name, aliases: d.aliases.filter((a) => text.includes(a)) }));
@@ -177,8 +144,6 @@ export async function POST(request: Request) {
           system: instructions,
           prompt: JSON.stringify({
             buildings,
-            industries,
-            industryCandidates: industryCandidates.slice(0, 12),
             demands,
             text: text.replace(
               /[\w.+-]+@[\w.-]+|(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|0\d{2,3}-?\d{7,8}|(?:微信|联系人|电话)[:： ]*[^，；\n]+/gi,
@@ -208,4 +173,4 @@ export async function POST(request: Request) {
     const code = error instanceof Error ? error.message : '';
     return unavailable(code === 'QUERY_UNAUTHENTICATED' ? 401 : code === 'QUERY_DENIED' ? 403 : 503);
   }
-}
+});

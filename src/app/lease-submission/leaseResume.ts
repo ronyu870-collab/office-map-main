@@ -1,6 +1,9 @@
 // A tab only remembers the drawer belonging to the authenticated operator.
 export function getLeaseResume(userId?: string): string | null {
-  try { return userId ? sessionStorage.getItem('lease-transaction:resume:' + userId) : null; }
+  try {
+    const value = userId ? sessionStorage.getItem('lease-transaction:resume:' + userId) : null;
+    return value && (value === 'create' || /^(?:new:)?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value)) ? value : null;
+  }
   catch { return null; }
 }
 

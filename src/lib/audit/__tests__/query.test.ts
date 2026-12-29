@@ -62,6 +62,24 @@ it('管理员代改视图仅纳入代改修订，同时保留季度、作废、�
   })
   await applyAuditFilters(client.from('audit_logs').select('id'),auditFiltersSchema.parse({view:'overrides'}))
   expect(urls[0].searchParams.getAll('or')).toContain(
-    '(action_type.in.(ADMIN_QUARTERLY_OVERRIDE,LEASE_TRANSACTION_VOID,LEASE_TRANSACTION_RESTORE,USER_OFFBOARDED_AND_RELEASED),and(action_type.in.(LEASE_TRANSACTION_REVISE,LEASE_TRANSACTION_UPDATE),details->>is_admin_override.eq.true))'
+    '(action_type.in.(DRAFT_ADMIN_RESTORE,ADMIN_QUARTERLY_OVERRIDE,LEASE_TRANSACTION_VOID,LEASE_TRANSACTION_RESTORE,USER_OFFBOARDED_AND_RELEASED),and(action_type.in.(LEASE_TRANSACTION_REVISE,LEASE_TRANSACTION_UPDATE),or(is_admin_override.eq.true,and(is_admin_override.is.null,details->>is_admin_override.eq.true))))'
   )
 })
+
+it('filters new projections and uses historical fields only when the projection is absent',async()=>{
+ const requests: URL[]=[];
+ const client=createClient('https://example.supabase.co','synthetic',{
+  auth:{persistSession:false,autoRefreshToken:false},
+  global:{fetch:async input=>{requests.push(new URL(String(input)));return Response.json([]);}},
+ });
+ const run=(filters:unknown)=>applyAuditFilters(client.from('audit_logs').select('id'),auditFiltersSchema.parse(filters));
+ await run({view:'all',source:'server',evidence:'server_authoritative',quarter:'2026 Q4',outcome:'partial'});
+ const params=requests[0].searchParams;
+ expect(params.get('audit_source')).toBe('in.(server,server_rpc)');
+ expect(params.getAll('or')).toContain('(and(evidence.eq.server_authoritative,or(request_source.is.null,request_source.neq.frontend)),and(evidence.is.null,request_source.in.(server,server_rpc,database_trigger)))');
+ expect(params.getAll('or')).toContainEqual(expect.stringContaining('quarter.eq.2026 Q4,and(quarter.is.null,or(and(details->>record_year.eq.2026,details->>record_quarter.in.(4,Q4))'));
+ expect(params.getAll('or')).toContainEqual(expect.stringContaining('audit_outcome.eq.partial,and(audit_outcome.is.null'));
+ await run({view:'all',source:'web_submission',evidence:'client_observed'});
+ expect(requests[1].searchParams.get('audit_source')).toBe('eq.web_submission');
+ expect(requests[1].searchParams.getAll('or')).toContain('(evidence.eq.client_observed,request_source.eq.frontend)');
+});

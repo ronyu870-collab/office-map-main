@@ -119,8 +119,11 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
   return async (request: Request) => {
     const startedAt = performance.now();
     let fileAudit: { client: SupabaseClient; event: CoreAuditEvent } | undefined;
+    // JSON/status requests are ordinary reads. Only actual artifacts require a delivery receipt.
     const finish = (response: Response) => fileAudit ? auditCoreResponse(fileAudit.client, {
-      ...fileAudit.event, format: fileAudit.event.format ?? coreFileFormat(response),
+      ...fileAudit.event,
+      ...(response.ok && response.status === 202 && !coreFileFormat(response) && { action: 'AI_ARTIFACT_JOB' }),
+      format: fileAudit.event.format ?? coreFileFormat(response),
     }, response) : response;
     try {
       if (!request.headers.has('authorization')) throw new ColliersError('UNAUTHENTICATED');

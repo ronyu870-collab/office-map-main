@@ -1,7 +1,9 @@
 'use client';
 
 import { displayValue, labels, type Field } from '../dealExtraction';
-import { matchesLeasePeriod } from '../leaseEntryModel';
+import { leaseMonthToDate, matchesLeasePeriod } from '../leaseEntryModel';
+import { matchesLeaseRevision, unconfirmedLeaseRevision } from '../leaseRevisionReceipt';
+import { cleanBuildingName, cleanDistrict } from '@/src/utils/dataCleaners';
 import { LeaseDemandHelp } from './LeaseDemandHelp';
 import { RequiredMark } from './RequiredMark';
 import * as React from 'react';
@@ -11,15 +13,19 @@ import { AlertTriangle, CheckCircle2, ChevronRight, Loader2, X } from 'lucide-re
 
 import { demandNames } from '@/src/lib/system-config/schema';
 import { useSystemConfig } from '@/src/lib/system-config/client';
-import { leaseIndustryDictionary, type IndustryRow } from '../industryDictionary';
-import { leaseTransactionSchema, type LeaseTransactionFormData } from '../schemas/leaseTransactionSchema';
+import { createLeaseTransactionSchema, leaseTransactionSchema, type LeaseTransactionFormData } from '../schemas/leaseTransactionSchema';
 import { monthlyRent, dbGradeToFormGrade, currentLeasePeriod, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from '../leaseEntryModel';
-import { buildLeaseTransactionChanges, type LeaseFieldChange } from '../leaseTransactionChangeHistory';
-import { readLeasePaste, writeLeasePaste, setLeaseResume } from '../leaseResume';
-import { LeasePasteEntry } from './LeasePasteEntry';
+import { buildLeaseTransactionEditChanges, type LeaseFieldChange } from '../leaseTransactionChangeHistory';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { useDraftOwner } from '@/src/hooks/useCloudDraft';
+import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { leaseDraftDate, leaseDraftValues, parseLeaseDraft } from '../leaseDraftShape';
+import { getLeaseResume, readLeasePaste, writeLeasePaste, setLeaseResume } from '../leaseResume';
+import { LeasePasteEntry, type PasteReviewDraft } from './LeasePasteEntry';
 import { FormField } from './FormField';
-import { LeaseCompanyField } from './LeaseCompanyField';
-import { CompanyRegistryField } from './CompanyRegistryField';
+import { LeaseCompanyField, type LeaseCompanyDraft } from './LeaseCompanyField';
+import { CompanyRegistryField, type RegistryMatchDraft } from './CompanyRegistryField';
 import { SearchableSelect } from '@/src/components/ui/SearchableSelect';
 import { SaveStatus, type SaveState } from '@/src/components/data-entry/SaveStatus';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
@@ -37,7 +43,6 @@ import { useBodyScrollLock } from '@/src/hooks/useBodyScrollLock';
 import { buildingChoices, matchesBuildingChoice, uniqueNamedBuilding } from '@/src/lib/broker/buildingChoices';
 import { useBuildings } from '@/src/hooks/useBuildings';
 import { logAction } from '@/src/utils/audit';
-import { supabase } from '@/src/services/supabaseClient';
 import type { DuplicateCheckResult, LeaseTransaction } from '@/src/types/lease-transaction';
 import { Button, Dialog } from '@/src/components/ui';
 
@@ -116,13 +121,14 @@ interface EditConfirmationDialogProps {
   changes: LeaseFieldChange[];
   duplicateCheckUnavailable: boolean;
   onCancel: () => void;
+  reason: string;
+  setReason: (value: string) => void;
   onConfirm: (reason:string) => void;
 }
 
 const duplicateCheckNotice = '查重服务暂不可用，可直接核对后提交';
 
-function EditConfirmationDialog({ recordLabel, changes, duplicateCheckUnavailable, onCancel, onConfirm }: EditConfirmationDialogProps) {
-  const [reason,setReason]=React.useState('');
+function EditConfirmationDialog({ recordLabel, changes, duplicateCheckUnavailable, onCancel, onConfirm, reason, setReason }: EditConfirmationDialogProps) {
   return (
     <Dialog
       open
@@ -173,7 +179,17 @@ function LeaseSaveStatus({ state, savedAt }: { state: LeaseSaveState; savedAt: s
   }
 }
 
+const legacyEditSchema = createLeaseTransactionSchema(true);
+
+function cleanDraft<T extends object>(source: T): T {
+  const copy = { ...source } as T & Record<string, unknown>;
+  for (const key of ['industry', 'sub_industry', 'isCustomSubIndustry', 'customSubIndustryText']) delete copy[key];
+  return copy;
+}
+
 const DEFAULTS: Partial<LeaseTransactionFormData> = {
+  lease_start_month: '',
+  is_lease_start_unknown: false,
   is_manual_building: false,
   is_manual_old_building: false,
   is_face_rent_estimated: false,
@@ -184,22 +200,39 @@ const DEFAULTS: Partial<LeaseTransactionFormData> = {
 
 function changedDraftFields(original: Record<string, unknown>, edited: Record<string, unknown>) {
   const normalized = (value: unknown) => value === '' || value == null || (typeof value === 'number' && !Number.isFinite(value)) ? null : value;
-  return Object.keys({ ...original, ...edited }).filter(key => normalized(original[key]) !== normalized(edited[key]));
+  return Object.keys(cleanDraft({ ...original, ...edited })).filter(key => normalized(original[key]) !== normalized(edited[key]));
+}
+
+type Task = { id: string; checkLegacy: boolean };
+type MatchContext = { registry: RegistryMatchDraft | null; company: LeaseCompanyDraft | null; review: PasteReviewDraft | null };
+type LeaseEditorState = MatchContext & LeaseTransactionDraftSnapshot & {
+  pasteText: string; reason: string; basis: Record<string, unknown> | null; updatedAt: string | null;
+};
+function newTask(checkLegacy = false): Task {
+  return { id: formDraft('leaseNew', crypto.randomUUID()).draftId, checkLegacy };
 }
 
 export function LeaseTransactionForm(props: LeaseTransactionFormProps) {
-  return <LeaseTransactionWorkspace key={JSON.stringify([props.userId, props.mode, props.initialData?.id])} {...props} />;
+  return <LeaseTask key={JSON.stringify([props.userId, props.mode, props.initialData?.id])} {...props} />;
 }
 
-function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData }: LeaseTransactionFormProps) {
+function LeaseTask(props: LeaseTransactionFormProps) {
+  const [task, setTask] = React.useState<Task>(() => {
+    const resume = getLeaseResume(props.userId);
+    return resume && /^new:[0-9a-f-]{36}$/i.test(resume) ? { id: resume, checkLegacy: false } : newTask(true);
+  });
+  const owner = useDraftOwner(props.isOpen);
+  return <LeaseTransactionWorkspace {...props} key={task.id} task={task} switchTask={setTask}
+    cloudEnabled={!!owner && owner === props.userId} />;
+}
+
+function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData,
+  task, switchTask, cloudEnabled }: LeaseTransactionFormProps & {
+    task: Task; switchTask: (task: Task) => void; cloudEnabled: boolean;
+  }) {
   const { buildings, isLoading: buildingsLoading } = useBuildings({ revalidateOnMount: true, scope: userId });
-  const [industryRows, setIndustryRows] = React.useState<IndustryRow[]>([]);
   const { industry_dictionary: industryConfig } = useSystemConfig();
-  const dictionary = React.useMemo(() => leaseIndustryDictionary(industryRows, industryConfig), [industryRows, industryConfig]);
-  const customAllowed = industryConfig.custom_sub_industry_allowed;
   const demandOptions = industryConfig.demand_types?.filter(row => row.enabled).map(row => row.name) ?? [...demandNames];
-  const [isCustomSubIndustry, setIsCustomSubIndustry] = React.useState(false);
-  const [customSubIndustryText, setCustomSubIndustryText] = React.useState('');
   const [brokers, setBrokers] = React.useState<Array<{ user_id: string; name: string }>>([]);
   const [isOnBehalf, setIsOnBehalf] = React.useState(false);
   const [behalfUserId, setBehalfUserId] = React.useState('');
@@ -215,9 +248,22 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const [oldSubmarketUnknown, setOldSubmarketUnknown] = React.useState(false);
   const [oldDistrictUnknown, setOldDistrictUnknown] = React.useState(false);
   const [oldGradeUnknown, setOldGradeUnknown] = React.useState(false);
-  const [pasteText, setPasteText] = React.useState(() => mode === 'create' ? readLeasePaste(userId) : '');
+  const [pasteText, setPasteText] = React.useState(() => mode === 'create' && task.checkLegacy ? readLeasePaste(userId) : '');
+  const [reason, setReason] = React.useState('');
+  const [registry, setRegistry] = React.useState<RegistryMatchDraft | null>(null);
+  const [company, setCompany] = React.useState<LeaseCompanyDraft | null>(null);
+  const [review, setReview] = React.useState<PasteReviewDraft | null>(null);
+  const [restored, setRestored] = React.useState<MatchContext & { serial: number }>({
+    registry: null, company: null, review: null, serial: 0,
+  });
+  const [basis, setBasis] = React.useState(() => initialData ? {
+    updatedAt: initialData.updated_at ?? null, values: mapLeaseRecordToFormDefaults(initialData),
+  } : null);
+  const [legacy, setLegacy] = React.useState<LeaseTransactionDraftSnapshot | null>(null);
   const changePaste = (text: string) => {
-    setPasteText(text); writeLeasePaste(userId, text);
+    setPasteText(text);
+    if (cloudEnabled) return;
+    writeLeasePaste(userId, text);
     if (text) setLeaseResume(userId, 'create');
   };
   const [recentBuildings, setRecentBuildings] = React.useState<string[]>([]);
@@ -228,6 +274,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     data: LeaseTransactionFormData;
     payload: LeaseTransaction;
     changes: LeaseFieldChange[];
+    signature: string;
   } | null>(null);
   const [, setForceSubmit] = React.useState(false);
   const forceSubmitRef = React.useRef(false);
@@ -235,16 +282,25 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const [submitError, setSubmitErrorMessage] = React.useState<string | null>(null);
   const [submittedRecord, setSubmittedRecord] = React.useState<LeaseTransaction | null>(null);
   const [draftSavedAt, setDraftSavedAt] = React.useState<string | null>(null);
-  const [draftHydrated, setDraftHydrated] = React.useState(mode !== 'create');
+  const [draftHydrated, setDraftHydrated] = React.useState(mode !== 'create' || !task.checkLegacy);
   const [draftReadFailed, setDraftReadFailed] = React.useState(false);
   const [draftUiBaseline, setDraftUiBaseline] = React.useState('');
-  const restoredLocal = React.useRef(false);
+  const [restoredLocal, setRestoredLocal] = React.useState(false);
   const createInitializedRef = React.useRef(false);
   const editInitializedRef = React.useRef<string | null>(null);
   const draftLoadTokenRef = React.useRef(0);
   const savedDraftSignatureRef = React.useRef<string | null>(null);
   const operationRef = React.useRef<'saving' | 'submitting' | null>(null);
   const [showLeaveConfirmation, setShowLeaveConfirmation] = React.useState(false);
+  // The parent keys each actor, operation and task separately. A closed and
+  // reopened instance also needs its own lifetime for late async replies.
+  const lifetime = React.useMemo(() => isOpen ? Symbol('lease') : null, [isOpen]);
+  const openLifetime = React.useRef<symbol | null>(null);
+  React.useLayoutEffect(() => {
+    openLifetime.current = lifetime;
+    return () => { openLifetime.current = null; operationRef.current = null; };
+  }, [lifetime]);
+  const current = () => !!lifetime && openLifetime.current === lifetime;
 
   const {
     register,
@@ -258,32 +314,28 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setError,
     clearErrors,
   } = useForm<LeaseTransactionFormData>({
-    resolver: zodResolver(leaseTransactionSchema) as Resolver<LeaseTransactionFormData>,
+    resolver: zodResolver(mode === 'edit' && initialData && !initialData.lease_start_month && !initialData.is_lease_start_unknown
+      ? legacyEditSchema : leaseTransactionSchema) as Resolver<LeaseTransactionFormData>,
     mode: 'onTouched',
     defaultValues: DEFAULTS,
   });
 
-  const [demandType, selectedYear, selectedIndustry, selectedSubMarket, selectedBuilding, selectedOldBuilding,
-    selectedSubIndustry, selectedBuildingGrade, selectedOldSubMarket, selectedOldBuildingGrade, selectedQuarter] = useWatch({
+  const [demandType, selectedYear, selectedSubMarket, selectedBuilding, selectedOldBuilding,
+    selectedBuildingGrade, selectedOldSubMarket, selectedOldBuildingGrade, selectedQuarter] = useWatch({
     control,
-    name: ['demand_type', 'transaction_year', 'industry', 'sub_market', 'new_building', 'old_address',
-      'sub_industry', 'building_grade', 'old_sub_market', 'old_building_grade', 'transaction_quarter'],
+    name: ['demand_type', 'transaction_year', 'sub_market', 'new_building', 'old_address',
+      'building_grade', 'old_sub_market', 'old_building_grade', 'transaction_quarter'],
   });
   const { years: availableYears, quarters: availableQuarters } = getAvailableLeasePeriods(new Date(), selectedYear);
   const buildingOptions = React.useMemo(() => buildingChoices(buildings ?? []), [buildings]);
   const submarkets = React.useMemo(() => Array.from(new Set((buildings ?? []).map((building) => building.submarket).filter((value): value is string => Boolean(value)))).sort(), [buildings]);
-  const industryOptions = dictionary.names;
-  const subIndustryOptions = dictionary.options(selectedIndustry || '');
-  if (customAllowed && subIndustryOptions.length && !subIndustryOptions.includes('其他')) subIndustryOptions.push('其他');
-  const canApplySuggestion = (field: 'industry' | 'sub_market', value: string) => field === 'industry'
-    ? !selectedIndustry && !!dictionary.industryName(value)
-    : !buildingLocked && !selectedSubMarket && submarkets.includes(value);
+  const canApplySuggestion = (_field: 'sub_market', value: string) =>
+    !buildingLocked && !selectedSubMarket && submarkets.includes(value);
+  const [startMonth, startUnknown] = useWatch({ control, name: ['lease_start_month', 'is_lease_start_unknown'] });
   const errorCount = Object.keys(errors).length;
   const dirtyCount = Object.keys(dirtyFields).length;
 
   const currentDraftUi = React.useMemo(() => ({
-    isCustomSubIndustry,
-    customSubIndustryText,
     isOnBehalf,
     behalfUserId,
     manualBuilding,
@@ -299,8 +351,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     oldDistrictUnknown,
     oldGradeUnknown,
   }), [
-    isCustomSubIndustry,
-    customSubIndustryText,
     isOnBehalf,
     behalfUserId,
     manualBuilding,
@@ -318,7 +368,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   ]);
   const currentDraftUiSignature = React.useMemo(() => JSON.stringify(currentDraftUi), [currentDraftUi]);
   const currentDraftUiRef = React.useRef(currentDraftUi);
-  currentDraftUiRef.current = currentDraftUi;
+  React.useLayoutEffect(() => { currentDraftUiRef.current = currentDraftUi; }, [currentDraftUi]);
   useBodyScrollLock(isOpen);
   const busy = isSubmitting || submitState === 'checking' || submitState === 'saving' || submitState === 'submitting';
   const hasUnsavedChanges = React.useCallback(() => {
@@ -327,13 +377,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     if (mode === 'create' && savedDraftSignatureRef.current) {
       return JSON.stringify({ version: 1, values: getValues(), ui: currentDraftUiRef.current }) !== savedDraftSignatureRef.current;
     }
-    return restoredLocal.current || dirtyCount > 0 || Boolean(draftUiBaseline && JSON.stringify(currentDraftUiRef.current) !== draftUiBaseline);
-  }, [dirtyCount, draftUiBaseline, getValues, mode, submittedRecord, pasteText]);
+    return restoredLocal || dirtyCount > 0 || Boolean(draftUiBaseline && JSON.stringify(currentDraftUiRef.current) !== draftUiBaseline);
+  }, [dirtyCount, draftUiBaseline, getValues, mode, submittedRecord, pasteText, restoredLocal]);
   const requestClose = React.useCallback(() => {
     if (busy || operationRef.current || showLeaveConfirmation || showDuplicate || pendingEdit) return;
     if (hasUnsavedChanges()) setShowLeaveConfirmation(true);
     else onClose();
-  }, [busy, hasUnsavedChanges, onClose, pendingEdit, showDuplicate, showLeaveConfirmation]);
+  }, [busy, hasUnsavedChanges, onClose, pendingEdit, showDuplicate, showLeaveConfirmation, setShowLeaveConfirmation]);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -368,42 +418,21 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     } catch { setRecentBuildings([]); }
   }, [isOpen, recentBuildingsKey]);
 
-  React.useEffect(() => {
-    if (!isOpen) return;
-    let cancelled = false;
-    const load = async () => {
-      const rows: IndustryRow[] = [];
-      for (;;) {
-        const { data, error, count } = await supabase.from('industry_classification')
-          .select('industry_level1,sub_industry,aliases,sort_order,is_active', { count: 'exact' })
-          .eq('is_active', true).order('sort_order').order('industry_level1').order('sub_industry').order('id')
-          .range(rows.length, rows.length + 499);
-        if (cancelled) return;
-        if (error || !data || count == null || (!data.length && rows.length < count)) throw new Error();
-        rows.push(...data);
-        if (rows.length === count) break;
-        if (rows.length > count) throw new Error();
-      }
-      setIndustryRows(rows);
-    };
-    void load().catch(() => {
-      if (cancelled) return;
-      setIndustryRows([]);
-      setSubmitErrorMessage('行业字典读取失败，请重新打开表单。');
-    });
-    return () => { cancelled = true; };
-  }, [isOpen, industryConfig]);
 
   React.useEffect(() => {
-    if (!isOpen) return;
-    if (mode === 'create' && brokers.length === 0) {
-      void getAllBrokers().then((list) => setBrokers(list.filter((broker) => broker.user_id !== userId))).catch((error) => console.error('获取业务员列表失败', error));
-    }
+    if (!isOpen || mode !== 'create' || brokers.length) return;
+    const request = new AbortController();
+    void getAllBrokers({ signal: request.signal }).then(list => {
+      if (!request.signal.aborted) setBrokers(list.filter(broker => broker.user_id !== userId && broker.name?.trim()));
+    }).catch(() => {
+      if (!request.signal.aborted) setBrokers([]);
+    });
+    return () => request.abort();
   }, [isOpen, mode, brokers.length, userId]);
 
   const initialUiSignature = React.useRef(currentDraftUiSignature);
   const initializeCreate = React.useCallback((readDraft: boolean) => {
-    restoredLocal.current = false;
+    setRestoredLocal(false);
     savedDraftSignatureRef.current = null;
     setShowLeaveConfirmation(false);
     setSubmittedRecord(null);
@@ -434,13 +463,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setOldBuildingLocked(false);
     setIsOnBehalf(false);
     setBehalfUserId('');
-    setIsCustomSubIndustry(false);
-    setCustomSubIndustryText('');
-  }, [reset]);
+  }, [reset, setShowLeaveConfirmation, setSubmitErrorMessage, setSubmitState, setForceSubmit, setShowDuplicate, setPendingEdit]);
 
   const restoreUi = React.useCallback((ui: LeaseTransactionDraftSnapshot['ui']) => {
-    setIsCustomSubIndustry(ui.isCustomSubIndustry);
-    setCustomSubIndustryText(ui.customSubIndustryText || '');
     setIsOnBehalf(ui.isOnBehalf);
     setBehalfUserId(ui.behalfUserId || '');
     setManualBuilding(ui.manualBuilding);
@@ -485,10 +510,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setPendingEdit(null);
       setDraftHydrated(true);
       reset(mapLeaseRecordToFormDefaults(initialData));
-      const standardSubIndustries = dictionary.options(initialData.industry || '');
-      const customSubIndustry = Boolean(customAllowed && initialData.sub_industry && standardSubIndustries.length > 0 && !dictionary.resolve(initialData.industry || '', initialData.sub_industry));
-      setIsCustomSubIndustry(customSubIndustry);
-      setCustomSubIndustryText(customSubIndustry ? initialData.sub_industry || '' : '');
       // Saved rent values use the monthly basis, including low monthly rents.
       setFaceRentUnit('monthly');
       setEffectiveRentUnit('monthly');
@@ -506,8 +527,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setManualOldBuilding(Boolean(initialData.is_manual_old_building) || Boolean(initialData.old_address && !oldMatch && initialData.old_address !== '未知'));
       const originalUi = {
         ...currentDraftUiRef.current,
-        isCustomSubIndustry: customSubIndustry,
-        customSubIndustryText: customSubIndustry ? initialData.sub_industry || '' : '',
         faceRentUnit: 'monthly' as const,
         effectiveRentUnit: 'monthly' as const,
         floorInfoUnknown: initialData.floor_info === '未知', floorUnknown: initialData.floor === '未知',
@@ -520,7 +539,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       };
       setDraftUiBaseline(JSON.stringify(originalUi));
       const local = initialData.id ? readLeaseRecovery(userId, initialData.id) : null;
-      restoredLocal.current = Boolean(local);
+      setRestoredLocal(Boolean(local));
       if (local?.baseline) {
         const defaults = mapLeaseRecordToFormDefaults(initialData);
         // Replay only the operator's edits onto the fresh, authorized record.
@@ -535,33 +554,43 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
     if (mode === 'create' && !createInitializedRef.current) {
       createInitializedRef.current = true;
-      initializeCreate(true);
+      initializeCreate(task.checkLegacy);
     }
-  }, [isOpen, mode, initialData, reset, buildings, dictionary, customAllowed, userId, initializeCreate, restoreUi]);
+  }, [isOpen, mode, initialData, reset, buildings, userId, initializeCreate, restoreUi, task.checkLegacy]);
 
   React.useEffect(() => {
     if (!isOpen || mode !== 'create' || !userId || draftHydrated) return;
     const token = ++draftLoadTokenRef.current;
 
     void (async () => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const local = readLeaseRecovery(userId);
         // Unsaved edits retain the cloud revision they were based on. A clean
         // copy yields to later saves and deletions from other windows.
-        const record = local && !local.saved ? local : await getLeaseTransactionDraft(userId).catch(error => {
+        const record = local && !local.saved ? local : await Promise.race([
+          getLeaseTransactionDraft(userId),
+          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('旧草稿读取超时')), 900); }),
+        ]).catch(error => {
           if (!local) throw error;
           return local;
         });
         if (token !== draftLoadTokenRef.current) return;
 
+        if (record && cloudEnabled) {
+          // Loading an old singleton never replaces an in-progress independent entry.
+          setLegacy(record.draft);
+          return;
+        }
         if (record) {
-          reset({ ...DEFAULTS, ...(record.draft.values as Partial<LeaseTransactionFormData>) });
-          const ui = record.draft.ui;
+          reset({ ...DEFAULTS, ...cleanDraft(record.draft.values) });
+          const ui = cleanDraft(record.draft.ui);
           restoreUi(ui);
           setDraftSavedAt(record.updatedAt);
           setDraftUiBaseline(JSON.stringify(ui));
-          restoredLocal.current = Boolean(local && !local.saved);
-          setSubmitState(restoredLocal.current ? 'restored' : record === local ? 'localCopy' : 'cloudCopy');
+          const unsaved = Boolean(local && !local.saved);
+          setRestoredLocal(unsaved);
+          setSubmitState(unsaved ? 'restored' : record === local ? 'localCopy' : 'cloudCopy');
         } else {
           if (local) writeLeaseRecovery(userId, null);
           setSubmitState('idle');
@@ -574,26 +603,106 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         setSubmitState('idle');
         setDraftUiBaseline(JSON.stringify(currentDraftUiRef.current));
       } finally {
+        clearTimeout(timeout);
         if (token === draftLoadTokenRef.current) setDraftHydrated(true);
       }
     })();
 
     return () => { draftLoadTokenRef.current += 1; };
-  }, [isOpen, mode, userId, draftHydrated, reset, restoreUi]);
+  }, [isOpen, mode, userId, draftHydrated, reset, restoreUi, cloudEnabled]);
+
+  // useWatch reports every field, including controller writes and clearing a
+  // numeric input. Normalise only transient NaN values before JSON transport.
+  const watched = useWatch({ control, disabled: !cloudEnabled });
+  const dirty = !!(dirtyCount || restoredLocal || pasteText || reason || registry || review ||
+    company?.expandedCompany || (company?.highlighted ?? -1) >= 0 ||
+    draftUiBaseline && currentDraftUiSignature !== draftUiBaseline);
+  const valueFor = (values: Record<string, unknown>): LeaseEditorState => ({
+    version: 1, values: Object.fromEntries(Object.entries(values).map(([key, value]) =>
+      [key, typeof value === 'number' && !Number.isFinite(value) ? null : value])),
+    ui: currentDraftUi, pasteText, reason, company, registry, review,
+    basis: basis?.values ?? null, updatedAt: basis?.updatedAt ?? null,
+  });
+  const live = useFormDraft<LeaseEditorState>({
+    enabled: cloudEnabled && isOpen && (mode === 'create' || !!initialData?.id),
+    form: mode === 'edit' ? formDraft('leaseEdit', initialData?.id ?? 'none')
+      : { ...formDraft('leaseNew'), draftId: task.id },
+    dirty: !!draftUiBaseline && dirty,
+    value: submittedRecord ? undefined : valueFor(watched),
+    onRecover: raw => {
+      const parsed = parseLeaseDraft(raw);
+      const basis = raw.basis == null ? null : leaseDraftValues(raw.basis);
+      if (!parsed || (raw.basis != null && !basis) || (raw.updatedAt != null && !leaseDraftDate(raw.updatedAt))
+        || (mode === 'edit' && !basis) || (raw.pasteText != null && typeof raw.pasteText !== 'string')
+        || (raw.reason != null && typeof raw.reason !== 'string')) throw new Error('无法读取此成交草稿。');
+      // Older lookup hints are optional. Missing or malformed hints cannot
+      // erase the typed company, paste text or the rest of the transaction.
+      const { company, registry, review } = raw;
+      const saved = { ...raw, ...parsed, basis,
+        company: company && typeof company.open === 'boolean' && typeof company.expandedCompany === 'string'
+          && Number.isSafeInteger(company.highlighted) ? company : null,
+        registry: registry && typeof registry.query === 'string' && typeof registry.term === 'string'
+          && [registry.keywords, registry.names].every(list => Array.isArray(list) && list.every(v => typeof v === 'string'))
+          && Number.isSafeInteger(registry.highlighted) && (!registry.brandSelection ||
+            (typeof registry.brandSelection.brand === 'string' && typeof registry.brandSelection.keyword === 'string')) ? registry : null,
+        review: review && Array.isArray(review.selected) && Array.isArray(review.baseline)
+          && review.baseline.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === 'string'))
+          && typeof review.filter === 'string' && typeof review.original === 'boolean'
+          && Array.isArray(review.review?.notes) && review.review.notes.every(note => typeof note === 'string')
+          && Array.isArray(review.review.values) && review.review.values.every(item => item && typeof item.field === 'string'
+            && typeof item.display === 'string' && typeof item.sourceSnippet === 'string'
+            && (item.uncertainReason == null || typeof item.uncertainReason === 'string')
+            && ['string', 'number', 'boolean'].includes(typeof item.value)) ? review : null,
+      };
+      if (mode === 'edit' && initialData && saved.basis) {
+        const current = mapLeaseRecordToFormDefaults(initialData);
+        const changed = changedDraftFields(saved.basis, saved.values);
+        reset({ ...current, ...Object.fromEntries(changed.map(key => [key, saved.values[key]])) });
+        setBasis({ updatedAt: saved.updatedAt, values: cleanDraft(saved.basis) });
+      } else reset({ ...DEFAULTS, ...cleanDraft(saved.values) });
+      restoreUi(saved.ui);
+      setPasteText(saved.pasteText ?? ''); setReason(saved.reason ?? '');
+      setCompany(saved.company); setRegistry(saved.registry); setReview(saved.review);
+      setRestored(previous => ({ serial: previous.serial + 1, company: saved.company, registry: saved.registry, review: saved.review }));
+      setRestoredLocal(true);
+      setSubmitState('restored'); setSubmitErrorMessage(null);
+    },
+  });
+  const stale = mode === 'edit' && !!initialData && basis?.updatedAt !== (initialData.updated_at ?? null);
+  const chooseTask = async (next: Task) => {
+    await live.waitLocal();
+    if (!current()) return;
+    setLeaseResume(userId, next.id);
+    switchTask(next);
+  };
+  const importLegacy = () => {
+    if (!legacy) return;
+    reset({ ...DEFAULTS, ...cleanDraft(legacy.values) });
+    restoreUi(legacy.ui);
+    setRestoredLocal(true);
+    setSubmitState('restored');
+    setLegacy(null);
+  };
+  React.useEffect(() => {
+    if (cloudEnabled && isOpen && dirty && !submittedRecord) {
+      setLeaseResume(userId, mode === 'create' ? task.id : initialData?.id ?? null);
+    }
+  }, [cloudEnabled, dirty, userId, mode, task.id, isOpen, submittedRecord, initialData?.id]);
 
   const persistRecovery = React.useCallback((updatedAt: string | null, saved = false) => {
+    if (cloudEnabled) return;
     const draft: LeaseTransactionDraftSnapshot = { version: 1, values: getValues(), ui: currentDraftUiRef.current };
     const recordId = mode === 'edit' ? initialData?.id : undefined;
     if (mode === 'edit' && !recordId) return;
     const baseline = initialData && recordId ? mapLeaseRecordToFormDefaults(initialData) : undefined;
     const uiBaseline = recordId && draftUiBaseline ? JSON.parse(draftUiBaseline) : undefined;
     if (recordId && baseline && !changedDraftFields(baseline, draft.values).length && draftUiBaseline === JSON.stringify(draft.ui)) {
-      writeLeaseRecovery(userId, null, recordId); setLeaseResume(userId, null); restoredLocal.current = false;
+      writeLeaseRecovery(userId, null, recordId); setLeaseResume(userId, null); setRestoredLocal(false);
       return;
     }
     writeLeaseRecovery(userId, { draft, updatedAt, saved, baseline, uiBaseline }, recordId);
     setLeaseResume(userId, saved && !readLeasePaste(userId) ? null : recordId || 'create');
-  }, [userId, getValues, initialData, mode, draftUiBaseline]);
+  }, [cloudEnabled, userId, getValues, initialData, mode, draftUiBaseline]);
 
   React.useLayoutEffect(() => {
     if (!isOpen || !draftHydrated || submittedRecord) return;
@@ -611,13 +720,23 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     if (!isOpen || !draftHydrated || !draftUiBaseline || submittedRecord || !changed) return;
     if (hasUnsavedChanges()) persistRecovery(draftSavedAt);
     else if (draftSavedAt) persistRecovery(draftSavedAt, true);
-    else { writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined); setLeaseResume(userId, null); }
+    else if (!cloudEnabled) { writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined); setLeaseResume(userId, null); }
     if (currentDraftUiSignature === draftUiBaseline) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Match the save status to the recovered browser draft.
     setSubmitState(markModified);
-  }, [isOpen, mode, draftHydrated, draftUiBaseline, currentDraftUiSignature, hasUnsavedChanges, persistRecovery, draftSavedAt, userId, submittedRecord, initialData?.id]);
+  }, [isOpen, mode, draftHydrated, draftUiBaseline, currentDraftUiSignature, hasUnsavedChanges, persistRecovery, draftSavedAt, userId, submittedRecord, initialData?.id, cloudEnabled]);
 
-  const saveDraft = React.useCallback(async () => {
+  const saveLegacyDraft = async (snapshot: LeaseTransactionDraftSnapshot) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        saveLeaseTransactionDraft(userId, userName, snapshot, draftSavedAt),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('未收到草稿保存确认。')), 1500); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  };
+
+  const saveDraft = async () => {
     if (mode !== 'create' || !draftHydrated || !userId || operationRef.current) return false;
     const snapshot: LeaseTransactionDraftSnapshot = {
       version: 1,
@@ -629,26 +748,31 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setSubmitErrorMessage(null);
     setSubmitState('saving');
     try {
-      const savedAt = await saveLeaseTransactionDraft(userId, userName, snapshot, draftSavedAt);
+      const savedAt = cloudEnabled
+        ? (await live.prepare(valueFor(snapshot.values)))?.updated_at ?? null
+        : await saveLegacyDraft(snapshot);
+      if (!current()) return false;
+      if (!savedAt) throw new Error('未收到云端确认。');
       setDraftSavedAt(savedAt);
       setDraftReadFailed(false);
       setDraftUiBaseline(JSON.stringify(snapshot.ui));
       savedDraftSignatureRef.current = JSON.stringify(snapshot);
       const savedCurrentInput = JSON.stringify({ version: 1, values: getValues(), ui: currentDraftUiRef.current }) === savedDraftSignatureRef.current;
-      restoredLocal.current = false;
+      setRestoredLocal(false);
       persistRecovery(savedAt, savedCurrentInput);
       setSubmitState(savedCurrentInput ? 'saved' : 'unsaved');
       return savedCurrentInput;
     } catch (error) {
+      if (!current()) return false;
       console.error('Lease draft save failed', error);
       const message = error instanceof Error ? error.message : '草稿保存失败';
       setSubmitState('draftError');
       setSubmitErrorMessage(message.startsWith('草稿保存失败') ? message : `草稿保存失败。${message}`);
       return false;
     } finally {
-      operationRef.current = null;
+      if (current()) operationRef.current = null;
     }
-  }, [mode, draftHydrated, userId, userName, getValues, currentDraftUi, draftSavedAt, persistRecovery]);
+  };
 
   const selectBuilding = (id: string, old = false) => {
     const building = (buildings ?? []).find(item => item.id === id);
@@ -742,6 +866,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         mode === 'edit' ? initialData?.family_id ?? initialData?.id : undefined,
         data.transaction_year,
       );
+      if (!current()) return true;
       setDuplicateCheckUnavailable(result.unavailable === true);
       if (result.hasDuplicate && result.duplicates.length > 0) {
         setDuplicates(result.duplicates);
@@ -751,6 +876,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       }
       return false;
     } catch {
+      if (!current()) return true;
       setDuplicateCheckUnavailable(true);
       return false;
     }
@@ -763,14 +889,15 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     try { window.localStorage.setItem(recentBuildingsKey, JSON.stringify(next)); } catch { /* non-critical */ }
   };
 
-  const buildPayload = (data: LeaseTransactionFormData): LeaseTransaction => {
+  const buildPayload = (data: LeaseTransactionFormData, submitter: { user_id: string; name: string }): LeaseTransaction => {
     const isRelocation = data.demand_type === '搬迁';
     return {
       company: data.company?.trim() || '',
       suspected_company_fullname: data.suspected_company_fullname?.trim() || null,
       enterprise_type: data.enterprise_type || null,
-      industry: data.industry?.trim() || null,
-      sub_industry: isCustomSubIndustry && customSubIndustryText.trim() ? customSubIndustryText.trim() : (data.sub_industry?.trim() || null),
+      ...(mode === 'create' ? { industry: null, sub_industry: null } : {}),
+      lease_start_month: leaseMonthToDate(data.lease_start_month),
+      is_lease_start_unknown: !!data.is_lease_start_unknown,
       demand_type: data.demand_type || null,
       relocation_area_change: isRelocation ? data.relocation_area_change || null : null,
       new_building: data.new_building?.trim() || '',
@@ -797,45 +924,86 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       remarks: data.remarks?.trim() || null,
       is_manual_building: data.is_manual_building,
       is_manual_old_building: data.is_manual_old_building,
-      submitter_id: isOnBehalf && behalfUserId ? behalfUserId : userId,
-      submitter_name: isOnBehalf && behalfUserId ? brokers.find((broker) => broker.user_id === behalfUserId)?.name || userName : userName,
+      submitter_id: submitter.user_id,
+      submitter_name: submitter.name,
     };
   };
 
-  const persistTransaction = async (data: LeaseTransactionFormData, payload: LeaseTransaction) => {
-    if (operationRef.current) return;
+  const submissionSignature = () => JSON.stringify([getValues(), currentDraftUiRef.current]);
+  const unchangedSinceCheck = (signature: string) => {
+    if (!current()) return false;
+    if (signature === submissionSignature()) return true;
+    setSubmitState('unsaved');
+    setSubmitErrorMessage('核对期间内容有变化，请重新提交当前表单。');
+    return false;
+  };
+  const persistTransaction = async (data: LeaseTransactionFormData, payload: LeaseTransaction, signature: string) => {
+    if (operationRef.current || !unchangedSinceCheck(signature)) return;
     operationRef.current = 'submitting';
     setSubmitErrorMessage(null);
     setSubmitState('submitting');
 
     try {
+      if (mode === 'edit' && !initialData?.id) {
+        setSubmitState('error');
+        setSubmitErrorMessage(unconfirmedLeaseRevision);
+        return;
+      }
+      if (stale) throw new Error('正式成交已更新，请重新核对。');
+      const revision = cloudEnabled ? await live.prepare(valueFor(getValues())) : null;
+      if (!unchangedSinceCheck(signature)) return;
       const result = mode === 'edit' && initialData?.id
         ? await updateTransaction(initialData.id, initialData.transaction_date && !payload.transaction_date
           ? {...payload, transaction_date:''} : payload, userId, initialData.updated_at)
-        : await submitTransaction(payload);
+        : revision ? await submitTransaction(payload, revision)
+        : await submitTransaction(payload, undefined, { draft_id: task.id, owner_id: userId });
+      if (!current()) return;
       if (!result.success || !result.data) {
         setSubmitState('error');
         setSubmitErrorMessage(result.error || '提交失败，请重试。');
         return;
       }
 
-      if (mode === 'create') changePaste('');
-      setLeaseResume(userId, null);
-      writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined);
-      if (mode === 'create') {
-        try {
-          await deleteLeaseTransactionDraft(userId, draftSavedAt);
-          setDraftSavedAt(null);
-          setDraftUiBaseline('');
-        } catch (draftError) {
-          // The transaction is already committed. Never invite a retry that could duplicate it.
-          console.error('Lease transaction saved but draft cleanup failed', draftError);
+      if (mode === 'edit') {
+        if (!unchangedSinceCheck(signature)) return;
+        const patch: Partial<LeaseTransaction> = {
+          ...payload, new_building: cleanBuildingName(payload.new_building) ?? '', district: cleanDistrict(payload.district),
+        };
+        if (!initialData?.transaction_date && !payload.transaction_date) delete patch.transaction_date;
+        delete patch.submitter_name;
+        delete patch.modification_reason;
+        if (!initialData?.id || !initialData.updated_at || !matchesLeaseRevision(result.data, {
+          p_source_id: initialData.id, p_expected_updated_at: initialData.updated_at,
+          p_patch: patch, p_reason: payload.modification_reason,
+        }, initialData)) {
+          setSubmitState('error');
+          setSubmitErrorMessage(unconfirmedLeaseRevision);
+          return;
         }
       }
 
-      if (mode === 'create') logAction(userId, 'SUBMIT_LEASE_TRANSACTION', {
+      const recordId = result.data.id;
+      if (cloudEnabled) {
+        await live.complete(revision, mode === 'create').catch(() => undefined);
+        if (!current()) return;
+      }
+      setLeaseResume(userId, null);
+      if (cloudEnabled) {
+        if (mode === 'edit') writeLeaseRecovery(userId, null, initialData?.id);
+      } else {
+        if (mode === 'create') changePaste('');
+        writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined);
+      }
+      if (mode === 'create' && !cloudEnabled) {
+        // A committed transaction never waits for legacy draft cleanup.
+        void Promise.resolve().then(() => deleteLeaseTransactionDraft(userId, draftSavedAt)).catch(() => undefined);
+        setDraftSavedAt(null);
+        setDraftUiBaseline('');
+      }
+
+      if (mode === 'create') void Promise.resolve().then(() => logAction(userId, 'SUBMIT_LEASE_TRANSACTION', {
         mode,
-        recordId: result.data.id,
+        recordId,
         company: data.company,
         building: data.new_building,
         area: data.area_sqm,
@@ -843,26 +1011,29 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         year: data.transaction_year,
         quarter: data.transaction_quarter,
         target_table: 'lease_transactions',
-        target_id: result.data.id,
+        target_id: recordId,
         target_name: `${data.company} · ${data.new_building}`,
-      });
+      })).catch(() => undefined);
       persistRecentBuilding(data.new_building);
       setSubmittedRecord(result.data);
       setSubmitState('submitted');
       setPendingEdit(null);
       setForceSubmit(false);
       forceSubmitRef.current = false;
-      onSubmitSuccess();
+      // A refresh error cannot revoke the confirmed business receipt.
+      try { void Promise.resolve(onSubmitSuccess()).catch(() => undefined); } catch { /* the receipt remains visible */ }
     } catch (error) {
+      if (!current()) return;
       console.error('Lease transaction submission failed', error);
       setSubmitState('error');
       setSubmitErrorMessage('提交失败，请重试。当前表单内容仍保留。');
     } finally {
-      operationRef.current = null;
+      if (current()) operationRef.current = null;
     }
   };
 
   const submitValidated = async (data: LeaseTransactionFormData) => {
+    if (live.offered || stale) { setSubmitErrorMessage('请先核对草稿与正式记录。'); return; }
     if (!demandOptions.includes(data.demand_type)) {
       setError('demand_type', { type: 'validate', message: '该需求类型已停用，请重新选择。' });
       return;
@@ -872,20 +1043,20 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setSubmitErrorMessage('选择“代他人填报”后，必须选择被代报人。');
       return;
     }
-    const payload = buildPayload(data);
-    const unchanged = mode === 'edit' && initialData?.industry === payload.industry && initialData?.sub_industry === payload.sub_industry;
-    if (!unchanged) {
-      const classification = dictionary.resolve(payload.industry ?? '', payload.sub_industry ?? '', isCustomSubIndustry);
-      if (!classification) {
-        setSubmitErrorMessage('请选择当前可用的行业和所属子行业。');
-        return;
-      }
-      Object.assign(payload, classification);
+    const submitter = mode === 'create' && isOnBehalf
+      ? brokers.find(broker => broker.user_id === behalfUserId)
+      : { user_id: userId, name: userName };
+    if (!submitter) {
+      setSubmitErrorMessage('尚未核实被代报人，请等待名单加载完成或重新选择。');
+      return;
     }
+    const signature = submissionSignature();
+    const payload = buildPayload(data, submitter);
     if (!forceSubmitRef.current && await findDuplicates(data)) return;
+    if (!unchangedSinceCheck(signature)) return;
 
     if (mode === 'edit' && initialData) {
-      const changes = buildLeaseTransactionChanges(initialData, payload);
+      const changes = buildLeaseTransactionEditChanges(initialData, payload);
       if (changes.length === 0) {
         setSubmitErrorMessage(null);
         setSubmitState('unchanged');
@@ -897,12 +1068,12 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       // Ownership is never editable. Preserve older unreported dates unless explicitly cleared.
       payload.submitter_id=initialData.submitter_id;
       payload.submitter_name=initialData.submitter_name;
-      setPendingEdit({ data, payload, changes });
+      setPendingEdit({ data, payload, changes, signature });
       setSubmitState('idle');
       return;
     }
 
-    await persistTransaction(data, payload);
+    await persistTransaction(data, payload, signature);
   };
 
   const invalidSubmit = (formErrors: typeof errors) => {
@@ -914,7 +1085,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   };
 
   const continueAdding = () => {
-    initializeCreate(false);
+    // The business receipt has already been verified. Never ask a failed
+    // draft store for permission, or reuse this receipt for the next deal.
+    switchTask(newTask());
     window.requestAnimationFrame(() => document.getElementById('company')?.focus());
   };
 
@@ -957,12 +1130,33 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
           <div className="flex items-center justify-between gap-3">
             <h2 id="lease-entry-title" className="shrink-0 text-sm font-semibold text-slate-900">{mode === 'edit' ? '编辑成交记录' : '新增成交记录'}</h2>
             <div className="flex min-h-9 min-w-0 items-center gap-2">
-              {draftHydrated && <LeaseSaveStatus state={submitState} savedAt={draftSavedAt} />}
+              {draftHydrated && !cloudEnabled && <LeaseSaveStatus state={submitState} savedAt={draftSavedAt} />}
               <button type="button" onClick={requestClose} disabled={busy} className="flex size-9 shrink-0 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-secondary)] max-sm:size-11 pointer-coarse:size-11 transition hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50" aria-label="关闭填报"><X size={17} /></button></div>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit(submitValidated, invalidSubmit)} className="flex min-h-0 flex-1 flex-col" autoComplete="off">
+        {cloudEnabled && <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-1 text-sm">
+          <FormDraftPanel draft={live}>
+            {mode === 'create' && <>
+              <Button type="button" size="sm" variant="secondary" disabled={busy}
+                onClick={() => void chooseTask(newTask()).catch(() => setSubmitErrorMessage('本机保存失败，请先导出草稿。'))}>另开一笔</Button>
+              <DraftPicker label="继续其他成交" prefix={formDraft('leaseNew')} disabled={busy}
+                onSelect={id => chooseTask({ id, checkLegacy: false })} />
+            </>}
+          </FormDraftPanel>
+          {legacy && <Button type="button" size="sm" variant="secondary" disabled={dirty || busy || live.offered}
+            onClick={importLegacy}>载入旧版草稿</Button>}
+          {stale && initialData && <div role="alert" className="w-full text-amber-900">
+            这份草稿保存后，正式成交已更新。仅带入你改过的字段，请核对后再提交。
+            <details><summary>查看当前成交</summary>
+              <p>{initialData.company} · {initialData.new_building} · {initialData.area_sqm} ㎡ · {initialData.remarks || '无备注'}</p>
+            </details>
+            <Button size="sm" variant="secondary" onClick={() => setBasis({
+              values: mapLeaseRecordToFormDefaults(initialData), updatedAt: initialData.updated_at ?? null,
+            })}>按最新版本继续核对</Button>
+          </div>}
+        </div>}
+        <form onSubmit={event => void handleSubmit(submitValidated, invalidSubmit)(event)} className="flex min-h-0 flex-1 flex-col" autoComplete="off">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {submitError && <div className="sticky top-0 z-20 border-b border-slate-200 bg-white p-2.5"><ValidationMessage severity="error">{submitError}</ValidationMessage></div>}
 
@@ -970,11 +1164,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             {draftReadFailed && (
               <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-3 text-sm text-rose-700">
                 <p role="alert">草稿读取失败。可以继续填写，保存前请确认本次内容。</p>
-                {!hasUnsavedChanges() && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => { setDraftReadFailed(false); setDraftHydrated(false); }}>重新读取草稿</Button>}
+                {!dirty && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => { setDraftReadFailed(false); setDraftHydrated(false); }}>重新读取草稿</Button>}
               </div>
             )}
-            <fieldset disabled={!draftHydrated} className="min-w-0">
-            {mode === 'create' && <LeasePasteEntry text={pasteText} setText={changePaste} buildings={buildings ?? []} dictionary={dictionary} current={field => {
+            <fieldset disabled={(!draftHydrated && !cloudEnabled) || live.busy || isSubmitting || submitState === 'checking' || submitState === 'submitting'} className="min-w-0">
+            {(mode === 'create' || cloudEnabled) && <LeasePasteEntry key={restored.serial} initialReview={restored.review}
+              onReview={cloudEnabled ? setReview : undefined} text={pasteText} setText={changePaste} buildings={buildings ?? []} current={field => {
+              if(field==='lease_start_month' && getValues('is_lease_start_unknown'))return '未知';
               const v=getValues(field);
               if(v==null||v===''||Number.isNaN(v))return '';
               return displayValue(field,v,field==='face_rent'?faceRentUnit:field==='effective_rent'?effectiveRentUnit:undefined);
@@ -985,8 +1181,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 return '原址信息仅适用于搬迁，请先核对需求类型。';
               if(selected.has('demand_type')&&next('demand_type')!=='搬迁'&&getValues('old_address'))
                 return '已有原址信息，请先在表单核对需求类型。';
-              if((selected.has('industry')||selected.has('sub_industry'))&&next('sub_industry')&&
-                !dictionary.resolve(String(next('industry')),String(next('sub_industry'))))return '所属行业与子行业不匹配，请核对。';
               if(['transaction_year','transaction_quarter','transaction_date'].some(f=>selected.has(f as Field))&&next('transaction_date')&&
                 !matchesLeasePeriod(String(next('transaction_date')),Number(next('transaction_year')),String(next('transaction_quarter'))))
                 return '成交日期与所选年份或季度不一致，请核对。';
@@ -1006,7 +1200,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                     return labels[field]+'由楼宇档案带出，请先核对楼宇。';
                 }
               }
-              const order:Field[]=['industry','sub_industry','demand_type','new_building','old_address','transaction_year','transaction_quarter','transaction_date'];
+              const order:Field[]=['demand_type','new_building','old_address','transaction_year','transaction_quarter','transaction_date'];
               const rank=(f:Field)=>order.includes(f)?order.indexOf(f):order.length;
               for(const item of [...items].sort((a,b)=>rank(a.field)-rank(b.field))){
                 const {field,value}=item;
@@ -1018,7 +1212,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                   else {setManualBuilding(true);setBuildingLocked(false);}
                   setValue(old?'is_manual_old_building':'is_manual_building',true,{shouldDirty:true});
                 }
-                if(field==='sub_industry'){setIsCustomSubIndustry(false);setCustomSubIndustryText('');}
+                if(field==='lease_start_month')setValue('is_lease_start_unknown',false,{shouldDirty:true});
                 if(field==='face_rent'&&item.unit)setFaceRentUnit(item.unit);
                 if(field==='effective_rent'&&item.unit)setEffectiveRentUnit(item.unit);
                 if(field==='floor')setFloorUnknown(false);
@@ -1041,27 +1235,17 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="min-w-0 sm:col-span-2">
                   {mode === 'create' ? (
-                    <LeaseCompanyField key={userId} control={control} enabled={draftHydrated}
+                    <LeaseCompanyField key={restored.serial} initial={restored.company} onMatch={cloudEnabled ? setCompany : undefined} control={control} enabled={draftHydrated || cloudEnabled}
                       canApplySuggestion={canApplySuggestion}
                       applySuggestion={(field, value) => {
-                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, field === 'industry' ? dictionary.industryName(value) : value, { shouldDirty: true, shouldValidate: true });
+                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, value, { shouldDirty: true, shouldValidate: true });
                       }} />
                   ) : (
                     <FormField name="company" label="企业名称" type="text" placeholder="请输入企业名称" register={register} error={errors.company} required />
                   )}
                 </div>
-                <CompanyRegistryField key={userId} control={control} enabled={draftHydrated} />
+                <CompanyRegistryField key={restored.serial} initial={restored.registry} onMatch={cloudEnabled ? setRegistry : undefined} control={control} enabled={draftHydrated || cloudEnabled} />
                 <FormField name="enterprise_type" label="企业类型" type="select" options={['央国企','外企','民企','其他']} register={register} control={control} error={errors.enterprise_type} required />
-                <FormField name="industry" label="所属行业" type="select" options={industryOptions} matches={(option, query) => dictionary.matchesIndustry(option.value, query)} register={register} control={control} error={errors.industry} required />
-                <div>
-                  <label htmlFor="sub_industry" className="mb-1 block text-sm font-medium text-zinc-600">所属子行业<RequiredMark /></label>
-                  <SearchableSelect id="sub_industry" value={customAllowed && isCustomSubIndustry ? '其他' : (selectedSubIndustry || '')} onChange={(value) => {
-                      setValue('sub_industry', value, { shouldDirty: true, shouldValidate: true });
-                      setIsCustomSubIndustry(customAllowed && value === '其他');
-                      if (value !== '其他') setCustomSubIndustryText('');
-                    }}
-                    options={subIndustryOptions}
-                    matches={(option, query) => dictionary.matches(selectedIndustry, option.value, query)} placeholder={selectedIndustry ? '请选择' : '先选择行业'} disabled={!selectedIndustry} />{customAllowed && isCustomSubIndustry && <input type="text" value={customSubIndustryText} onChange={(event) => setCustomSubIndustryText(event.target.value)} placeholder="填写具体子行业（可留空）" className="mt-1.5 min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" />}{errors.sub_industry && <p className="mt-1 text-sm text-rose-600">{errors.sub_industry.message}</p>}</div>
                 <FormField name="demand_type" label="需求类型" labelAction={<LeaseDemandHelp />} type="select" options={demandOptions} register={register} control={control} error={errors.demand_type} required />
                 {demandType === '搬迁' && <FormField name="relocation_area_change" label="搬迁面积变化" type="select" options={['缩减面积','扩大面积','面积不变','未知']} register={register} control={control} error={errors.relocation_area_change} required />}
               </div>
@@ -1105,7 +1289,12 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 </label>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_year">成交年份<RequiredMark /></label><SearchableSelect id="transaction_year" aria-invalid={Boolean(errors.transaction_year)} aria-describedby={errors.transaction_year ? 'transaction_year-error' : undefined} value={String(selectedYear || '')} onChange={(value) => setValue('transaction_year', Number(value), { shouldDirty: true, shouldValidate: true })} options={availableYears.map((year) => ({ value: String(year), label: String(year) }))} placeholder="年份" />{errors.transaction_year && <p id="transaction_year-error" className="mt-1 text-sm text-rose-600">{errors.transaction_year.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_quarter">成交季度<RequiredMark /></label><SearchableSelect id="transaction_quarter" aria-invalid={Boolean(errors.transaction_quarter)} aria-describedby={errors.transaction_quarter ? 'transaction_quarter-error' : undefined} value={selectedQuarter || ''} onChange={(value) => setValue('transaction_quarter', value, { shouldDirty: true, shouldValidate: true })} options={availableQuarters} placeholder="季度" disabled={!selectedYear} />{errors.transaction_quarter && <p id="transaction_quarter-error" className="mt-1 text-sm text-rose-600">{errors.transaction_quarter.message}</p>}</div>
-                <div className="sm:col-span-2 lg:col-span-2"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
+                <LeaseStartField month={startMonth ?? ''} unknown={!!startUnknown} error={errors.lease_start_month?.message}
+                  onChange={(month, unknown) => {
+                    setValue('is_lease_start_unknown', unknown, { shouldDirty: true });
+                    setValue('lease_start_month', month, { shouldDirty: true, shouldValidate: true });
+                  }} />
+                <div className="col-span-full"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
               </div>
             </Section>
 
@@ -1115,7 +1304,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
           <DataEntryToolbar className="shrink-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11" leading={errorCount ? <div className="text-sm font-semibold text-rose-700">{errorCount} 个字段需要检查</div> : <span className="text-xs text-slate-600">带 * 的字段为必填项</span>}>
             <Button type="button" variant="secondary" size="sm" onClick={requestClose} disabled={busy}>取消</Button>
             {mode === 'create' && <Button type="button" variant="secondary" size="sm" onClick={() => { void saveDraft(); }} disabled={!draftHydrated || busy}>{submitState === 'saving' && <Loader2 size={13} className="animate-spin" />}{submitState === 'draftError' ? '重试保存草稿' : '保存草稿'}</Button>}
-            <Button type="submit" size="sm" disabled={busy || !draftHydrated}>{(isSubmitting || submitState === 'submitting') && <Loader2 size={13} className="animate-spin" />}{submitError && submitState === 'error' && !errorCount ? '重试' : mode === 'edit' ? '更新记录' : '提交记录'}</Button>
+            <Button type="submit" size="sm" disabled={busy || stale || live.offered || (!draftHydrated && !cloudEnabled)}>{(isSubmitting || submitState === 'submitting') && <Loader2 size={13} className="animate-spin" />}{submitError && submitState === 'error' && !errorCount ? '重试' : mode === 'edit' ? '更新记录' : '提交记录'}</Button>
           </DataEntryToolbar>
         </form>
       </aside>
@@ -1127,22 +1316,25 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         dismissible={!busy}
         footer={<>
           <Button className="min-h-11" variant="secondary" disabled={busy} onClick={() => setShowLeaveConfirmation(false)}>继续编辑</Button>
-          <Button className="min-h-11" variant="danger" disabled={busy} onClick={() => { if (operationRef.current) return;
+          {cloudEnabled ? <Button className="min-h-11" disabled={busy} onClick={async () => {
+            try { await live.waitLocal(); setShowLeaveConfirmation(false); onClose(); }
+            catch { setSubmitErrorMessage('本机保存失败，请先导出草稿。'); }
+          }}>保留草稿并关闭</Button> : <Button className="min-h-11" variant="danger" disabled={busy} onClick={() => { if (operationRef.current) return;
             if (mode === 'create') changePaste('');
             writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined);
             setLeaseResume(userId, null);
             setShowLeaveConfirmation(false);
-            onClose(); }}>放弃修改并关闭</Button>
-          {mode === 'create' && <Button className="min-h-11" disabled={busy || !draftHydrated} onClick={async () => { if (await saveDraft()) { setShowLeaveConfirmation(false); onClose(); } }}>保存草稿并关闭</Button>}
+            onClose(); }}>放弃修改并关闭</Button>}
+          {mode === 'create' && !cloudEnabled && <Button className="min-h-11" disabled={busy || !draftHydrated} onClick={async () => { if (await saveDraft()) { setShowLeaveConfirmation(false); onClose(); } }}>保存草稿并关闭</Button>}
         </>}
       >
-        <p className="text-sm text-[var(--cd-color-text-secondary)]">{mode === 'create' ? '关闭会丢失尚未保存的修改，已保存的云端草稿仍会保留。' : '关闭会丢失本次修改，正式成交记录保持原样。'}</p>
+        <p className="text-sm text-[var(--cd-color-text-secondary)]">{cloudEnabled ? '关闭后保留草稿，正式成交记录保持原样。' : mode === 'create' ? '关闭会丢失尚未保存的修改，已保存的云端草稿仍会保留。' : '关闭会丢失本次修改，正式成交记录保持原样。'}</p>
         {submitError && <ValidationMessage severity="error">{submitError}</ValidationMessage>}
       </Dialog>
       {showDuplicate && <DuplicateDialog current={getValues()} duplicates={duplicates} onCancel={() => { setShowDuplicate(false); setForceSubmit(false); forceSubmitRef.current = false; setSubmitState('unsaved'); }} onConfirm={() => { setShowDuplicate(false); setForceSubmit(true); forceSubmitRef.current = true; void handleSubmit(submitValidated, (formErrors) => { setForceSubmit(false); forceSubmitRef.current = false; invalidSubmit(formErrors); })(); }} />}
 
       {pendingEdit && (
-        <EditConfirmationDialog
+        <EditConfirmationDialog reason={reason} setReason={setReason}
           recordLabel={`${initialData?.company || '成交记录'} · ${initialData?.new_building || '未标记楼宇'}`}
           changes={pendingEdit.changes}
           duplicateCheckUnavailable={duplicateCheckUnavailable}
@@ -1154,14 +1346,56 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
           }}
           onConfirm={(reason) => {
             const pending = pendingEdit;
-            if (reason) pending.payload.modification_reason=reason;
+            const payload = reason ? { ...pending.payload, modification_reason: reason } : pending.payload;
             setPendingEdit(null);
             setForceSubmit(false);
             forceSubmitRef.current = false;
-            void persistTransaction(pending.data, pending.payload);
+            void persistTransaction(pending.data, payload, pending.signature);
           }}
         />
       )}
     </>
   );
+}
+
+function supportsMonthInput() {
+  const probe = document.createElement('input');
+  probe.type = 'month';
+  return probe.type === 'month';
+}
+
+function LeaseStartField({ month, unknown, error, onChange }: {
+  month: string; unknown: boolean; error?: string;
+  onChange: (month: string, unknown: boolean) => void;
+}) {
+  const [native] = React.useState(() => typeof document === 'undefined' || supportsMonthInput());
+  const [year, part] = month.split('-');
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: 151 }, (_, i) => String(currentYear - 75 + i));
+  if (year && !years.includes(year)) years.push(year);
+  const style = 'min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2 text-sm disabled:bg-zinc-100';
+  return <div className="min-w-0">
+    <label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="lease_start_month">起租时间<RequiredMark /></label>
+    <div className="flex gap-1.5">
+      {unknown ? <input id="lease_start_month" className={style} disabled value="未知" readOnly /> :
+        native ? <input id="lease_start_month" className={style} type="month" value={month} aria-invalid={!!error}
+          onChange={event => onChange(event.target.value, false)} /> :
+        <>
+          <select id="lease_start_month" aria-label="起租年份" className={style} value={year}
+            onChange={event => onChange([event.target.value, part].join('-').replace(/^-$/, ''), false)}>
+            <option value="">年</option>
+            {years.map(value => <option key={value}>{value}</option>)}
+          </select>
+          <select aria-label="起租月份" className={style} value={part ?? ''}
+            onChange={event => onChange([year, event.target.value].join('-').replace(/^-$/, ''), false)}>
+            <option value="">月</option>
+            {Array.from({ length: 12 }, (_, i) => <option key={i} value={String(i+1).padStart(2, '0')}>{i+1}月</option>)}
+          </select>
+        </>}
+      <label className="flex items-center gap-1 text-sm text-zinc-500">
+        <input type="checkbox" aria-label="起租时间未知" checked={unknown} onChange={event => onChange('', event.target.checked)} />未知
+      </label>
+    </div>
+    {error && <p role="alert" className="mt-1 text-sm text-rose-600">{error}</p>}
+  </div>;
 }

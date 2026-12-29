@@ -17,12 +17,17 @@ type Props = {
   sendError: string | null;
   draftRef: React.RefObject<MarketSegment[]>;
   compact: boolean;
+  restored?: number;
+  draftStatus?: React.ReactNode;
+  onStart?: () => void;
+  onDraftChange?: (value: MarketSegment[]) => void;
+  blocked?: boolean;
 };
 
 const COLOR_HEX: Record<MarketColor, string> = { blue: '#003e7e', red: '#c9362b', green: '#16855b' };
 type MentionPosition = { node: Text; start: number; end: number };
 
-export function CommunicationComposer({ onSend, sending, reply, onClearReply, sendError, draftRef, compact }: Props) {
+export function CommunicationComposer({ onSend, sending, reply, onClearReply, sendError, draftRef, compact, restored, draftStatus, onStart, onDraftChange, blocked }: Props) {
   const editorRef = useRef<HTMLDivElement>(null);
   const mentionPositionRef = useRef<MentionPosition | null>(null);
   const composingRef = useRef(false);
@@ -67,7 +72,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
     const editor = editorRef.current;
     if (!editor) return;
     editor.replaceChildren();
-    if (!draftRef.current.length) return;
+    if (!draftRef.current.length) { setLength(0); return; }
     for (const part of draftRef.current) {
       const node = document.createElement('span');
       node.textContent = part.text;
@@ -82,15 +87,15 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
       editor.appendChild(node);
     }
     setLength(segmentText(draftRef.current).length);
-    // Restore only on mount: rebuilding DOM during typing would reset the caret.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Restore only on mount or explicit recovery. Rebuilding during typing moves the caret.
+  }, [draftRef, restored]);
 
   const refreshInput = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
     const nextSegments = editorSegments(editor);
     draftRef.current = nextSegments;
+    onDraftChange?.(nextSegments);
     setLength(segmentText(nextSegments).length);
     if (composingRef.current) return;
     // The homepage is deliberately plain text: only fullscreen offers @ lookup.
@@ -121,7 +126,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
     setLookup(null);
     setMentionQuery(match[1]);
     setActiveMention(0);
-  }, [compact, draftRef]);
+  }, [compact, draftRef, onDraftChange]);
 
   const lookupTerm = normalizeMentionLookupTerm(mentionQuery);
   const candidates = lookup && lookupTerm === lookup.term ? lookup.members : [];
@@ -186,7 +191,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
 
   const submit = async () => {
     const editor = editorRef.current;
-    if (!editor || sendingRef.current || sending) return;
+    if (!editor || sendingRef.current || sending || blocked) return;
     const segments = editorSegments(editor);
     const text = segmentText(segments);
     if (!text.trim() || text.length > 2000) return;
@@ -211,6 +216,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
 
   return (
     <div className={`${styles.composer} ${compact ? styles.composerCompact : ''}`}>
+      {draftStatus}
       {reply && (
         <div className={styles.reply}>
           <span className="min-w-0 truncate">回复 <strong>{reply.name}</strong>：{reply.content.slice(0, 60)}</span>
@@ -230,6 +236,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
           className={styles.editor}
           data-placeholder="输入消息…"
           data-empty={length === 0 ? 'true' : 'false'}
+          onFocus={onStart}
           onInput={refreshInput}
           onCompositionStart={() => { composingRef.current = true; setMentionQuery(null); }}
           onCompositionEnd={() => { composingRef.current = false; refreshInput(); }}
@@ -293,7 +300,7 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
         <div className={styles.footer}>
           {length > 1800 && <span aria-live="polite" className={styles.counter}>{length}/2000</span>}
           <button type="button" aria-label="发送市场交流消息" onClick={() => void submit()}
-            disabled={sending || length === 0 || length > 2000} className={styles.sendButton}>
+            disabled={sending || blocked || length === 0 || length > 2000} className={styles.sendButton}>
             <Send size={14} /> <span>{sending ? '发送中…' : '发送'}</span>
           </button>
         </div>

@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { questionFields, restoreQuestion, type PendingTurn } from '@/src/features/colliers-ai/client/drafts';
 import * as React from 'react';
 import { ArrowUpRight, Sparkle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -16,18 +20,40 @@ export function HomeQuestionEntry({ scope, disabled, simulatedReadOnly = false }
   const [navigating, startNavigation] = React.useTransition();
   const [handoffFailed, setHandoffFailed] = React.useState(false);
   const hasDraft = Boolean(draft.trim());
+  const [editing, setEditing] = React.useState(false);
+  const [pending, setPending] = React.useState<PendingTurn>();
+  useDraftEntry('aiQuestion', target => {
+    if (target.draft_id !== draftStore.form.draftId || disabled || simulatedReadOnly || scope.actorId !== scope.effectiveId) return false;
+    setEditing(true);
+    return true;
+  });
+  const protection = useFormDraft({
+    form: draftStore.form, value: questionFields({ text: draft, pending }), dirty: !!draft,
+    enabled: editing && !disabled && !simulatedReadOnly && scope.actorId === scope.effectiveId,
+    onRecover: value => {
+      const restored = restoreQuestion(value);
+      if (restored.pending && restored.pending.sourceKey !== 'new') throw new Error('请在原会话核对问题。');
+      setPending(restored.pending); draftStore.setValue(restored.text); setHandoffFailed(false);
+    },
+  });
 
   function edit(question: string) {
+    setEditing(true);
     setHandoffFailed(false);
+    if (question.trim() !== draft.trim()) setPending(undefined);
     draftStore.setValue(question);
   }
 
   function submit() {
-    if (disabled || !hasDraft || composingRef.current || navigating) return;
-    const href = createQuestionHandoff(draft, scope);
+    if (disabled || simulatedReadOnly || protection.offered || protection.busy || !hasDraft || composingRef.current || navigating) return;
+    const href = createQuestionHandoff(draft, scope, pending);
     if (!href) { setHandoffFailed(true); return; }
     setHandoffFailed(false);
-    startNavigation(() => router.push(href));
+    if (!protection.cloud.identity) startNavigation(() => router.push(href));
+    else startNavigation(async () => {
+      try { await protection.prepare(questionFields({ text: draft, pending })); router.push(href); }
+      catch { setHandoffFailed(true); }
+    });
   }
 
   return <>
@@ -53,9 +79,9 @@ export function HomeQuestionEntry({ scope, disabled, simulatedReadOnly = false }
             </HomeIntentLink>
           )}
         </div>
-        <textarea disabled={disabled} id="home-query" aria-label="输入研究问题" rows={1} maxLength={6000}
+        <textarea disabled={disabled || navigating} id="home-query" aria-label="输入研究问题" rows={1} maxLength={6000}
           placeholder={simulatedReadOnly ? '模拟只读预览：该角色可在主页直接使用 Colliers AI（不消耗额度）' : '输入楼宇对比、净有效租金测算、楼书条款核对或市场成交查询'}
-          value={draft} onChange={event => edit(event.target.value)}
+          value={draft} onFocus={() => setEditing(true)} onChange={event => edit(event.target.value)}
           onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={() => { composingRef.current = false; }}
           onKeyDown={event => {
@@ -78,6 +104,7 @@ export function HomeQuestionEntry({ scope, disabled, simulatedReadOnly = false }
         )}
       </form>
     </div>
+    <FormDraftPanel draft={protection} />
     {handoffFailed && <p className={styles.status} role="status">暂时无法带入问题，请重试。</p>}
   </>;
 }

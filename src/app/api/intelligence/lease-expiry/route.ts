@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextResponse } from 'next/server';
 import { assigneeFilterSchema, assignExpirySchema, chinaToday, saveReviewSchema } from '@/src/lib/leaseExpiry/contracts';
 import { requireLeaseReviewAdmin, requestedExpirySource, reviewJson, reviewListResponse, reviewRpcError, writeAuditLeaseExpiryReview } from '@/src/lib/leaseExpiry/server';
@@ -22,7 +23,7 @@ export async function GET(request: Request) {
     return reviewListResponse(data, source);
   } catch { return reviewJson({ error: '读取未完成，请重试' }, 503); }
 }
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('intelligence/lease-expiry', async function (request: Request) {
   try {
     const context = await requireLeaseReviewAdmin(request);
     if (context instanceof NextResponse) return context;
@@ -49,4 +50,4 @@ export async function POST(request: Request) {
     if (error) return reviewRpcError(error);
     return reviewJson(data);
   } catch { return reviewJson({ error: '保存结果未确认。保留当前输入，可重试同一请求。' }, 503); }
-}
+});

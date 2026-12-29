@@ -2,7 +2,11 @@
 
 import { useState, useEffect, useCallback, useImperativeHandle, useRef, type Ref } from 'react';
 import { Save, Eye, Edit3, History, Loader2 } from 'lucide-react';
-import { getMemo, updateMemoContent, saveMemoWithVersion } from '@/src/services/memoApi';
+import { useFileFormDraft, draftOriginal, type DraftOriginal } from '@/src/hooks/useFileFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { validDraftFileName } from '@/src/lib/drafts/security';
+import { getMemo, updateMemoContent, saveMemoWithVersion, uploadMemoImage } from '@/src/services/memoApi';
 import { useAutoSave } from '@/src/hooks/useAutoSave';
 import { MarkdownEditor } from './MarkdownEditor';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -64,12 +68,33 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
   const draft = JSON.stringify({ title, content, tags });
   const savedDraft = memo ? JSON.stringify({ title: memo.title, content: memo.content, tags: memo.tags }) : undefined;
 
+  const [recovered, setRecovered] = useState(false);
+  const [tag, setTag] = useState('');
+  const [uploading, setUploading] = useState<string[]>([]);
+  const [fileError, setFileError] = useState('');
+  const changed = !!memo && draft !== savedDraft;
+  const workspace = useFileFormDraft({
+    form: formDraft('markdownMemo', memoId), enabled: !!memo && (mode === 'edit' || changed || !!tag),
+    value: { title, content, tags, tag }, dirty: changed || !!tag, matchLoaded: true,
+    onRecover: item => {
+      if (typeof item.title !== 'string' || typeof item.content !== 'string' || !Array.isArray(item.tags)
+        || !item.tags.every(value => typeof value === 'string')) throw Error('请核对备忘录版本。');
+      setTitle(item.title); setContent(item.content); setTags(item.tags); setTag(item.tag ?? '');
+      setMode('edit'); setViewingVersion(null); setRecovered(true);
+    },
+  });
+  const { waitLocal } = workspace;
   const autoSave = useCallback(
     async (val: string) => {
       if (!memo) return;
-      await updateMemoContent(memo.id, JSON.parse(val) as Pick<Memo, 'title' | 'content' | 'tags'>, userEmail);
+      if (recovered || workspace.offered) throw Error('请核对个人草稿后手动保存。');
+      const revision = workspace.cloud.identity ? await workspace.prepare() : null;
+      const values = JSON.parse(val) as Pick<Memo, 'title' | 'content' | 'tags'>;
+      await updateMemoContent(memo.id, values, userEmail);
+      if (!tag.trim() && !workspace.items.length) await workspace.complete(revision);
+      setMemo(current => current && { ...current, ...values });
     },
-    [memo, userEmail]
+    [memo, userEmail, recovered, workspace, tag]
   );
 
   const { isSaving, lastSaved, error, forceSave, hasUnsavedChanges } = useAutoSave({
@@ -77,12 +102,16 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
     savedContent: savedDraft,
     onSave: autoSave,
     delay: 3000,
-    enabled: !!memo,
+    enabled: !!memo && !recovered && !workspace.offered,
   });
 
   useImperativeHandle(ref, () => ({
-    saveBeforeLeave: async () => !memo || forceSave(),
-  }), [memo, forceSave]);
+    saveBeforeLeave: async () => {
+      if (!memo) return true;
+      try { await waitLocal(); } catch { return false; }
+      return recovered || workspace.offered || forceSave();
+    },
+  }), [memo, forceSave, recovered, workspace.offered, waitLocal]);
 
   useEffect(() => {
     if (!memo || (!hasUnsavedChanges && !isSaving)) return;
@@ -99,7 +128,12 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
     manualSaving.current = true;
     setSaveStatus('saving');
     const saved = await forceSave(async (snapshot) => {
-      await saveMemoWithVersion(memo.id, JSON.parse(snapshot) as Pick<Memo, 'title' | 'content' | 'tags'>, userEmail);
+      const revision = workspace.cloud.identity ? await workspace.prepare() : null;
+      const values = JSON.parse(snapshot) as Pick<Memo, 'title' | 'content' | 'tags'>;
+      await saveMemoWithVersion(memo.id, values, userEmail);
+      if (!tag.trim() && !workspace.items.length) await workspace.complete(revision);
+      setRecovered(false);
+      setMemo(current => current && { ...current, ...values });
     });
     manualSaving.current = false;
     setSaveStatus(saved ? 'saved' : 'error');
@@ -107,10 +141,10 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
       showToast('success', '版本已保存');
       onSaved();
     }
-  }, [memo, userEmail, onSaved, forceSave]);
+  }, [memo, userEmail, onSaved, forceSave, workspace, tag]);
 
   const changeMode = async (nextMode: EditorMode) => {
-    if (nextMode !== 'edit' && memo && !(await forceSave())) return;
+    if (nextMode !== 'edit' && memo && !recovered && !workspace.offered && !(await forceSave())) return;
     setMode(nextMode);
     setViewingVersion(null);
   };
@@ -126,9 +160,31 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
     return () => window.removeEventListener('keydown', handler);
   }, [handleManualSave]);
 
-  const handleImageInsert = useCallback((markdown: string) => {
-    setContent((prev) => prev + '\n' + markdown + '\n');
-  }, []);
+  async function insertImage(item: DraftOriginal) {
+    if (!item.file || uploading.includes(item.slot)) return;
+    setFileError('');
+    setUploading(current => [...current, item.slot]);
+    try {
+      const url = await uploadMemoImage(item.file);
+      const label = item.name.replace(/[\[\]\\]/g, '');
+      setContent(prev => prev + '\n![' + label + '](' + url + ')\n');
+      workspace.setItems(current => current.filter(row => row.slot !== item.slot));
+    } catch {
+      setFileError('图片尚未插入，已保留原件供重试。');
+    } finally {
+      setUploading(current => current.filter(slot => slot !== item.slot));
+    }
+  }
+
+  function pickImage(file: File) {
+    if (!file.type.startsWith('image/') || !validDraftFileName(file.name)) {
+      setFileError('请使用有效图片并核对文件名。');
+      return;
+    }
+    const original = draftOriginal(file);
+    workspace.setItems(current => [...current, original]);
+    void insertImage(original);
+  }
 
   const handleVersionRestore = useCallback(async () => {
     try {
@@ -214,7 +270,7 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
         <div className="flex items-center gap-2">
           {mode === 'edit' && !isViewingOld && (
             <>
-              <ImageUploadButton onInsert={handleImageInsert} />
+              <ImageUploadButton onPick={pickImage} busy={!!uploading.length} />
               <div className="h-4 w-px bg-[var(--cd-color-border)]" />
               {/* 保存状态点 */}
               <span className="inline-flex items-center gap-1.5 text-[var(--cd-font-size-sm)] text-[var(--cd-color-text-muted)]">
@@ -252,6 +308,14 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
         </div>
       </div>
 
+      <FormDraftPanel draft={workspace} />
+      {recovered && <p role="status">已找回个人草稿，请核对后点击保存版本。未插入的图片需手动继续。</p>}
+      {fileError && <p role="alert">{fileError}</p>}
+      {workspace.items.map(item => !uploading.includes(item.slot) && <div key={item.slot} className="flex flex-wrap items-center gap-2 px-3">
+        <span className="break-all">{item.name}</span>
+        <Button size="sm" disabled={!item.file} onClick={() => void insertImage(item)}>继续插入图片</Button>
+        <Button size="sm" variant="ghost" onClick={() => workspace.setItems(rows => rows.filter(row => row.slot !== item.slot))}>移出本次编辑</Button>
+      </div>)}
       {error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-[var(--cd-color-danger)] bg-[var(--cd-color-danger-soft)] px-4 py-2 text-sm text-[var(--cd-color-danger)]">
           <span>保存失败，当前输入仍保留。请重试，保存成功后再切换。</span>
@@ -291,10 +355,10 @@ export function MemoEditor({ ref, memoId, userEmail, allTags, onSaved }: MemoEdi
                 maxLength={100}
                 className="w-full bg-transparent text-[var(--cd-font-size-lg)] font-semibold text-[var(--cd-color-text-primary)] outline-none placeholder:text-[var(--cd-color-text-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]"
               />
-              <TagInput tags={tags} onChange={setTags} suggestions={allTags} />
+              <TagInput tags={tags} onChange={setTags} suggestions={allTags} input={tag} onInput={setTag} />
             </div>
             <div className="flex-1 overflow-hidden">
-              <MarkdownEditor value={content} onChange={setContent} />
+              <MarkdownEditor value={content} onChange={setContent} onImage={pickImage} />
             </div>
           </div>
         ) : (

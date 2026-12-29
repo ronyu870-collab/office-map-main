@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { POST as interview } from '../interview/route';
 import { POST as plan } from '../plan/route';
@@ -17,7 +18,7 @@ export const GET = withPitchRequest(async ({ actor, client, request }) => {
   return !error && typeof data === 'string' && data ? pitchJson({ organization: data }) : pitchJson({ error: '无法读取工作区' }, 403);
 });
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('intelligence/pitch/v2/personal', async function (request: Request) {
   switch (new URL(request.url).searchParams.get('operation')) {
     case 'interview': return interview(request);
     case 'plan': return plan(request);
@@ -27,4 +28,4 @@ export async function POST(request: Request) {
     case 'export': return download(request);
     default: return pitchJson({ error: '操作无效' }, 400);
   }
-}
+});

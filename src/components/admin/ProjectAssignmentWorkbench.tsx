@@ -1,6 +1,10 @@
 'use client'
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import styles from './submission.module.css'
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react'
 import { Button, Dialog } from '@/src/components/ui'
 import { evaluatePermission } from '@/src/lib/permissions'
@@ -22,6 +26,12 @@ const columns = styles.load
 
 export function ProjectAssignmentWorkbench({ year, quarter, activePeriod, historicalNames }: Props) {
   const [kind, setKind] = React.useState<AssignmentKind>('stock')
+  useDraftEntry('projectAssignment', target => {
+    if (target.parts[1] !== String(year) || target.parts[2] !== String(quarter)) return false
+    if (target.parts[0] !== 'stock' && target.parts[0] !== 'future') return false
+    setKind(target.parts[0])
+    return true
+  })
   const historical = closedPeriod({ year, quarter }, activePeriod)
   return <section aria-label="项目分配工作台" className={styles.desk}>
     <div data-scope>
@@ -61,6 +71,24 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   }, allowed)
   const model = React.useMemo(() => read.data && assignmentModel(read.data, orders, historical ? historicalNames ?? {} : undefined),
     [read.data, orders, historical, historicalNames])
+  const [editing, setEditing] = React.useState(false)
+  const readOnly = historical || periodUnavailable
+  const [selectedVersions, setSelectedVersions] = React.useState<Record<string, string>>({})
+  const draftValue = { selected, recipient, filter, versions: selectedVersions }
+  const protection = useFormDraft({
+    form: formDraft('projectAssignment', kind, year, quarter),
+    enabled: allowed && !readOnly && editing, paused: !model || busy,
+    value: draftValue, dirty: !!(selected.length || recipient),
+    onRecover: value => {
+      if (!model) return
+      const ids = model.projects.filter(row => value.selected.includes(row.id)
+        && (row.review_version ?? '') === value.versions?.[row.id]).map(row => row.id)
+      setReview(null); setFilter(value.filter); setSelected(ids)
+      setSelectedVersions(Object.fromEntries(ids.map(id => [id, value.versions[id]])))
+      setRecipient(model.people.has(value.recipient) ? value.recipient : '')
+      if (ids.length !== value.selected.length) setFailure('部分项目负责人或版本已变化，已取消勾选，请重新核对。')
+    },
+  })
   if (permissions.configError) {
     return <p role="alert" className="text-red-800">管理权限校验失败，请稍后重试 <button type="button" className="ml-2 underline" onClick={() => permissions.reloadConfig?.()}>重试</button></p>
   }
@@ -70,7 +98,6 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
 
   const { projects, gaps, loads, people, distribution } = model
   const scope = kind === 'stock' ? '存量楼宇' : `未来供应_${year}Q${quarter}`
-  const readOnly = historical || periodUnavailable
   const rows = projects.filter(row => (!filter.grade || row.category === filter.grade)
     && (!filter.market || (row.submarket || '未划分') === filter.market)
     && (!filter.status || (row.owners.length ? '已分配' : '未分配') === filter.status)
@@ -81,12 +108,21 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   const grades = [...categories, ...(projects.some(p => p.category === '未分类') ? ['未分类'] : [])]
   const latestBatch = read.data?.latestBatch?.batchId === undoneBatchId ? null : read.data?.latestBatch
   function change(next: Partial<typeof filters>) {
-    setRecipient('')
-    setFilter(current => ({ ...current, ...next }))
-    setSelected([])
+    if (!busy) setFilter(current => ({ ...current, ...next }))
+  }
+  function select(ids: string[]) {
+    const byId = new Map(projects.map(row => [row.id, row.review_version ?? '']))
+    setEditing(true)
+    setSelected(ids)
+    setSelectedVersions(Object.fromEntries(ids.map(id => [id, selectedVersions[id] ?? byId.get(id) ?? ''])))
+    if (!ids.length) setRecipient('')
   }
   function reviewBatch() {
-    const list = rows.filter(row => selected.includes(row.id))
+    const list = projects.filter(row => selected.includes(row.id))
+    if (list.some(row => selectedVersions[row.id] !== row.review_version)) {
+      setFailure('勾选后项目负责人已有变更，请取消原勾选并重新核对。')
+      return
+    }
     if (!list.length || list.length !== selected.length
       || list.some(row => row.review_version === undefined || row.owner_names === undefined)) {
       setFailure('未能核对原负责人，请刷新项目后重试。')
@@ -103,13 +139,14 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
     setFailure('')
     setNotice('')
     try {
+      const revision = versions ? await protection.prepare(draftValue) : null
       const { data, error } = await supabase.rpc('assign_projects_v1', {
         ...params, p_ids: ids, p_user_id: user, ...(versions && { p_expected_versions: versions }),
       })
       if (error || data?.count !== ids.length || (versions && !data.batchId)) throw error ?? new Error()
+      if (versions) { await protection.complete(revision); setEditing(false) }
       setNotice(`已将 ${ids.length} 个项目指派给${people.get(user)}`)
-      setSelected([])
-      setRecipient('')
+      if (versions) { setSelected([]); setSelectedVersions({}); setRecipient('') }
       read.reload()
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : null
@@ -158,6 +195,8 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
     {!loads.length && <p>没有可指派的同事</p>}
   </>
   return <>
+    {!readOnly && !editing && <Button variant="ghost" onClick={() => setEditing(true)}>继续分配草稿</Button>}
+    <FormDraftPanel draft={protection} />
     <div data-summary>
       <button type="button" aria-pressed={filter.status === '未分配'} onClick={() => change(filter.status === '未分配' ? filters : {...filters,status:'未分配'})}>未分配 {gaps.length} 栋</button>
       {grades.map((name,i) => {
@@ -201,16 +240,18 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
         {readOnly ? <p className="py-2">{historical ? '历史季度仅供查看' : '当前填报季度读取失败，暂无法调整未来供应负责人'}</p> :
           <div data-batch data-active={selected.length > 0}>
             <label className="flex min-h-11 items-center gap-2"><input type="checkbox" disabled={busy || !rows.length} checked={!!rows.length && rows.every(r => selected.includes(r.id))}
-              onChange={e => setSelected(e.target.checked ? rows.map(r => r.id) : [])} />{selected.length ? '全选（' + selected.length + '/' + rows.length + '）' : '全选'}</label>
+              onChange={e => select(e.target.checked ? [...new Set([...selected, ...rows.map(r => r.id)])]
+                : selected.filter(id => !rows.some(r => r.id === id)))} />{selected.length ? '全选（' + rows.filter(row => selected.includes(row.id)).length + '/' + rows.length + '）' : '全选'}</label>
+            {selected.some(id => !rows.some(r => r.id === id)) && <span>共选 {selected.length} 个，包含筛选外项目</span>}
             {selected.length > 0 && <><select aria-label="批量指派给" className={control + ' w-32 flex-1 sm:ml-auto sm:flex-none'} disabled={busy} value={recipient} onChange={e => setRecipient(e.target.value)}>
               <option value="">指派给</option>{options}
             </select>
-            <Button disabled={busy || !selected.length || !recipient} onClick={reviewBatch}>批量指派</Button></>}
+            <Button disabled={busy || protection.offered || protection.busy || !selected.length || !recipient} onClick={reviewBatch}>批量指派</Button></>}
           </div>}
         <div data-heading><span /><span>楼宇名称（{rows.length}）</span><span>商圈</span><span>类别</span><span>负责人</span></div>
         {rows.map(row => <div key={row.id} data-project data-selected={selected.includes(row.id)}>
           <input aria-label={'选择' + row.name} className="h-4 w-4" type="checkbox" disabled={busy || readOnly} checked={selected.includes(row.id)}
-            onChange={e => setSelected(e.target.checked ? [...selected,row.id] : selected.filter(id => id !== row.id))} />
+            onChange={e => select(e.target.checked ? [...selected,row.id] : selected.filter(id => id !== row.id))} />
           <span data-name>{row.name}</span>
           <span data-market>{row.submarket || '—'}</span>
           <span data-grade>{row.category}</span>

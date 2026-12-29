@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -16,7 +18,14 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     const query = {
       select: () => query, eq: () => query, in: () => query, order: () => query, returns: () => query,
       insert: (payload: object) => mocks.mutate(table, 'insert', payload),
-      update: (payload: object) => ({ eq: (column: string, id: string) => mocks.mutate(table, 'update', payload, column, id) }),
+      update: (payload: object) => {
+        const filters: Record<string, string> = {};
+        const update = {
+          eq: (column: string, value: string) => { filters[column] = value; return update; },
+          select: (column: string) => mocks.mutate(table, 'update', payload, filters, column),
+        };
+        return update;
+      },
       delete: () => ({ eq: (column: string, id: string) => mocks.mutate(table, 'delete', null, column, id) }),
       abortSignal: (next: AbortSignal) => { signal = next; return query; },
       then: (resolve: (result: unknown) => unknown) =>
@@ -133,6 +142,7 @@ it('saves, edits and deletes a display override and reloads the list after each 
       rules = [{ ...payload, id: 'rule-1', created_at: '2026-10-01', building }];
     } else if (operation === 'update') {
       rules = [{ ...rules[0], ...payload }];
+      return { data: [{ id: 'rule-1' }], error: null };
     } else {
       rules = [];
     }
@@ -161,7 +171,7 @@ it('saves, edits and deletes a display override and reloads the list after each 
   expect(await screen.findByText('朝阳区-双井')).toBeInTheDocument();
   expect(mocks.mutate).toHaveBeenNthCalledWith(2, table, 'update', {
     field_name: 'submarket', display_label: '行政区', display_value: '朝阳区-双井',
-  }, 'id', 'rule-1');
+  }, { id: 'rule-1', building_id: 'a', field_name: 'submarket', display_label: '行政区', display_value: '朝阳区' }, 'id');
 
   fireEvent.click(screen.getByRole('button', { name: '删除' }));
   expect(await screen.findByText('暂无覆盖规则')).toBeInTheDocument();
@@ -323,4 +333,29 @@ it('checks the saved role from the directory even while old assignment counts ar
   } finally {
     confirm.mockRestore();
   }
+});
+
+it('展示字段恢复保留改名和覆盖值。正式名称已变时要先核对原规则', async () => {
+  const ws = formHarness();
+  try {
+    const rule = { id: 'display-1', building_id: 'a', field_name: 'grade', display_label: '楼宇分级', display_value: '甲级',
+      created_at: '2026-10-01T00:00:00Z', building: { name: '历史楼宇' } };
+    mocks.rows = { building_display_overrides: [rule] };
+    ws.seed(formDraft('displayOverride', rule.id), {
+      selectedBuildingId: 'a', selectedFieldName: 'grade', displayLabel: '项目级别', displayValue: '超甲级',
+      base: { label: '等级', value: '甲级' },
+    });
+    const view = render(<DisplayOverridesPanel />);
+    const edit = await screen.findByRole('button', { name: '编辑' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(edit);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByPlaceholderText('例如：行政区、市场分类')).toHaveValue('项目级别');
+    expect(screen.getByPlaceholderText('例如：朝阳区-双井、产业园')).toHaveValue('超甲级');
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '已核对当前规则' }));
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+    view.unmount();
+  } finally { ws.restore(); }
 });

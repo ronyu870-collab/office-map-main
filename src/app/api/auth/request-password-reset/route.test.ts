@@ -14,10 +14,12 @@ vi.mock('@supabase/supabase-js', () => ({
     from: (table: string) => {
       if (table === 'audit_operation_receipts') {
         return {
-          insert: async (row: Record<string, unknown>) => {
-            state.receipts.push(row);
-            return { error: null };
-          },
+          insert: (row: Record<string, unknown>) => ({
+            select: async () => {
+              state.receipts.push(row);
+              return { error:null, data:[{...row,state:'pending'}] };
+            },
+          }),
         };
       }
       if (table === 'user_roles') {

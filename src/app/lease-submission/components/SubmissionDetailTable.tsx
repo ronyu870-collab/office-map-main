@@ -1,4 +1,5 @@
 'use client';
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 
 import * as React from 'react';
 import { createPortal } from 'react-dom';
@@ -74,6 +75,7 @@ const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; desktopWeight?: numbe
   // ── 时间/提交人 ──
   { key: 'year', width: 80 },
   { key: 'quarter', width: 80 },
+  { key: 'leaseStart', width: 112 },
   { key: 'submitter', width: 104 },
 ];
 
@@ -200,6 +202,8 @@ const renderCell = (key: string, row: LeaseTransaction): React.ReactNode => {
     // ── 时间/提交人 ──
     case 'year':
       return <span className="tabular-nums text-zinc-600 text-[13px]">{row.transaction_year > 0 ? row.transaction_year : '—'}</span>;
+    case 'leaseStart':
+      return <span className="text-zinc-600 text-[13px]">{formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown)}</span>;
     case 'quarter':
       return <span className="text-zinc-600 text-[13px]">{fmt(row.transaction_quarter)}</span>;
     case 'submitter': {
@@ -393,7 +397,7 @@ export function SubmissionDetailTable({
   </div>;
   return (
     <>
-      {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
+      {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease key={voidRow.id} id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
       <div className={outerClass}>
       {/* ── 工具栏 ── */}
       <div className={`shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-3 sm:px-5 ${isFullscreen ? '' : 'rounded-t-lg'}`}>

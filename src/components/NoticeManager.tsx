@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftTarget } from '@/src/hooks/useDraftTarget'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import { logAction } from '@/src/utils/audit';
 import { getActiveNoticeContent, getActiveNoticeSummaries, MAX_ACTIVE_NOTICES, toNoticeSummary } from '@/src/services/apiClient';
@@ -45,12 +49,25 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     writeNoticeDrafts(draftStorageKey, next.map(draft => draft.text));
   }, [draftStorageKey]);
 
+  const target = useDraftTarget();
+  const [editing, setEditing] = React.useState(dirty);
+  const value = { slots: drafts.map(draft => draft.text) };
+  const cloud = useFormDraft({
+    form: formDraft('notice'), enabled: editing || target?.form === 'notice', value, dirty, matchLoaded: true,
+    onRecover: ({ slots }) => {
+      if (!Array.isArray(slots) || slots.length > MAX_ACTIVE_NOTICES || slots.some(text => typeof text !== 'string')) throw Error('请核对公告草稿。');
+      updateDrafts(noticeSlots(slots));
+    },
+  });
+  const { waitLocal, cloud: { identity } } = cloud;
   React.useEffect(() => {
     if (!dirty) return;
     const unregister = register(draftGuard.current, async () => {
       if (!latestDrafts.current.some(draft => draft.text.length > 0)) return true;
       if (mutationInFlight.current || !window.confirm('还有未发布的公告草稿。要放弃草稿并离开吗？')) return false;
-      updateDrafts(latestDrafts.current.map(draft => ({ ...draft, text: '' })));
+      try { await waitLocal(); } catch { return false; }
+      // Leaving never overwrites the last recoverable version with blank slots.
+      if (!identity) updateDrafts(latestDrafts.current.map(draft => ({ ...draft, text: '' })));
       return true;
     });
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -60,7 +77,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     };
     window.addEventListener('beforeunload', warnBeforeUnload);
     return () => { unregister(); window.removeEventListener('beforeunload', warnBeforeUnload); };
-  }, [dirty, register, updateDrafts]);
+  }, [dirty, register, updateDrafts, waitLocal, identity]);
 
   const showToast = (msg: string, ok = true) => {
     if (!mounted.current) return;
@@ -137,12 +154,17 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     mutationInFlight.current = true;
     setSaving(draftId);
     try {
+      const revision = cloud.cloud.identity ? await cloud.prepare(value) : null;
       const published = await publishNotice(content, adminEmail);
-      logAction(adminEmail, 'UPDATE_NOTICE', { content: content.slice(0, 50) });
+      logAction(adminEmail, 'UPDATE_NOTICE', { notice_id: published.id });
       if (!mounted.current) return;
       // Compact the remaining drafts before the number of visible slots shrinks.
       const blankDraft = { id: nextDraftId.current++, text: '' };
-      updateDrafts([...latestDrafts.current.filter(draft => draft.id !== draftId), blankDraft]);
+      const remaining = () => [...latestDrafts.current.filter(draft =>
+        draft.id !== draftId || draft.text.trim() !== content), blankDraft].slice(0, MAX_ACTIVE_NOTICES);
+      if (!remaining().some(item => item.text)) await cloud.complete(revision);
+      if (!mounted.current) return;
+      updateDrafts(remaining());
       setNotices(current => [...(current ?? []).filter(notice => notice.id !== published.id), toNoticeSummary(published)].slice(0, MAX_ACTIVE_NOTICES));
       showToast('公告已发布');
       await fetchNotices();
@@ -161,7 +183,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     setDeleting(true);
     try {
       await deactivateNotice(notice.id);
-      logAction(adminEmail, 'DELETE_NOTICE', { content: notice.contentPreview.slice(0, 50) });
+      logAction(adminEmail, 'DELETE_NOTICE', { notice_id: notice.id });
       if (!mounted.current) return;
       if (detailRequest.current?.id === notice.id) detailRequest.current.controller.abort();
       setDetail(current => current?.id === notice.id ? null : current);
@@ -176,8 +198,10 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
     }
   };
 
-  const setDraft = (id: number, text: string) =>
+  const setDraft = (id: number, text: string) => {
+    setEditing(true);
     updateDrafts(latestDrafts.current.map(draft => draft.id === id ? { id, text } : draft));
+  };
 
   const emptySlots = notices ? MAX_ACTIVE_NOTICES - notices.length : 0;
   const actionsDisabled = saving !== null || deleting || loading || listError;
@@ -261,6 +285,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
             );
           })}
 
+          <FormDraftPanel draft={cloud} />
           {/* ── 空槽（可新增） ── */}
           {drafts.slice(0, emptySlots).map((draft, index) => {
             return (
@@ -270,6 +295,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                 </p>
                 <textarea
                   aria-label={`公告草稿 ${index + 1}`}
+                  onFocus={() => setEditing(true)}
                   value={draft.text}
                   disabled={saving === draft.id}
                   onChange={e => setDraft(draft.id, e.target.value)}

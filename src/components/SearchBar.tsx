@@ -3,7 +3,8 @@
 import * as React from 'react';
 
 import { Search, X } from 'lucide-react';
-import { Button, Input } from '@/src/components/ui';
+import { Button } from '@/src/components/ui/Button';
+import { Input } from '@/src/components/ui/Input';
 
 export interface SearchBarProps {
   /** 输入框占位符 */

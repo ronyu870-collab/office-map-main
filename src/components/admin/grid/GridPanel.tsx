@@ -2,7 +2,11 @@
 import React, { useState, useMemo, useCallback, useRef } from 'react'
 import { Button, Dialog } from '@/src/components/ui'
 import { useAdminEditProtection } from '../AdminEditProtection'
-import { useGridRecovery } from './useGridRecovery'
+import { useGridRecovery, useGridRecordDraft, gridTask, gridInputCell } from './useGridRecovery'
+import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { ProtectedReasonDialog } from '@/src/components/drafts/ProtectedReasonDialog'
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { businessKeyPart, formDraft } from '@/src/lib/drafts/registry'
 import { copyRecord, gridRowKey, recordIsDirty } from './recordModel'
 import { RecordFields } from './RecordFields'
 import { MobileRecordList } from './MobileRecordList'
@@ -105,6 +109,8 @@ import { useGridCrud } from './useGridCrud'
 import { useGridFilters } from './useGridFilters'
 import { useGridStats } from './useGridStats'
 import { useXlsxImport } from './useXlsxImport'
+import { useWorkbookAccount } from '@/src/hooks/useDraftWorkbook'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { useExcelExport } from './useExcelExport'
 
 // Renderers
@@ -151,7 +157,13 @@ interface GridPanelProps {
   onDraftChange?: (dirty: boolean) => void
 }
 
-export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, onDraftChange }: GridPanelProps) {
+export function GridPanel(props: GridPanelProps) {
+  const operator = useAdminOperator()
+  const account = useWorkbookAccount(operator?.userId)
+  return <ScopedGrid key={JSON.stringify([account, operator?.userId, props.config.table, props.config.filterField, props.config.filterValue])} {...props} />
+}
+
+function ScopedGrid({ config, dicts = {}, onRefreshDicts, active = true, onDraftChange }: GridPanelProps) {
   const gridRef = useRef<AgGridReact>(null)
   const gridApiRef = useRef<GridApi | null>(null)
   const [gridApi, setGridApi] = useState<GridApi | null>(null)
@@ -210,7 +222,7 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
     adding, newRow, setNewRow,
     saving, savingRef, actionLoading, saveError, fieldErrors, refreshFailed, isDirty, editingOriginalRef,
     startEdit, cancelEdit: rawCancelEdit, saveEdit: rawSaveEdit,
-    startAdd, cancelAdd, saveAdd,
+    startAdd: beginAdd, cancelAdd, saveAdd, pendingVoid, confirmVoid, cancelVoid, reviewVoid,
     deleteRow, handleSpecialAction, forceSyncBuf, getDraft,
   } = useGridCrud(config, dicts, rows, fetchRows, showToast, onRefreshDicts)
 
@@ -222,7 +234,7 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
   } = useGridStats(config, resultRows)
 
   const {
-    uploading, importErrors, setImportErrors, preview, confirmImport, cancelImport,
+    uploading, importErrors, setImportErrors, preview, confirmImport, cancelImport, transfer,
     fileInputRef,
     downloadTemplate, triggerUpload, handleFileSelect,
   } = useXlsxImport(config, dicts, fetchRows, showToast, onRefreshDicts)
@@ -237,8 +249,43 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
     } : col)
   }, [config, dicts, statsEnabled, saving, editingId])
 
+  const [newId, setNewId] = useState('')
+  const startAdd = useCallback((id?: string) => {
+    setNewId(id ?? gridTask(config, 'gridNew', crypto.randomUUID()).draftId)
+    beginAdd()
+  }, [config, beginAdd])
+  const { draft, prepare, cells, setCell, clearCell, reset: resetDraft, query, review, original, accept, recovered } = useGridRecordDraft({
+    config, read: getDraft, editingId, adding, newId, enabled: active && !isDemo,
+    apply: adding ? setNewRow : setEditBuf,
+  })
+  useDraftEntry(['quarterLock', 'rowUnlock', 'gridNew', 'gridImport', 'gridEdit', 'gridVoid'], target => {
+    if (!active || isDemo || loading || loadError ||
+        uploading || adding || editingId || saving || transfer?.taskId || preview) return false
+    const table = businessKeyPart(config.table)
+    const match = (form: 'gridNew' | 'gridImport') => target.draft_id.startsWith(gridTask(config, form).draftId + ':')
+    if (target.form === 'quarterLock' && config.table === 'building_metrics') setLockModalOpen(true)
+    else if (target.form === 'rowUnlock' && config.table === 'building_metrics') {
+      const row = rows.find(item => item.is_locked && businessKeyPart(item.id) === target.parts[0])
+      if (!row) return false
+      setUnlockTarget({ ...row, _displayName: dicts.buildings?.[row.building_id] })
+    } else if (target.parts[0] !== table) return false
+    else if (target.form === 'gridNew' && !config.hideAdd && match('gridNew')) startAdd(target.draft_id)
+    else if (target.form === 'gridImport' && !config.hideUpload && match('gridImport')) transfer.selectTask(target.draft_id)
+    else if (target.form === 'gridEdit') {
+      const row = rows.find(item => !item.is_locked && !item._virtual && businessKeyPart(gridRowKey(config, item)) === target.parts[1])
+      if (!row) return false
+      startEdit(row)
+    } else if (target.form === 'gridVoid' && config.table === 'lease_transactions') {
+      const row = rows.find(item => businessKeyPart(item.id) === target.parts[1])
+      if (!row) return false
+      reviewVoid(row.id, row.company || row.id)
+    } else return false
+    return true
+  })
+  const draftQuery = useRef(cells)
+  React.useLayoutEffect(() => { draftQuery.current = cells }, [cells])
   const recoveryScope = JSON.stringify([config.table, config.filterField, config.filterValue, viewMode])
-  const { recovery, clear: clearRecovery, flush: flushRecovery, storageError } = useGridRecovery(recoveryScope, getDraft)
+  const { recovery, clear: clearRecovery, flush: flushRecovery, storageError } = useGridRecovery(recoveryScope, getDraft, !!draft.cloud.identity || isDemo)
   React.useEffect(() => { flushRecovery() }, [editBuf, newRow, flushRecovery])
   // ─── Shared editing session; presentation may change without unmounting its values. ───
   const captureOnResize = useRef<() => void>(() => {})
@@ -277,8 +324,8 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
   const discard = useCallback(() => {
     if (savingRef.current) return
     if (editingId || adding) clearRecovery()
-    restoreRow(); rawCancelEdit(); cancelAdd(); setDetail(null)
-  }, [restoreRow, rawCancelEdit, cancelAdd, savingRef, editingId, adding, clearRecovery])
+    restoreRow(); rawCancelEdit(); cancelAdd(); resetDraft(); setDetail(null)
+  }, [restoreRow, rawCancelEdit, cancelAdd, savingRef, editingId, adding, clearRecovery, resetDraft])
   const requestAction = useCallback((label: string, action: () => void) => {
     if (savingRef.current || pendingRef.current) return
     captureInput()
@@ -296,18 +343,22 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
     if (!editingId || mobile || !active || saving) return
     const frame = window.requestAnimationFrame(() => {
       const node = gridApiRef.current?.getRowNode(editingId)
-      const editable = config.cols.find(col => !col.hidden && !col.readOnly && !col.sourceKey && col.type !== 'jsonb')
+      const editable = config.cols.find(col => draftQuery.current[col.key]?.foreign) ?? config.cols.find(col => !col.hidden && !col.readOnly && !col.sourceKey && col.type !== 'jsonb')
       if (node?.rowIndex != null && editable) gridApiRef.current?.startEditingCell({ rowIndex: node.rowIndex, colKey: editable.key })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [editingId, mobile, active, config.cols, saving])
+  }, [editingId, mobile, active, config.cols, saving, recovered])
   const handleCancelEdit = useCallback(() => requestAction('关闭编辑', () => {}), [requestAction])
   const handleSaveEdit = useCallback(async () => {
     captureInput()
-    const saved = adding ? await saveAdd() : await rawSaveEdit()
-    if (saved) { clearRecovery(); setDetail(null) }
+    if (draft.offered || draft.busy || review) { showToast('请先核对草稿和当前记录', false); return false }
+    if (Object.values(cells).some(cell => cell.foreign && cell.text.trim())) { showToast('外键搜索尚未选定，请选择一项或清空搜索词', false); return false }
+    const beforeWrite = draft.cloud.identity ? prepare : undefined
+    const saved = adding ? await saveAdd(beforeWrite) : await rawSaveEdit(beforeWrite)
+    if (saved) { clearRecovery(); resetDraft(); setDetail(null) }
     return saved
-  }, [captureInput, adding, saveAdd, rawSaveEdit, clearRecovery])
+  }, [captureInput, adding, saveAdd, rawSaveEdit, clearRecovery, draft.offered, draft.busy, draft.cloud.identity,
+    showToast, cells, review, prepare, resetDraft])
   const navigationCancelRef = useRef<(() => void) | null>(null)
   const navigationRef = useRef<() => Promise<boolean>>(async () => true)
   React.useLayoutEffect(() => { navigationRef.current = () => new Promise(resolve => {
@@ -351,6 +402,8 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
     dicts,
     config,
     isDemo,
+    draftQuery: (field: string) => draftQuery.current[field]?.text ?? '',
+    saveQuery: query,
     startEdit: handleStartEdit,
     deleteRow: (id: string, name?: string, rowData?: any) => {
       requestAction('删除记录', () => { void deleteRow(id, name, rowData) })
@@ -375,7 +428,7 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
       const buildingName = dicts.buildings?.[row.building_id]
       setUnlockTarget({ ...row, _displayName: buildingName })
     }),
-  }), [dicts, config, isDemo, handleStartEdit, deleteRow, handleSpecialAction, editingId, saving, actionLoading, handleSaveEdit, handleCancelEdit, rowKey, requestAction])
+  }), [dicts, config, isDemo, query, handleStartEdit, deleteRow, handleSpecialAction, editingId, saving, actionLoading, handleSaveEdit, handleCancelEdit, rowKey, requestAction])
 
   // ─── AG Grid 事件 ───
 
@@ -401,10 +454,11 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
     if (editingId && params.data) {
       const rowId = rowKey(params.data)
       if (rowId === editingId) {
+        clearCell(params.colDef.field)
         setEditBuf((prev: any) => ({ ...prev, [params.colDef.field]: params.newValue }))
       }
     }
-  }, [editingId, setEditBuf, rowKey])
+  }, [editingId, setEditBuf, rowKey, clearCell])
 
   // ─── 统计模式 ───
 
@@ -427,8 +481,33 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
   }, [])
   React.useEffect(() => { gridApiRef.current?.refreshCells({ force: true }) }, [editingId, saving])
 
+  const recordHeader = (editingId || adding) && <>
+    <FormDraftPanel draft={draft} />
+    {review && <div role="alert" className="p-2 text-sm">
+      原记录已更新，已将草稿改动带入最新记录，请核对后保存。
+      <details><summary>查看当前记录</summary><RecordFields config={config} dicts={dicts}
+        values={original ?? {}} isDemo={isDemo} /></details>
+      <Button size="sm" variant="secondary" onClick={accept}>已核对当前记录</Button>
+    </div>}
+    {Object.values(cells).filter(item => item.foreign).map(item =>
+      <p key={item.key} className="text-sm break-all">待选择的关联项　{item.text}
+        <Button size="sm" variant="ghost" onClick={() => clearCell(item.key)}>清空搜索词</Button>
+      </p>)}
+  </>
+
   // ─── 渲染 ───
 
+  const importStatus = transfer?.taskId && <FormDraftPanel draft={transfer.draft}>
+    {transfer.book.notice && <span role="status">{transfer.book.notice}</span>}
+    {transfer.book.pending && (transfer.book.failed
+      ? <Button size="sm" variant="secondary" onClick={transfer.book.retry}>重试上传原件</Button>
+      : !transfer.book.notice && <span role="status">正在同步原件…</span>)}
+    {!!transfer.completed.length && <span>已完成 {transfer.completed.length} 行，续传将跳过这些记录。</span>}
+    {transfer.source && (transfer.review || !preview) &&
+      <Button disabled={uploading} size="sm" onClick={transfer.recheck}>用原件重新核对</Button>}
+    {transfer.review && !!importErrors.length && <p role="alert">{importErrors.slice(0, 3).join('、')}</p>}
+    {!preview && <Button disabled={uploading} size="sm" variant="ghost" onClick={cancelImport}>关闭任务</Button>}
+  </FormDraftPanel>
   return (
     <div className="admin-grid-workspace flex h-full min-h-0 w-full flex-col relative">
       <div className="flex min-h-0 flex-1 flex-col" inert={pending || (mobile && (adding || editingId || detail)) ? true : undefined}>
@@ -441,9 +520,14 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
         </div>
       )}
 
+      {pendingVoid && <ProtectedReasonDialog key={pendingVoid.id} form={formDraft('gridVoid', config.table, pendingVoid.id)}
+        onClose={cancelVoid} onConfirm={confirmVoid}>
+        <p>作废「{pendingVoid.name}」后，此成交将移出统计。</p>
+      </ProtectedReasonDialog>}
       {/* 导入错误弹窗 */}
       {preview && <ImportPreviewModal preview={preview} config={config} dicts={dicts}
-        uploading={uploading} cancelImport={cancelImport} confirmImport={confirmImport} />}
+        uploading={uploading} cancelImport={cancelImport} confirmImport={confirmImport}
+        blocked={transfer?.review || transfer?.book.blocked || transfer?.draft.offered || transfer?.draft.busy}>{importStatus}</ImportPreviewModal>}
       {!preview && importErrors.length > 0 && (
         <ImportErrorsModal errors={importErrors} onClose={() => setImportErrors([])} />
       )}
@@ -477,6 +561,16 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
       />
 
 
+      {!preview && importStatus}
+      <div className="flex flex-wrap gap-2">
+      {!isDemo && !editingId && !adding && !config.hideUpload && transfer && !transfer.taskId &&
+        <DraftPicker prefix={transfer.prefix} label="继续上传预检" disabled={loading || uploading}
+          onSelect={id => requestAction('恢复上传预检', () => transfer.selectTask(id))} />}
+      {!isDemo && !editingId && !adding && !config.hideAdd &&
+        <DraftPicker prefix={gridTask(config, 'gridNew')} label="继续新增记录" disabled={loading || uploading}
+          onSelect={id => requestAction('恢复新增记录', () => startAdd(id))} />}
+      </div>
+      {!mobile && editingId && recordHeader}
       {uploadReady && <p role="status" className="mb-2 p-2 text-sm">编辑内容已处理，请点击“上传”选择文件。</p>}
       {recovery && !editingId && !adding && <div className="mb-2 flex flex-wrap items-center gap-2 rounded border border-[var(--cd-color-border)] p-3 text-sm"><span>此数据表有未保存的暂存内容。</span><Button variant="secondary" className="min-h-11" disabled={loading} onClick={() => {
         if (recovery.kind === 'add') { startAdd(); setNewRow(recovery.values); return }
@@ -505,18 +599,22 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
         <AddRowForm
           config={config}
           errors={fieldErrors}
-          newRow={newRow}
+          newRow={newRow} cells={cells} onQuery={query}
           onChange={setNewRow}
           onSave={() => { void handleSaveEdit() }}
           onCancel={handleCancelEdit}
           saving={saving}
           dicts={dicts}
-        />
+        >{recordHeader}</AddRowForm>
       )}
 
       {mobile && <MobileRecordList rows={resultRows} config={config} dicts={dicts} context={gridContext} onOpen={row => requestAction('查看记录', () => setDetail(row))} selected={selectedIds} onToggle={toggleRow} statsEnabled={statsEnabled} loading={loading} loadError={loadError} />}
       {/* Keep a single grid alive across presentation changes, preserving desktop sort/filter state. */}
-      <div style={{ display: mobile ? 'none' : undefined }} className="flex-1 min-h-0 grid-panel-container">
+      <div onInputCapture={event => {
+        if (!editingId || mobile || saving || !draft.cloud.identity) return
+        const item = gridInputCell(event.target, config, editingId)
+        if (item) setCell(item)
+      }} style={{ display: mobile ? 'none' : undefined }} className="flex-1 min-h-0 grid-panel-container">
         <div className="w-full h-full">
           <AgGridReact
             ref={gridRef}
@@ -536,6 +634,10 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
             onCellValueChanged={onCellValueChanged}
             onModelUpdated={syncModelRows}
             onCellEditingStarted={() => onDraftChange?.(true)}
+            onCellEditingStopped={event => {
+              const field = event.colDef.field
+              if (field && !draftQuery.current[field]?.foreign) clearCell(field)
+            }}
             onCellDoubleClicked={(params: any) => { if (params.colDef.editable && !params.data?.is_locked) handleStartEdit(params.data) }}
             onFilterOpened={() => { if (editingId) requestAction('使用列筛选', () => {}) }}
             rowSelection={statsEnabled ? { mode: 'multiRow', enableClickSelection: false } : undefined}
@@ -585,12 +687,13 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
       <Dialog open={Boolean(active && mobile && (adding || editingId || detail))} onOpenChange={open => { if (!open) requestAction('关闭编辑', () => setDetail(null)) }} title={adding ? '新增记录' : editingId ? '编辑记录' : '完整详情'} presentation="fullscreen" inactive={Boolean(pending)} dismissible={!saving}
         footer={<><Button variant="secondary" onClick={() => requestAction('关闭编辑', () => setDetail(null))} disabled={saving} className="min-h-11">{detail ? '关闭' : '取消'}</Button>{!detail && <Button onClick={() => { void handleSaveEdit() }} disabled={saving} className="min-h-11">{saving ? '保存中…' : '保存'}</Button>}</>}>
         <p className="mb-4 text-sm font-medium">{config.label}</p>
+        {mobile && !detail && recordHeader}
         {saveError && <p role="alert" className="mb-3 text-sm text-[var(--cd-color-danger)]">{saveError}</p>}
-        <fieldset disabled={saving} className="min-w-0"><RecordFields config={config} values={detail ?? (adding ? newRow : editBuf)} onChange={detail ? undefined : adding ? setNewRow : setEditBuf} adding={adding} dicts={dicts} errors={fieldErrors} disabled={saving} isDemo={isDemo} /></fieldset>
+        <fieldset disabled={saving} className="min-w-0"><RecordFields cells={cells} onQuery={query} config={config} values={detail ?? (adding ? newRow : editBuf)} onChange={detail ? undefined : adding ? setNewRow : setEditBuf} adding={adding} dicts={dicts} errors={fieldErrors} disabled={saving} isDemo={isDemo} /></fieldset>
       </Dialog>
       <Dialog open={Boolean(pending)} onOpenChange={open => { if (!open) { navigationCancelRef.current?.(); navigationCancelRef.current = null; closeConfirmation() } }} title="未保存的修改" layer="child" dismissible={!saving} footer={<>
         <Button variant="secondary" disabled={saving} className="min-h-11" onClick={() => { navigationCancelRef.current?.(); navigationCancelRef.current = null; closeConfirmation() }}>继续编辑</Button>
-        <Button variant="danger" disabled={saving} className="min-h-11" onClick={() => { const action = pendingRef.current?.action; navigationCancelRef.current = null; closeConfirmation(); discard(); action?.() }}>放弃修改并继续</Button>
+        <Button variant="danger" disabled={saving} className="min-h-11" onClick={() => { const action = pendingRef.current?.action; navigationCancelRef.current = null; closeConfirmation(); discard(); action?.() }}>{draft.cloud.identity ? '保留草稿并继续' : '放弃修改并继续'}</Button>
         <Button disabled={saving} className="min-h-11" onClick={async () => { if (await handleSaveEdit()) { const action = pendingRef.current?.action; navigationCancelRef.current = null; closeConfirmation(); action?.() } }}>保存并继续</Button>
       </>}><p className="text-sm">{config.label}有未保存内容。{pending?.label}前，请选择如何处理。</p>{saveError && <p role="alert" className="mt-3 text-sm text-[var(--cd-color-danger)]">{saveError}</p>}</Dialog>
       {/* 单行解锁确认弹窗 */}

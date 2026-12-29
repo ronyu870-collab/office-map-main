@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -57,4 +59,38 @@ it('keeps the failed preview intact until the operator refreshes after a sort co
   await screen.findByText('预览匹配')
   expect(screen.queryByText('确认导入 1 栋')).toBeNull()
   expect(screen.getByRole('textbox')).toHaveValue('二号楼')
+})
+
+it('列表阅读不取草稿，恢复上次排序仍以原组为校验依据', async () => {
+  const ws = formHarness()
+  try {
+    const rows = [{id:'2',name:'二号楼',grade:'A',submarket:'CBD',sort_order:2},{id:'1',name:'一号楼',grade:'P',submarket:'CBD',sort_order:1}]
+    ws.seed(formDraft('buildingSort','A'), { edit: { market: 'CBD', rows, expectedOrderedIds: ['1','2'], requestId: crypto.randomUUID() } })
+    const page = render(<BuildingSortManager/>)
+    await screen.findByText('继续排序草稿')
+    expect(ws.actions).toHaveLength(0)
+    fireEvent.click(screen.getByText('继续排序草稿'))
+    fireEvent.click(await screen.findByRole('button',{name:'继续编辑'}))
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('1二号楼')
+    expect(mocks.save).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('保存整组'))
+    await waitFor(()=>expect(mocks.save).toHaveBeenCalledOnce())
+    expect(mocks.save.mock.calls[0][1].expectedOrderedIds).toEqual(['1','2'])
+    await waitFor(()=>expect(ws.first().status).toBe('archived'))
+    page.unmount()
+  } finally { ws.restore() }
+})
+it('重新打开导入预览能找回粘贴文本但不自动导入', async () => {
+  const ws = formHarness()
+  try {
+    ws.seed(formDraft('baselineImport','stock'), {list:'二号楼\n不在库内', preview:null, rebuild:false, originals:[]})
+    const page = render(<BuildingSortManager/>)
+    fireEvent.click(await screen.findByText('一键导入研究部基准顺序表'))
+    fireEvent.click(await screen.findByRole('button',{name:'继续编辑'}))
+    expect(screen.getByRole('textbox')).toHaveValue('二号楼\n不在库内')
+    fireEvent.click(screen.getByText('预览匹配'))
+    await screen.findByText('已匹配 1 栋 · 未匹配 1 项')
+    expect(mocks.save).not.toHaveBeenCalled()
+    page.unmount()
+  } finally { ws.restore() }
 })

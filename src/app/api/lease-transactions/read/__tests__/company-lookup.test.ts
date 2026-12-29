@@ -6,7 +6,9 @@ import { GET, POST } from '../route';
 
 const identity = vi.hoisted(() => vi.fn());
 const defer = vi.hoisted(() => vi.fn());
-vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: defer }));
+const outcomeDelivery = vi.hoisted(() => vi.fn());
+vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: (task: () => Promise<void>) =>
+  task.name === 'recordAuditOutcome' ? outcomeDelivery(task) : defer(task) }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: identity, IMPERSONATION_REQUEST_HEADER: 'x-colliers-impersonate-user' }));
 const actorId = '00000000-0000-4000-8000-000000000001';
 const sessionId = '00000000-0000-4000-8000-000000000002';
@@ -98,6 +100,7 @@ beforeEach(() => {
   postgrest.mockClear();
   sessionAllowed = true;
   defer.mockReset();
+  outcomeDelivery.mockReset();
   vi.stubGlobal('fetch', postgrest);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'public');
@@ -169,6 +172,7 @@ describe('optional background company assessments on the same authorized route',
       method: 'POST', headers: { ...authHeaders, 'x-colliers-impersonate-user': target }, body: JSON.stringify({ company: '样本' }),
     }));
     expect(response.status).toBe(403); expect(defer).not.toHaveBeenCalled();
+    expect(outcomeDelivery).toHaveBeenCalledOnce();
   });
 
   it('does no AI work when off and accepts only valid non-impersonated admin requests', async () => {

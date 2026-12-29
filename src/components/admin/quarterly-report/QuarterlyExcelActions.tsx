@@ -138,7 +138,7 @@ export function QuarterlyExcelActions({
       {!exportOnly ? (
         <>
           <span aria-hidden="true" className="mx-1 h-4 w-px bg-[#cfdbe8]" />
-          <QuarterlyImportControl
+          <QuarterlyImportControl key={JSON.stringify([actorId, openPeriod])}
             openPeriod={openPeriod}
             disabled={importDisabled}
             actorId={actorId}

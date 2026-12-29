@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { createHash, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
@@ -7,7 +8,7 @@ import { managementClient } from '../../managementAccess'
 import { fail, invalid, problem, response } from '../common'
 
 const target = z.strictObject({ building_id: z.guid(), id: z.guid() })
-export async function GET(request: Request) {
+export const GET = withAuditOutcome('admin/buildings/photos', async function (request: Request) {
   if (!await managementClient(request)) return fail()
   const id = z.guid().safeParse(new URL(request.url).searchParams.get('building_id'))
   if (!id.success) return invalid()
@@ -23,36 +24,56 @@ export async function GET(request: Request) {
     return { id: row.id, caption: row.caption, is_cover: row.is_cover, url: url || null, eligible: stored && row.photo_kind==='exterior' }
   }))
   return response({ photos })
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('admin/buildings/photos', async function (request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()
   const form = await request.formData().catch(() => null)
   const building = z.guid().safeParse(form?.get('building_id'))
   const file = form?.get('file')
   if (!building.success || !(file instanceof File) || !file.size || file.size > 4 * 1024 * 1024) return fail('请选择 4 MB 以内的外观实景照片', 400)
+  const operation = form?.get('operation_id')
+  if (operation != null && !z.uuid().safeParse(operation).success) return invalid()
   const photo = sharp(Buffer.from(await file.arrayBuffer()), { limitInputPixels: 40000000 })
   const meta = await photo.metadata().catch(() => null)
   if (!meta || !['jpeg','png','webp'].includes(meta.format) || (meta.pages ?? 1)>1) return invalid()
   const image = await photo.rotate().resize({ width: 2200, withoutEnlargement: true }).webp({ quality: 88 })
     .toBuffer({ resolveWithObject: true }).catch(() => null)
   if (!image) return invalid()
-  const id = randomUUID()
+  const sha256 = createHash('sha256').update(image.data).digest('hex')
+  // A retry of the same file keeps the photo id across a lost HTTP response.
+  // Include the final bytes and building. A changed photo always gets a new id.
+  const hex = createHash('sha256').update([building.data, operation, sha256].join('/')).digest('hex')
+  const id = operation
+    ? [hex.slice(0, 8), hex.slice(8, 12), '4' + hex.slice(13, 16), '8' + hex.slice(17, 20), hex.slice(20, 32)].join('-')
+    : randomUUID()
   const path = 'building-photos/v1/' + building.data + '/' + id + '/exterior.webp'
-  const bucket = configClient().storage.from(BUILDING_PHOTO_BUCKET)
+  const admin = configClient()
+  const bucket = admin.storage.from(BUILDING_PHOTO_BUCKET)
   const upload = await bucket.upload(path, image.data, { contentType: 'image/webp', upsert: false })
-  if (upload.error) return problem()
+  if (upload.error) {
+    if (!operation) return problem()
+    const previous = await admin.from('building_photos').select('status,sha256,storage_path')
+      .eq('building_id', building.data).eq('id', id).maybeSingle()
+    if (previous.error) return problem(previous.error)
+    if (previous.data) return previous.data.status === 'ready' && previous.data.sha256 === sha256 && previous.data.storage_path === path
+      ? response({ id }) : fail('照片已变化，请重新核对。', 409)
+    // Storage may have succeeded before the database operation was started.
+    const original = await bucket.download(path)
+    if (original.error || !original.data || original.data.size !== image.data.length ||
+      createHash('sha256').update(Buffer.from(await original.data.arrayBuffer())).digest('hex') !== sha256) return problem()
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL + '/storage/v1/object/authenticated/' + BUILDING_PHOTO_BUCKET + '/' + path
   const { data, error } = await client.rpc('admin_building_photo_v1', { p_building_id: building.data, p_photo_id: id,
     p_file: { path, url, caption: '楼宇外观实景', width: image.info.width, height: image.info.height,
-      sha256: createHash('sha256').update(image.data).digest('hex'), size: image.data.length } })
+      sha256, size: image.data.length } })
   if (error || data !== id) {
-    if (error?.code && !error.code.startsWith('PGRST')) await bucket.remove([path])
+    if (!operation && error?.code && !error.code.startsWith('PGRST')) await bucket.remove([path])
     return problem(error)
   }
   return response({ id })
-}
+});
 async function change(request: Request, remove: boolean) {
   const client = await managementClient(request)
   if (!client) return fail()
@@ -64,5 +85,5 @@ async function change(request: Request, remove: boolean) {
   if (error || data !== input.data.id) return problem(error)
   return response({ id: data })
 }
-export async function PATCH(request: Request) { return change(request, false) }
-export async function DELETE(request: Request) { return change(request, true) }
+export const PATCH = withAuditOutcome('admin/buildings/photos', async function (request: Request) { return change(request, false) });
+export const DELETE = withAuditOutcome('admin/buildings/photos', async function (request: Request) { return change(request, true) });

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { managementClient } from '../managementAccess';
 
@@ -20,7 +21,7 @@ const failure = (error: string, code: number) => Response.json({ error }, { stat
 const denied = () => failure('请使用管理员本人账号操作', 403);
 const unavailable = () => failure('发布状态未确认，请刷新后核对', 503);
 
-export async function GET(request: Request) {
+export const GET = withAuditOutcome('admin/quarterly-publish', async function (request: Request) {
   try {
     const client = await managementClient(request);
     if (!client) return denied();
@@ -34,9 +35,9 @@ export async function GET(request: Request) {
     const result = status.safeParse(data);
     return result.success ? Response.json(result.data, { headers: { 'Cache-Control': 'private, no-store' } }) : unavailable();
   } catch { return unavailable(); }
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('admin/quarterly-publish', async function (request: Request) {
   try {
     const client = await managementClient(request);
     if (!client) return denied();
@@ -62,4 +63,4 @@ export async function POST(request: Request) {
     if (data?.action !== body.action || !receipt.success || receipt.data.length !== count) return unavailable();
     return Response.json({ action: body.action, snapshotIds: receipt.data });
   } catch { return unavailable(); }
-}
+});

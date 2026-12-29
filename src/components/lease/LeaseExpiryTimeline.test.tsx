@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +14,7 @@ vi.mock('@/src/services/leaseExpiryApi', async importOriginal => ({
   assignLeaseExpiries: state.assign,
 }));
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
-import { LeaseExpiryTimeline } from './LeaseExpiryTimeline';
+import { LeaseExpiryTimeline, LeaseExpiryTimelinePanel } from './LeaseExpiryTimeline';
 import { LeaseExpiryLink } from './LeaseExpiryLink';
 import { LeaseReviewError } from '@/src/services/leaseExpiryApi';
 const item: Candidate = {
@@ -213,4 +215,32 @@ it('shows expiry to an enabled editor and removes the entry and loaded content o
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
     expect(screen.queryByText('合成验证企业')).toBeNull();
   } finally { flags.lease_expiry = previous; }
+});
+
+it.each([false, true])('找回到期分派和顾问，重新核对来源后才允许确认，来源变化 %s', async changed => {
+  const ws = formHarness();
+  try {
+    const key = 'history:' + item.source.id;
+    state.assign.mockReset();
+    state.list.mockResolvedValue({ ...data, can_assign: true, assignees: [{ id: consultant, name: '周佳', canReadHistory: true }] });
+    ws.seed(formDraft('expiryAssign', 'history', 'all', 1), {
+      selected: [key], openRow: '', batchOwner: consultant, rowOwner: 'choose',
+      bases: { [key]: { source_kind: item.source_kind, source_id: item.source.id, expected_revision: 0,
+        source_fingerprint: changed ? 'b'.repeat(32) : item.source_fingerprint } },
+    });
+    const view = render(<LeaseExpiryTimelinePanel source="history" token="" />);
+    const resume = await screen.findByRole('button', { name: '继续分派草稿' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(resume);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('checkbox', { name: '选择合成验证企业' })).toBeChecked();
+    expect(screen.getByLabelText('批量跟进顾问')).toHaveValue(consultant);
+    const confirm = screen.getByRole('button', { name: '确认分派' });
+    if (changed) {
+      expect(confirm).toBeDisabled();
+      expect(screen.getByText(/线索已更新或不在当前清单/)).toBeVisible();
+    } else expect(confirm).toBeEnabled();
+    expect(state.assign).not.toHaveBeenCalled();
+    view.unmount();
+  } finally { ws.restore(); }
 });

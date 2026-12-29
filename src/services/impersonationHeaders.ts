@@ -1,22 +1,10 @@
+import { readImpersonationTarget } from './impersonationState';
+
 export const IMPERSONATION_REQUEST_HEADER = 'X-Colliers-Impersonate-User';
 const STORAGE_KEY = '__impersonation_state';
 
-type StoredImpersonationState = {
-  targetUserId?: unknown;
-};
-
 export function getImpersonationTargetUserId(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredImpersonationState;
-    return typeof parsed.targetUserId === 'string' && parsed.targetUserId.trim()
-      ? parsed.targetUserId.trim()
-      : null;
-  } catch {
-    return null;
-  }
+  return readImpersonationTarget(() => sessionStorage.getItem(STORAGE_KEY));
 }
 
 export function getImpersonationRequestHeaders(): Record<string, string> {

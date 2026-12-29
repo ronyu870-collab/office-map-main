@@ -3,7 +3,8 @@ import { futureSupplyDate } from '@/src/lib/future-supply-status';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 
 import * as React from 'react';
-import { AppHeader, Button } from '@/src/components/ui';
+import { AppHeader } from '@/src/components/ui/AppHeader';
+import { Button } from '@/src/components/ui/Button';
 import { SearchBar } from '@/src/components/SearchBar';
 import { ChevronDown, ChevronLeft, X } from 'lucide-react';
 import { futureSupplyDisplayLabel, type ActiveFilterChip } from '../model/mapDomain';

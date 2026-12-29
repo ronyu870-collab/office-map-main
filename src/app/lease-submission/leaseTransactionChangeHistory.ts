@@ -1,3 +1,4 @@
+import { formatLeaseStartMonth } from './leaseEntryModel';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 
 export interface LeaseFieldChange {
@@ -40,6 +41,7 @@ export const FIELD_CONFIG = [
   ['transaction_date', '成交日期'],
   ['transaction_year', '成交年份'],
   ['transaction_quarter', '成交季度'],
+  ['lease_start_month', '起租时间'],
   ['remarks', '备注'],
 ] as const;
 
@@ -71,6 +73,7 @@ function normalizeValue(key: string, value: unknown): unknown {
 }
 
 export function formatLeaseFieldValue(key: string, value: unknown): string {
+  if (key === 'lease_start_month') return formatLeaseStartMonth(typeof value === 'string' ? value : null, value === true);
   const normalized = normalizeValue(key, value);
   if (normalized === null) return '—';
   if (BOOLEAN_FIELDS.has(key)) return normalized ? '是' : '否';
@@ -87,6 +90,19 @@ export function formatLeaseFieldValue(key: string, value: unknown): string {
   return String(normalized);
 }
 
+function fieldValue(row: Record<string, unknown>, key: string) {
+  if (key === 'lease_start_month' && row.is_lease_start_unknown === true) return true;
+  return normalizeValue(key, row[key]);
+}
+
+/** 编辑提交仅包含可编辑字段。历史日志仍按完整快照比较。 */
+export function buildLeaseTransactionEditChanges(
+  before: Partial<LeaseTransaction> | Record<string, unknown>,
+  patch: Partial<LeaseTransaction> | Record<string, unknown>,
+) {
+  return buildLeaseTransactionChanges(before, { ...before, ...patch });
+}
+
 export function buildLeaseTransactionChanges(
   before: Partial<LeaseTransaction> | Record<string, unknown>,
   after: Partial<LeaseTransaction> | Record<string, unknown>,
@@ -95,8 +111,8 @@ export function buildLeaseTransactionChanges(
   const afterRecord = after as Record<string, unknown>;
 
   return FIELD_CONFIG.flatMap(([key, label]) => {
-    const beforeValue = normalizeValue(key, beforeRecord[key]);
-    const afterValue = normalizeValue(key, afterRecord[key]);
+    const beforeValue = fieldValue(beforeRecord, key);
+    const afterValue = fieldValue(afterRecord, key);
     if (JSON.stringify(beforeValue) === JSON.stringify(afterValue)) return [];
     return [{
       key,

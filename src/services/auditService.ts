@@ -21,9 +21,10 @@ const ACTION_LEVELS: Record<string, 'P0' | 'P1' | 'P2' | 'P3'> = {
 let currentUserId: string | null = null;
 
 export function setCurrentUser(userId: string, _email?: string) {
+  void _email; // Backward-compatible parameter, never used for identity.
   // Account switches must invalidate the old in-memory audit origin synchronously.
   // The async refresh below then binds future events to the new Auth session.
-  if (currentUserId !== userId) clearAuditSessionContext();
+  if (currentUserId && currentUserId !== userId) clearAuditSessionContext();
   currentUserId = userId;
   void ensureAuditSessionContext(userId).catch(() => { /* audit context is best-effort */ });
 }
@@ -49,34 +50,36 @@ export function audit(
     oldValues?: Record<string, unknown>; newValues?: Record<string, unknown>; durationMs?: number; errorMessage?: string;
   },
 ) {
-  if (!(options?.userId || currentUserId)) return;
-  try { if (typeof window !== 'undefined' && sessionStorage.getItem('__impersonation_state')) return; } catch {}
+  try {
+    if (!currentUserId && !options?.userId && !['PAGE_VIEW', 'ENTER_MODULE'].includes(actionType)) return;
+    if (typeof window !== 'undefined' && sessionStorage.getItem('__impersonation_state')) return;
 
-  const context = getContext();
-  logAuditEvent({
-    action_type: actionType,
-    details: { ...details, _level: ACTION_LEVELS[actionType] || 'P2' },
-    request_source: 'frontend',
-    module: options?.module || context.module,
-    page_url: context.page_url,
-    user_agent: context.user_agent,
-    target_table: options?.targetTable,
-    target_id: options?.targetId,
-    target_name: options?.targetName,
-    old_values: options?.oldValues,
-    new_values: options?.newValues,
-    duration_ms: options?.durationMs,
-    error_message: options?.errorMessage,
-  });
+    const context = getContext();
+    logAuditEvent({
+      action_type: actionType,
+      details: { ...details, _level: ACTION_LEVELS[actionType] || 'P2' },
+      request_source: 'frontend',
+      module: options?.module || context.module,
+      page_url: context.page_url,
+      user_agent: context.user_agent,
+      target_table: options?.targetTable,
+      target_id: options?.targetId,
+      target_name: options?.targetName,
+      old_values: options?.oldValues,
+      new_values: options?.newValues,
+      duration_ms: options?.durationMs,
+      error_message: options?.errorMessage,
+    }, options?.userId ?? currentUserId ?? undefined);
+  } catch { /* An inaccessible browser or legacy metadata cannot fail a user action. */ }
 }
 
 /** 为兼容旧调用保留参数；当前阶段不再采样，保证行为记录完整。 */
-export function auditSampled(actionType: ActionType, details: Record<string, unknown> = {}, _sampleRate = 1) { audit(actionType, details); }
+export function auditSampled(actionType: ActionType, details: Record<string, unknown> = {}, _sampleRate = 1) { void _sampleRate; audit(actionType, details); }
 
 export const auditLogin = (userId: string, email: string) => audit(ACTION_TYPES.LOGIN, { email }, { userId });
 export const auditLogout = () => audit(ACTION_TYPES.LOGOUT, {}, { immediate: true });
 export const auditLoginFailed = (email: string, reason?: string) => audit(ACTION_TYPES.LOGIN_FAILED, { email, reason }, { immediate: true });
-export const auditDataInsert = (table: string, record: any) => audit(ACTION_TYPES.DATA_INSERT, { table, record_id: record?.id, record_name: record?.name || record?.title });
+export const auditDataInsert = (table: string, record: { id?: unknown; name?: unknown; title?: unknown } | null) => audit(ACTION_TYPES.DATA_INSERT, { table, record_id: record?.id, record_name: record?.name || record?.title });
 export const auditDataUpdate = (table: string, recordId: string, changes: Record<string, unknown>) => audit(ACTION_TYPES.DATA_UPDATE, { table, record_id: recordId, changes });
 export const auditDataDelete = (table: string, recordId: string, recordName?: string) => audit(ACTION_TYPES.DATA_DELETE, { table, record_id: recordId, record_name: recordName });
 export const auditMetricsUpdate = (buildingId: string, buildingName: string, changes: Record<string, unknown>) => audit(ACTION_TYPES.METRICS_UPDATE, { building_id: buildingId, building_name: buildingName, changes });

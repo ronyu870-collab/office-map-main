@@ -1,4 +1,7 @@
 'use client'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
 import React, { useState } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
 import { Button, Dialog, Input } from '@/src/components/ui'
@@ -19,15 +22,35 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
   const [unlockConfirm, setUnlockConfirm] = useState(false)
   const [unlockReason, setUnlockReason] = useState('')
 
+  const [lockReason, setLockReason] = useState('')
+  const [changed, setChanged] = useState(false)
+  const value = { year, quarter, lockReason, unlockReason }
+  const draft = useFormDraft({
+    form: formDraft('quarterLock'), value, dirty: changed,
+    onRecover: item => {
+      if (!Number.isInteger(item.year) || item.year < currentYear - 2 || item.year > currentYear + 1 ||
+        ![1, 2, 3, 4].includes(item.quarter)) throw Error('请重新选择可操作的季度。')
+      setYear(item.year)
+      setQuarter(item.quarter)
+      setLockReason(item.lockReason ?? '')
+      setUnlockReason(item.unlockReason ?? '')
+      setUnlockConfirm(false)
+      setChanged(true)
+    },
+  })
   async function handleLock() {
     setLoading(true)
     setResult(null)
     try {
-      const { data, error } = await supabase.rpc('lock_quarter', {
+      const revision = await draft.prepare(value)
+      const { data, error } = await supabase.rpc(lockReason.trim() ? 'lock_quarter_with_reason' : 'lock_quarter', {
+        ...(lockReason.trim() && { p_reason: lockReason.trim() }),
         p_year: year,
         p_quarter: quarter,
       })
       if (error) throw error
+      if (!unlockReason) { await draft.complete(revision); setChanged(false) }
+      setLockReason('')
       const count = data?.[0]?.locked_count ?? 0
       setResult({ ok: true, msg: `已锁定 ${year}Q${quarter}：${count} 条记录` })
       onSuccess()
@@ -46,12 +69,14 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
     setLoading(true)
     setResult(null)
     try {
-      const { data, error } = await supabase.rpc('unlock_quarter', {
+      const revision = await draft.prepare(value)
+      const { data, error } = await supabase.rpc('unlock_quarter_with_reason', {
         p_year: year,
         p_quarter: quarter,
         p_reason: unlockReason,
       })
       if (error) throw error
+      if (!lockReason) { await draft.complete(revision); setChanged(false) }
       const count = data?.[0]?.unlocked_count ?? 0
       setResult({ ok: true, msg: `已解锁 ${year}Q${quarter}：${count} 条记录` })
       setUnlockConfirm(false)
@@ -65,14 +90,15 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title="季度数据锁定管理" size="sm">
-        <div className="space-y-4">
+    <Dialog open dismissible={!loading} onOpenChange={(open) => { if (!open && !loading) void draft.waitLocal().then(onClose).catch(() => setResult({ ok: false, msg: '本机尚未保存，请先导出草稿。' })) }} title="季度数据锁定管理" size="sm">
+        <FormDraftPanel draft={draft} />
+        <fieldset disabled={loading} className="space-y-4" onChange={() => setChanged(true)}>
           <div className="flex gap-3">
             <div className="flex-1">
               <label className="block text-xs text-zinc-500 mb-1">年份</label>
               <select
                 value={year}
-                onChange={e => setYear(Number(e.target.value))}
+                onChange={e => { setYear(Number(e.target.value)); setUnlockConfirm(false) }}
                 className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm"
               >
                 {[currentYear - 2, currentYear - 1, currentYear, currentYear + 1].map(y => (
@@ -84,7 +110,7 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
               <label className="block text-xs text-zinc-500 mb-1">季度</label>
               <select
                 value={quarter}
-                onChange={e => setQuarter(Number(e.target.value))}
+                onChange={e => { setQuarter(Number(e.target.value)); setUnlockConfirm(false) }}
                 className="w-full rounded border border-zinc-300 px-2 py-1.5 text-sm"
               >
                 {[1, 2, 3, 4].map(q => (
@@ -94,6 +120,8 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
             </div>
           </div>
 
+          <Input aria-label="锁定原因" placeholder="锁定原因（选填）" value={lockReason}
+            maxLength={500} onChange={e => setLockReason(e.target.value)} />
           <div className="flex gap-2">
             <Button
               variant="danger"
@@ -119,6 +147,7 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
               <Input
                 type="text"
                 placeholder="请填写解锁原因（必填）"
+                maxLength={500}
                 value={unlockReason}
                 onChange={e => setUnlockReason(e.target.value)}
                 invalid={!unlockReason.trim()}
@@ -132,7 +161,7 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
                 </Button>
                 <Button
                   variant="secondary"
-                  onClick={() => { setUnlockConfirm(false); setUnlockReason('') }}
+                  onClick={() => setUnlockConfirm(false)}
                 >
                   取消
                 </Button>
@@ -145,7 +174,7 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
               {result.msg}
             </div>
           )}
-        </div>
+        </fieldset>
     </Dialog>
   )
 }

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { configClient, getSystemConfig, updateSystemConfig } from '@/src/lib/system-config/service';
 import { configUpdateSchema } from '@/src/lib/system-config/schema';
@@ -59,4 +60,4 @@ async function handle(request: Request, write: boolean) {
   }
 }
 export const GET = (request: Request) => handle(request, false);
-export const PATCH = (request: Request) => handle(request, true);
+export const PATCH = withAuditOutcome('system-config', (request: Request) => handle(request, true));

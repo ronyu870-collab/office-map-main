@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
@@ -75,6 +75,8 @@ const subscribeHost = () => () => {};
 const browserHost = () => document.body;
 const serverHost = () => null;
 
+export const DialogPortalHost = createContext<HTMLElement | null>(null);
+
 export function Dialog({
   open,
   onOpenChange,
@@ -91,7 +93,8 @@ export function Dialog({
   layer = "primary",
   inactive = false,
 }: DialogProps) {
-  const host = useSyncExternalStore(subscribeHost, browserHost, serverHost);
+  const browser = useSyncExternalStore(subscribeHost, browserHost, serverHost);
+  const host = useContext(DialogPortalHost) ?? browser;
   const backdropRef = useRef<HTMLDivElement>(null);
   const present = useExitPresence(open, backdropRef);
   const panelRef = useRef<HTMLDivElement>(null);

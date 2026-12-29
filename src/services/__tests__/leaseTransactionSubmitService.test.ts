@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as draftSubmission from '@/src/lib/drafts/submission';
+import type { DraftDocument } from '@/src/lib/drafts/types';
+import { draftIdentity } from '@/src/lib/drafts/identity';
 import {
   checkDuplicate,
   checkFuzzyDuplicate,
@@ -106,6 +109,143 @@ describe('leaseTransactionSubmitService', () => {
   // 4.3 submitTransaction 函数测试
   // ========================================
   describe('submitTransaction', () => {
+    const draft: DraftDocument = {
+      ...draftIdentity(crypto.randomUUID(),'lease-submission','new:'+crypto.randomUUID()),
+      id:crypto.randomUUID(),status:'active',version:3,updated_at:'2026-12-15T00:00:00Z',
+      data:{},files:[],conflicts:[],conflict_count:0,
+    };
+    const creation: LeaseTransaction = {
+      is_lease_start_unknown: true,
+      company:'示例公司', new_building:'示例楼宇',transaction_date:null,transaction_year:2024,transaction_quarter:'Q1',
+      submitter_id:'user-123',submitter_name:'测试用户',
+    };
+    const created = { ...creation, id:crypto.randomUUID(), is_manual_building:false, is_manual_old_building:false,
+      is_face_rent_estimated:false, is_effective_rent_estimated:false,
+      original_submitter_id:creation.submitter_id,original_submitter_name:creation.submitter_name };
+
+    it.each([
+      {}, {lease_start_month:null, is_lease_start_unknown:false},
+      {lease_start_month:'2027-01-01', is_lease_start_unknown:true},
+      {lease_start_month:'2027-01-02', is_lease_start_unknown:false},
+    ])('拒绝缺失或矛盾的新增起租信息 %o', async fields => {
+      const input = {...creation, is_lease_start_unknown:undefined, ...fields};
+      expect(await submitTransaction(input)).toMatchObject({success:false,error:'请选择起租年月，或勾选未知'});
+      expect(await submitTransaction(input,draft)).toMatchObject({success:false});
+      expect(mockedSupabase.from).not.toHaveBeenCalled();
+      expect(mockedSupabase.rpc).not.toHaveBeenCalled();
+    });
+
+    it('新增成交将精确版本交给业务事务生成正式编号，浏览器不指定主键', async () => {
+      mockedSupabase.rpc.mockResolvedValueOnce({ data:created, error:null } as Awaited<ReturnType<typeof supabase.rpc>>);
+      expect(await submitTransaction(creation,draft)).toEqual({success:true,data:created});
+      expect(mockedSupabase.rpc).toHaveBeenCalledWith('submit_lease_transaction_draft_v1',{
+        p_transaction:expect.objectContaining({company:creation.company,submitter_id:creation.submitter_id}),
+        p_draft:{draft_pk:draft.id,draft_id:draft.draft_id,operation_id:draft.id,version:draft.version},
+      });
+      expect(mockedSupabase.rpc.mock.calls[0][1]?.p_transaction).not.toHaveProperty('id');
+      expect(mockedSupabase.from).not.toHaveBeenCalled();
+    });
+
+    it.each([true,false])('回包丢失仅凭原编号和匹配版本查询成交，禁止退回普通插入，版本吻合 %s', async matches => {
+      mockedSupabase.rpc.mockRejectedValueOnce(new TypeError('offline'));
+      const receipt=vi.spyOn(draftSubmission,'draftSubmissionStatus').mockResolvedValueOnce({
+        operation_id:draft.id,version:matches ? draft.version : draft.version+1,
+        submitted_at:'2026-12-16T00:00:00Z',submission_id:created.id,
+      });
+      const eq=vi.fn(()=>({maybeSingle:async()=>({data:created,error:null})}));
+      const insert=vi.fn();
+      mockedSupabase.from=vi.fn().mockReturnValue({select:()=>({eq}),insert});
+      const result=await submitTransaction(creation,draft);
+      expect(result.success).toBe(matches);
+      expect(receipt).toHaveBeenCalledWith(draft,draft.id);
+      expect(insert).not.toHaveBeenCalled();
+      if (matches) {
+        expect(eq).toHaveBeenCalledWith('id',created.id);
+        expect(result.data?.id).toEqual(created.id);
+      } else expect(eq).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {company:'其他企业'}, {new_building:'不同楼宇'}, {transaction_year:2025}, {area_sqm:110},
+      {lease_start_month:'2026-02-01',is_lease_start_unknown:false}, {is_lease_start_unknown:false},
+      {submitter_id:'other'}, {id:crypto.randomUUID()},
+      {record_status:'voided'}, {record_status:'superseded'},
+    ])('丢包后的成交不匹配时保留表单 %o', async difference => {
+      mockedSupabase.rpc.mockRejectedValueOnce(new TypeError('offline'));
+      const status=vi.spyOn(draftSubmission,'draftSubmissionStatus').mockResolvedValueOnce({
+        operation_id:draft.id,version:draft.version,submitted_at:'2026-12-16T00:00:00Z',submission_id:created.id,
+      });
+      const eq=vi.fn(()=>({maybeSingle:async()=>({data:{...created,...difference},error:null})}));
+      mockedSupabase.from=vi.fn().mockReturnValue({select:()=>({eq})});
+      expect((await submitTransaction(creation,draft)).success).toBe(false);
+      expect(status).toHaveBeenCalledWith(draft,draft.id);
+      expect(mockedSupabase.rpc).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['active','voided','superseded'] as const)(
+      '同一创建请求的正式回包只接受当前有效成交 %s', async record_status => {
+        const data = {...created,record_status};
+        mockedSupabase.rpc.mockResolvedValueOnce({data,error:null} as Awaited<ReturnType<typeof supabase.rpc>>);
+        const result = await submitTransaction(creation,draft);
+        expect(result.success).toBe(record_status === 'active');
+        if (record_status !== 'active') expect(result.data).toBeUndefined();
+        expect(mockedSupabase.rpc).toHaveBeenCalledTimes(1);
+        expect(mockedSupabase.from).not.toHaveBeenCalled();
+      });
+
+    it.each([401,403,409])('HTTP %i 即使没有数据库错误码也不能沿用早先的创建回执', async status => {
+      const receipt = vi.spyOn(draftSubmission,'draftSubmissionStatus');
+      mockedSupabase.rpc
+        .mockResolvedValueOnce({status,statusText:'Refused',count:null,data:null,
+          error:{message:'refused',code:'',details:'',hint:''}} as Awaited<ReturnType<typeof supabase.rpc>>)
+        .mockRejectedValueOnce(Object.assign(new Error('refused'),{status}));
+      expect((await submitTransaction(creation,draft)).success).toBe(false);
+      expect((await submitTransaction(creation,draft)).success).toBe(false);
+      expect(receipt).not.toHaveBeenCalled();
+      expect(mockedSupabase.rpc).toHaveBeenCalledTimes(2);
+      expect(mockedSupabase.rpc).toHaveBeenNthCalledWith(2,'submit_lease_transaction_draft_v1',expect.any(Object));
+      expect(mockedSupabase.from).not.toHaveBeenCalled();
+    });
+
+    it('无草稿重试沿用创建任务，不会因回包丢失转用无回执插入',async()=>{
+      const task={draft_id:draft.draft_id,owner_id:draft.owner_id};
+      mockedSupabase.rpc.mockRejectedValueOnce(Error('lost'))
+        .mockResolvedValueOnce({data:{submission_id:created.id},error:null} as Awaited<ReturnType<typeof supabase.rpc>>);
+      const eq=vi.fn(()=>({maybeSingle:async()=>({data:created,error:null})}));
+      mockedSupabase.from=vi.fn().mockReturnValue({select:()=>({eq})});
+      expect((await submitTransaction(creation,undefined,task)).success).toBe(true);
+      expect(mockedSupabase.rpc).toHaveBeenNthCalledWith(1,'submit_lease_transaction_draft_v1',{
+        p_transaction:expect.objectContaining({company:creation.company}),
+        p_draft:{...task,operation_id:task.draft_id.slice(4)},
+      });
+      expect(mockedSupabase.rpc).toHaveBeenNthCalledWith(2,'lease_creation_receipt_v1',{
+        p_task_id:task.draft_id.slice(4),p_transaction:expect.objectContaining({company:creation.company}),
+      });
+    });
+
+    it('回查正式记录超时仍能原编号重试',async()=>{
+      vi.useFakeTimers();
+      try {
+        mockedSupabase.rpc.mockRejectedValueOnce(Error('lost'));
+        vi.spyOn(draftSubmission,'draftSubmissionStatus').mockResolvedValueOnce({
+          operation_id:draft.id,version:draft.version,submitted_at:'2026-12-16T00:00:00Z',submission_id:created.id,
+        });
+        mockedSupabase.from=vi.fn().mockReturnValue({select:()=>({eq:()=>({maybeSingle:()=>new Promise(()=>{})})})});
+        const pending=submitTransaction(creation,draft);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect((await pending).success).toBe(false);
+        expect(mockedSupabase.rpc).toHaveBeenCalledTimes(1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('明确拒绝版本冲突，不能用更早的回执掩盖', async () => {
+      mockedSupabase.rpc.mockResolvedValueOnce({ data:null, error:{code:'40001'} } as Awaited<ReturnType<typeof supabase.rpc>>);
+      const receipt=vi.spyOn(draftSubmission,'draftSubmissionStatus');
+      expect((await submitTransaction(creation,draft)).success).toBe(false);
+      expect(receipt).not.toHaveBeenCalled();
+      expect(mockedSupabase.from).not.toHaveBeenCalled();
+    });
+
     /**
      * 测试成功提交有效数据
      * Validates: Requirements 3.1, 3.2, 3.3
@@ -144,6 +284,7 @@ describe('leaseTransactionSubmitService', () => {
         transaction_date: null,
         is_manual_building:true, is_manual_old_building:true, is_face_rent_estimated:true, is_effective_rent_estimated:true,
         transaction_year: year,
+        industry:"旧行业", sub_industry:"旧子行业", lease_start_month:"2027-01-01",
         transaction_quarter: quarter,
         submitter_id: 'user-123',
         submitter_name: '测试用户',
@@ -151,7 +292,7 @@ describe('leaseTransactionSubmitService', () => {
 
       const result = await submitTransaction(transaction);
 
-      expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({is_manual_building:true,is_manual_old_building:true,is_face_rent_estimated:true,is_effective_rent_estimated:true,transaction_year: year, transaction_quarter: quarter.slice(-2)}));
+      expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({industry:null,sub_industry:null,lease_start_month:"2027-01-01",is_lease_start_unknown:false,is_manual_building:true,is_manual_old_building:true,is_face_rent_estimated:true,is_effective_rent_estimated:true,transaction_year: year, transaction_quarter: quarter.slice(-2)}));
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
       expect(result.data?.id).toBe('uuid-new');
@@ -164,6 +305,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when company is missing', async () => {
       const transaction = {
+        is_lease_start_unknown: true,
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -185,6 +327,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when new_building is missing', async () => {
       const transaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -216,6 +359,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const transaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -251,6 +395,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const result = await submitTransaction({
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2026,
@@ -272,6 +417,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when submitter_id is missing', async () => {
       const transaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -293,6 +439,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when area_sqm is NaN', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -315,6 +462,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when face_rent is invalid type', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -333,6 +481,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -351,6 +500,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject a face rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -369,6 +519,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above the face rent', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -392,6 +543,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should reject an invalid quarter format', async () => {
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -436,6 +588,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -469,6 +622,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -516,6 +670,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -569,6 +724,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -591,27 +747,68 @@ describe('leaseTransactionSubmitService', () => {
     });
   });
 
+  const originalVersion = { family_id: 'family', version_no: 1, record_status: 'active' };
+  function revisedRow(stored: { id: string }, patch: object) {
+    return { ...stored, ...patch, id: 'v2', supersedes_id: stored.id, version_no: 2, updated_at: '2026-12-16T01:00:00Z' };
+  }
+
+  describe.each(['editor', 'admin'])('%s 修订回执', role => {
+    const stored = { ...originalVersion, id:'v1', submitter_id:'user-123', updated_at:'2026-12-15T01:00:00Z',
+      lease_start_month:'2027-01-01', is_lease_start_unknown:false };
+    const patch = { lease_start_month:'2027-02-01', is_lease_start_unknown:false, company:'新公司',
+      area_sqm:250, is_manual_building:true, face_rent:160, remarks:null };
+    const revised = revisedRow(stored, patch);
+    async function edit(data: unknown) {
+      const user = role === 'admin' ? 'manager' : stored.submitter_id;
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data:{session:{user:{id:user}}}, error:null,
+      } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const query = (row:unknown) => ({select:()=>({eq:()=>({single:async()=>({data:row,error:null})})})});
+      mockedSupabase.from = vi.fn().mockReturnValueOnce(query({role})).mockReturnValueOnce(query(stored));
+      if (role === 'admin') adminRequest.mockResolvedValueOnce(data);
+      else mockedSupabase.rpc = vi.fn().mockResolvedValueOnce({data,error:null});
+      return updateTransaction(stored.id, patch, user, stored.updated_at);
+    }
+    it.each([
+      stored, { id:stored.id }, { record_status:'superseded' }, { supersedes_id:'other' },
+      { version_no:1 }, { version_no:3 }, { family_id:'other' }, { submitter_id:'manager' },
+      { updated_at:stored.updated_at }, { lease_start_month:stored.lease_start_month },
+      { is_lease_start_unknown:true }, { company:'旧公司' }, { area_sqm:200 }, { face_rent:150 }, { remarks:undefined },
+    ])('拒绝旧记录、错误版本或字段不符 %#', async mismatch => {
+      const result = await edit({...revised, ...mismatch});
+      expect(result).toMatchObject({ success:false, error:expect.stringMatching(/未能确认.*核对.*重试/) });
+      expect(result.data).toBeUndefined();
+    });
+    it('确认内容一致的下一版', async () => {
+      expect(await edit(revised)).toEqual({ success:true, data:revised });
+    });
+  });
+
   it('管理员代改他人的实时成交时使用修订接口，保留原录入人和理由', async () => {
-    const stored = { id:'v1', submitter_id:'reporter', updated_at:'2026-12-15T01:00:00Z' };
+    const stored = { ...originalVersion, id:'v1', submitter_id:'reporter', updated_at:'2026-12-15T01:00:00Z' };
     vi.mocked(supabase.auth.getSession).mockResolvedValue({
       data:{session:{user:{id:'manager'}}}, error:null,
     } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
     const query = (data:unknown) => ({select:()=>({eq:()=>({single:async()=>({data,error:null})})})});
     mockedSupabase.from=vi.fn().mockReturnValueOnce(query({role:'admin'})).mockReturnValueOnce(query(stored));
-    adminRequest.mockResolvedValueOnce({...stored,id:'v2',version_no:2,modified_by:'manager'});
+    adminRequest.mockResolvedValueOnce(revisedRow(stored, {
+      modified_by:'manager', modification_reason:'面积复核', area_sqm:456, is_manual_building:true,
+      lease_start_month:null, is_lease_start_unknown:true, transaction_date:'2026-10-15',
+    }));
     const result=await updateTransaction(stored.id,{
+      industry:'', sub_industry:'', lease_start_month:null, is_lease_start_unknown:true,
       transaction_date:'2026-10-15',area_sqm:456,is_manual_building:true,modification_reason:'面积复核',
       submitter_id:'manager',
     },'manager',stored.updated_at);
     expect(adminRequest).toHaveBeenCalledWith('lease-submission/revise',{
       p_source_id:'v1',p_expected_updated_at:stored.updated_at,p_reason:'面积复核',
-      p_patch:{area_sqm:456,transaction_date:'2026-10-15',is_manual_building:true},p_request_id:expect.any(String),
+      p_patch:{area_sqm:456,lease_start_month:null,is_lease_start_unknown:true,transaction_date:'2026-10-15',is_manual_building:true},p_request_id:expect.any(String),
     },'manager');
     expect(result).toMatchObject({success:true,data:{id:'v2',version_no:2,submitter_id:'reporter',modified_by:'manager'}});
   });
 
   it('普通用户修订遇到旧版数据库 INVALID_LEASE_PATCH 时剥离手工楼宇标记后重试', async () => {
-    const stored = { id: 'v1', submitter_id: 'user-123', updated_at: '2026-12-15T01:00:00Z' };
+    const stored = { ...originalVersion, id: 'v1', submitter_id: 'user-123', updated_at: '2026-12-15T01:00:00Z' };
     vi.mocked(supabase.auth.getSession).mockResolvedValue({
       data: { session: { user: { id: 'user-123' } } },
       error: null,
@@ -620,7 +817,7 @@ describe('leaseTransactionSubmitService', () => {
     mockedSupabase.from = vi.fn().mockReturnValueOnce(query({ role: 'broker' })).mockReturnValueOnce(query(stored));
     const rpcSpy = vi.fn()
       .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'INVALID_LEASE_PATCH' } })
-      .mockResolvedValueOnce({ data: { ...stored, id: 'v2', lease_term_months: 4 }, error: null });
+      .mockResolvedValueOnce({ data: revisedRow(stored, { lease_term_months: 4 }), error: null });
     mockedSupabase.rpc = rpcSpy;
 
     const result = await updateTransaction(stored.id, {
@@ -639,9 +836,33 @@ describe('leaseTransactionSubmitService', () => {
   });
 
   describe('updateTransaction date preservation', () => {
+    const known = {lease_start_month:'2027-01-01', is_lease_start_unknown:false};
+    const unknown = {lease_start_month:null, is_lease_start_unknown:true};
+    const blank = {lease_start_month:null, is_lease_start_unknown:false};
+    it.each([
+      [blank, {lease_start_month:known.lease_start_month}, false],
+      [blank, {is_lease_start_unknown:true}, false],
+      [blank, {...known, is_lease_start_unknown:true}, false],
+      [known, blank, false], [unknown, blank, false], [blank, blank, true],
+      [known, unknown, true], [unknown, known, true], [known, {}, true],
+    ] as const)('修订起租信息 %o → %o，允许 %s', async (prior, fields, allowed) => {
+      const stored = {...originalVersion,id:'lease-1',submitter_id:'user-123',updated_at:'2026-12-15T01:00:00Z', ...prior};
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data:{session:{user:{id:stored.submitter_id}}}, error:null,
+      } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const query = (data:unknown) => ({select:()=>({eq:()=>({single:async()=>({data,error:null})})})});
+      mockedSupabase.from=vi.fn().mockReturnValueOnce(query({role:'editor'})).mockReturnValueOnce(query(stored));
+      const patch = {remarks:'更新备注', ...fields};
+      mockedSupabase.rpc=vi.fn().mockResolvedValue({data:revisedRow(stored, patch),error:null});
+      const result = await updateTransaction(stored.id, patch, stored.submitter_id, stored.updated_at);
+      expect(result.success).toBe(allowed);
+      if (allowed) expect(mockedSupabase.rpc).toHaveBeenCalledWith('revise_lease_transaction_v1',expect.objectContaining({p_patch:patch}));
+      else expect(mockedSupabase.rpc).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, null, '2024-03-17'])('handles an edit date of %s without losing the stored date', async (date) => {
       const stored = {
-        id: 'lease-1', submitter_id: 'user-123', transaction_date: '2024-03-15',
+        ...originalVersion, id: 'lease-1', submitter_id: 'user-123', transaction_date: '2024-03-15',
         updated_at: '2024-03-16T00:00:00Z', remarks: 'Previous note',
       };
       vi.mocked(supabase.auth.getSession).mockResolvedValue({
@@ -652,7 +873,7 @@ describe('leaseTransactionSubmitService', () => {
         single: vi.fn().mockResolvedValue({ data, error: null }),
       }) });
       const patch = date ? { remarks: 'Updated note', transaction_date: date } : { remarks: 'Updated note' };
-      mockedSupabase.rpc = vi.fn().mockResolvedValue({ data: { ...stored, ...patch, id: 'lease-2' }, error: null });
+      mockedSupabase.rpc = vi.fn().mockResolvedValue({ data: { ...revisedRow(stored, patch), id: 'lease-2' }, error: null });
       mockedSupabase.from = vi.fn()
         .mockReturnValueOnce({ select: vi.fn(() => selectRow({ role: 'editor' })) })
         .mockReturnValueOnce({ select: vi.fn(() => selectRow(stored)) });

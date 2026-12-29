@@ -1,6 +1,5 @@
 'use client'
 
-import { useState } from 'react'
 import { demandNames, type SystemConfig } from '@/src/lib/system-config/schema'
 import type { IndustryRow } from '@/src/app/lease-submission/industryDictionary'
 import { Button } from '@/src/components/ui'
@@ -15,12 +14,15 @@ function Aliases({ name, values, change }: { name: string; values: string[]; cha
     defaultValue={values.join('、')} onChange={event => change(terms(event.target.value))} />
 }
 
-export function IndustryEditor({ data, change }: { data: Dictionary; change: (next: Dictionary) => void }) {
+export type IndustryInput = { group: string; add: string; sub: string }
+export function IndustryEditor({ data, change, input, setInput }: {
+  data: Dictionary; change: (next: Dictionary) => void
+  input: IndustryInput; setInput: (next: IndustryInput) => void
+}) {
   const { rows, config } = data
   const groups = [...new Set(rows.map(row => row.industry_level1))]
-  const [group, setGroup] = useState('')
-  const [add, setAdd] = useState('')
-  const [sub, setSub] = useState('')
+  const { group, add, sub } = input
+  const setGroup = (group: string) => setInput({ ...input, group })
   const update = (patch: Partial<typeof config>) => change({ ...data, config: { ...config, ...patch } })
   const reorder = (next: Row[]) => change({ ...data, rows: next.map((row, sort_order) => ({ ...row, sort_order })) })
   const patch = (row: Row, next: Partial<Row>) => reorder(rows.map(item => item === row ? { ...item, ...next } : item))
@@ -37,12 +39,12 @@ export function IndustryEditor({ data, change }: { data: Dictionary; change: (ne
       <option value="">全部行业</option>{groups.map(name => <option key={name}>{name}</option>)}
     </select>
     <div className="flex flex-wrap gap-3">
-      {!group && <input className={field} aria-label="新增行业名称" placeholder="行业名称" value={add} onChange={e => setAdd(e.target.value)} />}
-      <input className={field} aria-label="新增子行业名称" placeholder="子行业名称" value={sub} onChange={e => setSub(e.target.value)} />
+      {!group && <input className={field} aria-label="新增行业名称" placeholder="行业名称" value={add} onChange={e => setInput({ ...input, add: e.target.value })} />}
+      <input className={field} aria-label="新增子行业名称" placeholder="子行业名称" value={sub} onChange={e => setInput({ ...input, sub: e.target.value })} />
       <Button variant="secondary" disabled={!groupName || !sub.trim() || rows.some(row => row.industry_level1 === groupName && row.sub_industry === sub.trim())}
         onClick={() => {
           reorder([...rows, { id: crypto.randomUUID(), industry_level1: groupName, sub_industry: sub.trim(), is_active: true, sort_order: rows.length, aliases: [] }])
-          setGroup(groupName); setAdd(''); setSub('')
+          setInput({ group: groupName, add: '', sub: '' })
         }}>添加子行业</Button>
     </div>
     {group ? <SettingsOrder rows={activeRows} label={row => row.sub_industry || row.industry_level1}

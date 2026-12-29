@@ -44,6 +44,8 @@ import {
   type RenderMode,
 } from './model/mapDomain';
 import { MapDataStore } from './model/MapDataStore';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { normalizeMapSubmarket } from './model/mapDomain';
 import { aggregateFutureSupply } from './model/marketStatistics';
 import { submarketSummary } from './model/submarketOverview';
@@ -822,6 +824,15 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   }, [stockLoaded, cancelPendingBuildingNavigation, workspaceViewRef]);
 
   const fullListBusy = mapDataLoading || !stockLoaded || settledFullListFilterKey !== fullListFilterKey;
+  useDraftEntry('submarket', target => {
+    if (userRole !== 'admin' || impersonationTarget || !mapReady || fullListBusy || workspaceView !== 'map') return false;
+    if (selectedSubmarket) return true;
+    const names = new Set([...ALL_SUBMARKETS, ...combinedBuildingList.map(row => normalizeMapSubmarket(row.submarket))]);
+    const name = Array.from(names).find(value => value && value !== '其他' && formDraft('submarket', value).draftId === target.draft_id);
+    if (!name) return false;
+    window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name } }));
+    return true;
+  });
   const beijingBenchmarkBuildings = benchmarkFilters && benchmarkStock?.filterKey === fullListFilterKey
     ? benchmarkStock.buildings : undefined;
   React.useEffect(() => {

@@ -1,3 +1,5 @@
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { pitchJson, withPitchTeamSession } from '@/src/lib/pitch-v2/http';
 import { extractPitchReference, isRestrictedTeamSlide, pitchReferenceColumns, readPitchReference,
@@ -11,10 +13,28 @@ const failed = () => pitchJson({ error: '团队收藏暂不可用' }, 503);
 const saveReceipt = z.object({ id: z.uuid(), created: z.boolean() });
 const removeReceipt = saveReceipt.pick({ id: true });
 
+// A delayed team upload must stay with the owner and organization that
+// created it. Older clients without a draft context still use session access.
+async function scopeFailure({ client, request, userId, sessionId }: Parameters<Parameters<typeof withPitchTeamSession>[0]>[0]) {
+  const owner = request.headers.get('x-pitch-draft-owner');
+  const organization = request.headers.get('x-pitch-draft-org');
+  if (owner === null && organization === null) return null;
+  if (owner !== userId || !organization) return noAccess();
+  try {
+    const scope = await withRequestTimeout(3_000, request.signal, async signal =>
+      client.rpc('pitch_v2_draft_scope', { p_actor: userId, p_session: sessionId }).abortSignal(signal));
+    if (scope.error) return scope.error.code === '42501' ? noAccess() : failed();
+    return scope.data === organization ? null : noAccess();
+  } catch { return failed(); }
+}
+
 // Both service-only RPCs commit the mutation and its private.pitch_events
 // entry together. Return success only after the transaction confirms the ID.
 
-export const GET = withPitchTeamSession(async ({ client, userClient, request, userId, sessionId }) => {
+export const GET = withPitchTeamSession(async context => {
+  const denial = await scopeFailure(context);
+  if (denial) return denial;
+  const { client, userClient, request, userId, sessionId } = context;
   const access = await client.rpc('pitch_v2_team_has_access', { p_actor: userId, p_session: sessionId })
     .abortSignal(request.signal);
   if (access.error) return failed();
@@ -31,7 +51,10 @@ export const GET = withPitchTeamSession(async ({ client, userClient, request, us
   }) });
 });
 
-export const POST = withPitchTeamSession(async ({ client, request, userId, sessionId }) => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/team-slides', withPitchTeamSession(async context => {
+  const denial = await scopeFailure(context);
+  if (denial) return denial;
+  const { client, request, userId, sessionId } = context;
   if (Number(request.headers.get('content-length')) > 100_000) return pitchJson({ error: '页面内容过多' }, 413);
   const raw = await request.text();
   if (raw.length > 100_000) return pitchJson({ error: '页面内容过多' }, 413);
@@ -57,9 +80,12 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   const receipt = saveReceipt.safeParse(data);
   if (!receipt.success || receipt.data.id !== input.data.id) return failed();
   return pitchJson({ id: receipt.data.id, slide, canDelete: true, referenceProfile: reference }, receipt.data.created ? 201 : 200);
-}, { action: 'PPT_TEAM_SLIDE_MUTATION', module: 'ppt-studio', target: '团队范例', transactionAudited: true });
+}, { action: 'PPT_TEAM_SLIDE_MUTATION', module: 'ppt-studio', target: '团队范例', transactionAudited: true }));
 
-export const DELETE = withPitchTeamSession(async ({ client, request, userId, sessionId }) => {
+export const DELETE = withAuditOutcome('intelligence/pitch/v2/team-slides', withPitchTeamSession(async context => {
+  const denial = await scopeFailure(context);
+  if (denial) return denial;
+  const { client, request, userId, sessionId } = context;
   const id = z.uuid().safeParse(new URL(request.url).searchParams.get('id'));
   if (!id.success) return pitchJson({ error: '收藏编号无效' }, 400);
   const { error, data } = await client.rpc('pitch_v2_team_remove', {
@@ -70,4 +96,4 @@ export const DELETE = withPitchTeamSession(async ({ client, request, userId, ses
   const receipt = removeReceipt.safeParse(data);
   if (!receipt.success || receipt.data.id !== id.data) return failed();
   return pitchJson({ id: receipt.data.id });
-}, { action: 'PPT_TEAM_SLIDE_DELETE', module: 'ppt-studio', target: '团队范例', transactionAudited: true });
+}, { action: 'PPT_TEAM_SLIDE_DELETE', module: 'ppt-studio', target: '团队范例', transactionAudited: true }));

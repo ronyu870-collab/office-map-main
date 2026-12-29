@@ -1,3 +1,7 @@
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { feedbackReasons, type FeedbackRating, type FeedbackReason } from '../feedback';
@@ -12,6 +16,16 @@ export function TurnFeedback({ conversationId, messageId }: { conversationId: st
   const [pending, setPending] = useState<FeedbackRating['rating']>();
   const [saved, setSaved] = useState<FeedbackRating['rating']>();
   const [failed, setFailed] = useState(false);
+  useDraftEntry('aiFeedback', target => {
+    if (target.draft_id !== formDraft('aiFeedback', conversationId, messageId).draftId || saved || pending) return false;
+    setOpen(true);
+    return true;
+  });
+  const protection = useFormDraft({
+    form: formDraft('aiFeedback', conversationId, messageId), enabled: open && !saved,
+    value: { reasonTag, note }, dirty: !!(reasonTag || note),
+    onRecover: value => { setReasonTag(value.reasonTag); setNote(value.note); setFailed(false); },
+  });
   useEffect(() => {
     if (open) reasonInput.current?.focus();
   }, [open]);
@@ -24,11 +38,13 @@ export function TurnFeedback({ conversationId, messageId }: { conversationId: st
   }
 
   async function submit(feedback: FeedbackRating) {
-    if (pending) return;
+    if (pending || protection.offered || protection.busy) return;
     setFailed(false);
     setPending(feedback.rating);
     try {
+      const revision = open && protection.cloud.identity ? await protection.prepare({ reasonTag, note }) : null;
       await saveTurnFeedback(conversationId, messageId, feedback);
+      await protection.complete(revision);
       setSaved(feedback.rating);
     } catch {
       setFailed(true);
@@ -43,6 +59,7 @@ export function TurnFeedback({ conversationId, messageId }: { conversationId: st
     </span>;
   }
   return <div className={styles.feedback} role="group" aria-label="回答反馈">
+    <FormDraftPanel draft={protection} />
     {open ? <form className={styles.feedbackForm} onSubmit={event => {
       event.preventDefault();
       if (reasonTag) void submit({ rating: 'needs_fix', reasonTag, note: note.trim() || undefined });
@@ -55,7 +72,7 @@ export function TurnFeedback({ conversationId, messageId }: { conversationId: st
       <input aria-label="补充说明（选填）" placeholder="补充一句（选填）" maxLength={280} value={note}
         disabled={!!pending} onChange={event => setNote(event.target.value)} />
       <div className={styles.feedbackChoices}>
-        <button type="submit" className={styles.feedbackSubmit} disabled={!reasonTag || !!pending}>{pending ? '提交中' : '提交'}</button>
+        <button type="submit" className={styles.feedbackSubmit} disabled={!reasonTag || !!pending || protection.offered || protection.busy}>{pending ? '提交中' : '提交'}</button>
         <button type="button" disabled={!!pending} onClick={close}>取消</button>
       </div>
     </form> : <div className={styles.feedbackChoices}>

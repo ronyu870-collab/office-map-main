@@ -16,7 +16,13 @@ import {
 import { recognizeDeal } from '../recognizeDeal';
 
 type Review = Awaited<ReturnType<typeof recognizeDeal>>;
-type Props = Pick<Parameters<typeof recognizeDeal>[1], 'buildings' | 'dictionary'> & {
+export type PasteReviewDraft = {
+  review: Review | null; selected: Field[]; filter: string; original: boolean; editing?: Field;
+  baseline: [Field, string][];
+};
+type Props = Pick<Parameters<typeof recognizeDeal>[1], 'buildings'> & {
+  initialReview?: PasteReviewDraft | null;
+  onReview?: (value: PasteReviewDraft | null) => void;
   text: string;
   setText: (value: string) => void;
   current: (field: Field) => string;
@@ -25,8 +31,6 @@ type Props = Pick<Parameters<typeof recognizeDeal>[1], 'buildings' | 'dictionary
 const dependencies: Partial<Record<Field, Field[]>> = {
   new_building: ['sub_market', 'district', 'building_grade', 'is_manual_building'],
   old_address: ['old_sub_market', 'old_district', 'old_building_grade', 'is_manual_old_building', 'demand_type'],
-  industry: ['sub_industry'],
-  sub_industry: ['industry'],
   demand_type: ['old_address', 'old_district', 'old_sub_market', 'old_building_grade', 'relocation_area_change'],
   transaction_date: ['transaction_year', 'transaction_quarter'],
   transaction_year: ['transaction_quarter', 'transaction_date'],
@@ -46,18 +50,33 @@ const control =
 const input =
   'w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-sm focus:border-[#003e7e] focus:outline-none focus:ring-2 focus:ring-[#003e7e]/15 max-sm:text-base';
 
-export function LeasePasteEntry({ text, setText, buildings, dictionary, current, apply }: Props) {
+export function LeasePasteEntry({ text, setText, buildings, current, apply, initialReview: saved, onReview }: Props) {
+  const initialReview = React.useMemo(() => {
+    if (!saved?.review) return;
+    const values = saved.review.values.filter(({ field }) => fields.includes(field));
+    if (!values.length) return;
+    return {
+      ...saved,
+      review: { ...saved.review, values, notes: saved.review.notes.filter(note => !note.includes('行业')) },
+      selected: saved.selected.filter(field => fields.includes(field)),
+      editing: saved.editing && fields.includes(saved.editing) ? saved.editing : undefined,
+      baseline: saved.baseline.filter(([field]) => fields.includes(field)),
+    };
+  }, [saved]);
   const { demand_types: demands } = useSystemConfig().industry_dictionary;
-  const context = { buildings, dictionary, demands };
+  const context = { buildings, demands };
   const [open, setOpen] = React.useState(Boolean(text));
-  const [original, setOriginal] = React.useState(true);
-  const [review, setReview] = React.useState<Review | null>(null);
-  const [selected, setSelected] = React.useState<Field[]>([]);
-  const [filter, setFilter] = React.useState('全部');
+  const [original, setOriginal] = React.useState(initialReview?.original ?? true);
+  const [review, setReview] = React.useState<Review | null>(initialReview?.review ?? null);
+  const [selected, setSelected] = React.useState<Field[]>(initialReview?.selected ?? []);
+  const [filter, setFilter] = React.useState(initialReview?.filter ?? '全部');
   const [message, setMessage] = React.useState('');
-  const [editing, setEditing] = React.useState<Field>();
+  const [editing, setEditing] = React.useState<Field | undefined>(initialReview?.editing);
   const [pending, setPending] = React.useState(false);
-  const snapshot = React.useRef(new Map<Field, string>());
+  const snapshot = React.useRef(new Map<Field, string>(initialReview?.baseline));
+  React.useEffect(() => {
+    onReview?.(review ? { review, selected, filter, original, editing, baseline: [...snapshot.current] } : null);
+  }, [review, selected, filter, original, editing, onReview]);
   const job = React.useRef<AbortController | null>(null);
   const area = React.useRef<HTMLTextAreaElement>(null);
   React.useEffect(() => () => job.current?.abort(), []);
@@ -300,7 +319,7 @@ export function LeasePasteEntry({ text, setText, buildings, dictionary, current,
                                     type={
                                       field === 'transaction_date'
                                         ? 'date'
-                                        : typeof row.value === 'number'
+                                        : field === 'lease_start_month' ? 'month' : typeof row.value === 'number'
                                           ? 'number'
                                           : 'text'
                                     }

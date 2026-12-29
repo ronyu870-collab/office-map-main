@@ -1,6 +1,7 @@
 import { deriveVacancyPercentFromArea } from '@/src/lib/quarterly';
 import { validArea, formatArea } from '@/src/app/update/quarterlyArea';
 import { supabase } from '@/src/services/supabaseClient';
+import { isSubmissionTime } from '@/src/lib/drafts/submissionTime';
 import { adminSubmission } from '@/src/services/adminSubmission';
 import type { SubmissionReceipt } from '@/src/app/update/quarterlySubmissionAttempt';
 import { finite, snapshotLabel, type MetricRow, type Period, type SupplySubmission } from './model';
@@ -251,7 +252,8 @@ export async function commitRestoreVersion(options: {
 
   const expectedRegular = kind === 'stock' ? 1 : 0;
   const expectedFuture = kind === 'future' ? 1 : 0;
-  if (receipt.regular_count !== expectedRegular || receipt.future_count !== expectedFuture) {
+  if (receipt?.regular_count !== expectedRegular || receipt.future_count !== expectedFuture
+      || !isSubmissionTime(receipt.submitted_at)) {
     throw new Error('恢复结果未确认，请刷新核对后重试。');
   }
   return receipt;

@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { TurnFeedback } from './TurnFeedback';
@@ -36,4 +38,20 @@ it('有误反馈原地展开，可取消，选择原因后提交可选备注', a
     rating: 'needs_fix', reasonTag: 'wrong_scope', note: '仍沿用旧季度',
   });
   expect(await screen.findByRole('status')).toHaveTextContent('已收到反馈');
+});
+
+it('仅在评价时查找当前会话中该条回复的说明，恢复后必须主动提交', async () => {
+  const ws = formHarness();
+  try {
+    ws.seed(formDraft('aiFeedback', 'other', 'reply'), { reasonTag: 'wrong_scope', note: '其他会话' });
+    ws.seed(formDraft('aiFeedback', 'conversation', 'reply'), { reasonTag: 'wrong_scope', note: '季度不一致' });
+    const page = render(<TurnFeedback conversationId="conversation" messageId="reply" />);
+    expect(ws.actions).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: '有误' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('textbox')).toHaveValue('季度不一致');
+    expect(screen.getByRole('combobox')).toHaveValue('wrong_scope');
+    expect(save).not.toHaveBeenCalled();
+    page.unmount();
+  } finally { ws.restore(); }
 });

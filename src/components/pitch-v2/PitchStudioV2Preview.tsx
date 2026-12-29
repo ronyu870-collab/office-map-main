@@ -51,6 +51,10 @@ import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/li
 import { ExecutiveCritic } from './ExecutiveCritic';
 import { SlideFrame } from './SlideFrame';
 import { StudioSlidePreview } from './StudioSlidePreview';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useCanvasInput } from './CanvasDraft';
 import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
@@ -329,9 +333,10 @@ const candidateFields: { key: CandidateRate; label: string; min?: number }[] = [
   { key: 'annualEscalationPct', label: '递增 %/年', min: -100 },
 ];
 
-function NumberField({ label, name, value, min = 0, positive, max, placeholder, onChange }: {
+function NumberField({ label, name, slot, value, min = 0, positive, max, placeholder, onChange }: {
   label: string;
   name?: string;
+  slot?: string;
   value?: number;
   min?: number;
   positive?: boolean;
@@ -339,7 +344,8 @@ function NumberField({ label, name, value, min = 0, positive, max, placeholder, 
   placeholder?: string;
   onChange: (value: number | undefined) => void;
 }) {
-  const [draft, setDraft] = useState(() => ({ value, text: String(value ?? '') }));
+  const field = useCanvasInput(slot ?? name ?? label, value);
+  const [draft, setDraft] = useState(() => ({ value, text: field.input?.text ?? String(value ?? '') }));
   if (draft.value !== value) setDraft({ value, text: String(value ?? '') });
   return <label className={styles.numberField}>
     <span>{label}</span>
@@ -348,31 +354,35 @@ function NumberField({ label, name, value, min = 0, positive, max, placeholder, 
       onChange={event => {
         const input = event.currentTarget;
         if (!input.value && !input.validity.badInput && placeholder) {
+          field.set();
           setDraft({ value: undefined, text: '' });
           onChange(undefined);
           return;
         }
         const next = input.valueAsNumber;
         const valid = Number.isFinite(next) && input.validity.valid && (!positive || next > 0);
+        field.set(valid ? undefined : { text: input.value });
         setDraft({ value: valid ? next : value, text: input.value });
         if (valid) onChange(next);
       }}
-      onBlur={() => setDraft({ value, text: String(value ?? '') })}
+      onBlur={() => setDraft({ value, text: field.input?.text ?? String(value ?? '') })}
     />
   </label>;
 }
 
 function CostCandidateName({ index, value, onChange }: { index: number; value: string; onChange: (value: string) => void }) {
-  const [draft, setDraft] = useState(() => ({ value, text: value }));
+  const field = useCanvasInput('cost-name-' + index, value);
+  const [draft, setDraft] = useState(() => ({ value, text: field.input?.text ?? value }));
   if (draft.value !== value) setDraft({ value, text: value });
   return <label className={styles.numberField}>
     <span>楼宇名称</span>
     <input aria-label={`测算楼宇 ${index + 1} 名称`} value={draft.text} onChange={event => {
       const text = event.currentTarget.value;
       const name = text.trim();
+      field.set(name ? undefined : { text });
       setDraft({ value: name || value, text });
       if (name && name !== value) onChange(name);
-    }} onBlur={() => setDraft({ value, text: value })} />
+    }} onBlur={() => setDraft({ value, text: field.input?.text ?? value })} />
   </label>;
 }
 
@@ -390,7 +400,7 @@ function CostParameters({ slide, onChange }: { slide: CostSlide; onChange: (slid
     const assumptions = scenario ? effective : slide.assumptions;
     return <div className={styles.parameters} role="group" aria-label={label}>
       {assumptionFields.map(({ key, label, positive, max }) => <NumberField key={key} label={label}
-        positive={positive} max={scenario ? MAX_LEASE_COST_SCENARIO[key] : max} value={assumptions[key]}
+        slot={(scenario ? 'scenario/' : 'base/') + key} positive={positive} max={scenario ? MAX_LEASE_COST_SCENARIO[key] : max} value={assumptions[key]}
         onChange={value => {
           if (value === undefined) return;
           if (scenario) onChange({ ...slide, scenarioAssumptions: { ...slide.scenarioAssumptions, [key]: value } });
@@ -420,12 +430,12 @@ function CostParameters({ slide, onChange }: { slide: CostSlide; onChange: (slid
         {slide.candidates.map((candidate, index) => <fieldset key={index}>
           <legend>{candidate.buildingName || `方案 ${index + 1}`}</legend>
           <CostCandidateName index={index} value={candidate.buildingName} onChange={buildingName => editCandidate(index, { buildingName })} />
-          {candidateFields.map(({ key, label, min }) => <NumberField key={key} label={label}
+          {candidateFields.map(({ key, label, min }) => <NumberField key={key} slot={'candidate/' + index + '/' + key} label={label}
             name={`${candidate.buildingName} ${label}`} min={min} value={candidate[key]}
             onChange={value => {
               if (value !== undefined) editCandidate(index, { [key]: value });
             }} />)}
-          <NumberField label="装修 元/㎡" name={`${candidate.buildingName} 装修 元/㎡`}
+          <NumberField slot={'candidate/' + index + '/fitOutPerSqm'} label="装修 元/㎡" name={`${candidate.buildingName} 装修 元/㎡`}
             value={candidate.fitOutPerSqm} placeholder={String(effective.fitOutPerSqm)}
             onChange={fitOutPerSqm => editCandidate(index, { fitOutPerSqm })} />
         </fieldset>)}
@@ -974,7 +984,7 @@ export function PitchGenerationPreview({ outline, pages, writing, retrying, navi
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, navigation, personalExport, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, shareProjectId, teamAccount, teamProjectSource,
+  initialDeck, navigation, personalExport, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, shareProjectId, teamAccount, teamProjectSource, draftId, organizationId,
   generationJobId, onGenerationJobChange, initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
@@ -993,6 +1003,8 @@ export function PitchStudioV2Preview({
   shareProjectId?: string;
   personalExport?: () => Promise<{ id: string; revision: number }>;
   teamAccount?: string;
+  draftId?: string;
+  organizationId?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
   targetPageCount?: number;
@@ -1067,7 +1079,19 @@ export function PitchStudioV2Preview({
   const [visualInspection, setVisualInspection] = useState<{ deck: PitchDeck; result: PitchVisualInspectionResult }>();
   const [inspectingDeck, setInspectingDeck] = useState<PitchDeck>();
   const visualRequest = useRef<AbortController | null>(null);
-  const team = useTeamSlides(teamAccount);
+  const team = useTeamSlides(teamAccount, organizationId);
+  const refinement = useFormDraft({
+    form: formDraft('pitchCanvas', draftId ?? 'preview', 'refine'), organizationId,
+    enabled: !!draftId && !personal && workspaceVisible,
+    value: { instruction: refineInput, gaps: Array.from(gapDrafts), scope: refineScope },
+    dirty: !!refineInput || gapDrafts.size > 0, matchLoaded: true,
+    onRecover: value => {
+      onLocalWork?.();
+      setRefineInput(value.instruction);
+      setGapDrafts(new Map(value.gaps ?? []));
+      setRefineScope(value.scope);
+    },
+  });
   const localReview = useMemo(() => checkSource ? inspectPitchBeforeSend(deck) : undefined, [checkSource, deck]);
   const editorialReview = modelReview?.deck === deck ? modelReview.result : localReview;
   const gaps = useMemo(() => collectPitchGaps(deck), [deck]);
@@ -1890,6 +1914,7 @@ export function PitchStudioV2Preview({
       pitchSlideSchema.safeParse(variantSlide(active, id as PitchSlide['variant'])).success);
     return <main ref={studio} className={styles.studio+' '+ui.root} style={workspaceColors}>
       {navigation}
+      <FormDraftPanel draft={team.draft} />
       <header className={ui.bar}>
         <input className={ui.title} aria-label="方案标题" value={plainPitchText(deck.title)}
           onChange={e=>commitDeck({...deck,title:e.target.value})}/>
@@ -1910,7 +1935,7 @@ export function PitchStudioV2Preview({
                   event.currentTarget.closest('details')?.removeAttribute('open');
                   void download(format, clientEdition);
                 }}>{busy===format?'正在导出…':format.toUpperCase()}</button>)}
-            <ClientShareMenu label="客户分享链接" disabled={!!busy} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects}/>
+            <ClientShareMenu key={shareProjectId ?? 'unselected'} label="客户分享链接" disabled={!!busy} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects}/>
           </div>
         </details>
       </header>
@@ -2071,6 +2096,7 @@ export function PitchStudioV2Preview({
               <button type="button" aria-pressed={refineScope==='slide'} onClick={()=>setRefineScope('slide')}>改当前页</button>
               <button type="button" aria-pressed={refineScope==='deck'} onClick={()=>setRefineScope('deck')}>改整套</button>
             </div>
+            <FormDraftPanel draft={refinement} />
             <form onSubmit={e=>{e.preventDefault();void submitRefine();}}>
               <textarea aria-label="一句话改稿要求" placeholder="例如，把标题改成客户能直接判断的结论" maxLength={600} rows={5} value={refineInput}
                 readOnly={!!busy || refineProtected} onChange={e=>{onLocalWork?.();setRefineInput(e.target.value);}}/>
@@ -2315,6 +2341,7 @@ export function PitchStudioV2Preview({
                 <button type="button" className={`${styles.button} ${styles.compactBtn}`} onClick={discardRefine}>放弃</button>
               </div>
             </div>}
+            <FormDraftPanel draft={refinement} />
             <form className={styles.refineForm} onSubmit={event => { event.preventDefault(); void submitRefine(); }}>
               <div className={styles.scopeToggle} role="group" aria-label="改稿范围">
                 <button type="button" disabled={busy !== null} aria-pressed={refineScope === 'slide'} onClick={() => setRefineScope('slide')}>改当前页</button>

@@ -2,7 +2,8 @@ import { createWorkbook, type Worksheet } from '@/src/lib/excel';
 import { DEFAULT_SYSTEM_CONFIG, quarterlyAnomalies } from '@/src/lib/system-config/defaults';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
-import { adminSubmission } from '@/src/services/adminSubmission';
+import { sendOverride, type OverrideReceipt } from '@/src/lib/drafts/quarterly';
+import type { DraftDocument } from '@/src/lib/drafts/types';
 import { fetchAllSubmissionPages } from '../submissionReliability';
 import { restoreQuarterlyNotes } from '@/src/app/update/quarterlyBatch';
 import {
@@ -20,6 +21,10 @@ import {
 import { finite, previousPeriod, type Period } from './model';
 
 export type ImportTab = 'GradeA' | 'GradeB' | 'BP';
+
+export function importColumnMap() {
+  return { template: WORKBOOK_TEMPLATE_ID, stock: STOCK_EDITABLE_COLUMNS, future: FUTURE_EDITABLE_COLUMNS };
+}
 
 export interface ParsedEditableRow {
   kind: 'stock' | 'future';
@@ -111,6 +116,7 @@ export interface ImportCandidateRow {
   excelRowNumber: number;
   isNewSubmission: boolean;
   conflict: boolean;
+  baselineChanged?: boolean;
   liveExpectedId: string | null;
   exportedExpectedId: string | null;
   totalArea: number;
@@ -121,6 +127,8 @@ export interface ImportCandidateRow {
   errors: string[];
   warnings: string[];
   defaultSelected: boolean;
+  priorMetric?: LiveImportPriorMetric;
+  master?: { owner: string; property_management: string };
 }
 
 export interface QuarterlyImportAnalysis {
@@ -132,6 +140,48 @@ export interface QuarterlyImportAnalysis {
   candidates: ImportCandidateRow[];
   skippedMissingCount: number;
   workbookId?: string;
+}
+
+// A workbook can easily exceed the 2 MiB JSONB limit once its derived preview
+// and the final write command are combined. Persist the immutable small preview,
+// or just the reviewed membership and master-field intent for large originals.
+export type ImportReview = {
+  analysis: QuarterlyImportAnalysis | null;
+  index?: Array<[key: string, editOwner: boolean, editManagement: boolean, submission?: string | null,
+    owner?: string | null, management?: string | null]>;
+};
+
+export function importReviewIndex(rows: ImportCandidateRow[]): NonNullable<ImportReview['index']> {
+  return rows.map(row => {
+    const owner = row.diffs.some(diff => diff.field === 'owner');
+    const management = row.diffs.some(diff => diff.field === 'property_management');
+    return [row.key, owner, management, row.liveExpectedId,
+      owner ? row.master?.owner ?? '' : null, management ? row.master?.property_management ?? '' : null];
+  });
+}
+
+export function reviewCheckpoint(analysis: QuarterlyImportAnalysis): ImportReview {
+  if (analysis.candidates.length < 1250 && new TextEncoder().encode(JSON.stringify(analysis)).length < 640_000) {
+    return { analysis };
+  }
+  return { analysis: null, index: importReviewIndex(analysis.candidates) };
+}
+
+export function recheckImportRows(fresh: ImportCandidateRow[], index: NonNullable<ImportReview['index']>): ImportCandidateRow[] {
+  const allowed = new Map(index.map(([key, editOwner, editManagement, submission, owner, management]) =>
+    [key, { editOwner, editManagement, submission, owner, management }]));
+  return fresh.flatMap(row => {
+    const previous = allowed.get(row.key);
+    if (!previous) return [];
+    // The original never authorises replacing a newly changed master default.
+    const diffs = row.diffs.filter(({ field }) => field === 'owner' ? previous.editOwner
+      : field === 'property_management' ? previous.editManagement : true);
+    if (!diffs.length) return [];
+    const changed = previous.submission !== row.liveExpectedId ||
+      (previous.editOwner && previous.owner !== (row.master?.owner ?? '')) ||
+      (previous.editManagement && previous.management !== (row.master?.property_management ?? ''));
+    return changed ? [{ ...row, diffs, defaultSelected: false, conflict: true, baselineChanged: true }] : [{ ...row, diffs }];
+  });
 }
 
 const EDITABLE_FIELD_SPECS: readonly {
@@ -324,11 +374,14 @@ function buildLatestSubmissionMap(
   return map;
 }
 
+export type ReviewCorrections = Record<string, Partial<Record<ImportFieldDiff['field'], string>>>;
+
 export function diffQuarterlyWorkbook(
   parsed: ParsedQuarterlyWorkbook,
   live: LiveImportState,
   openPeriod: Period,
   config: SystemConfig = DEFAULT_SYSTEM_CONFIG,
+  corrections: ReviewCorrections = {},
 ): QuarterlyImportAnalysis {
   if (parsed.year !== openPeriod.year || parsed.quarter !== openPeriod.quarter) {
     throw new Error(
@@ -345,7 +398,15 @@ export function diffQuarterlyWorkbook(
   const candidates: ImportCandidateRow[] = [];
   let skippedMissingCount = 0;
 
-  const inspectRow = (row: ParsedEditableRow) => {
+  const inspectRow = (source: ParsedEditableRow) => {
+    // Apply reviewer edits before comparing to the live baseline. Otherwise a
+    // new official value matching the spreadsheet can hide a corrected cell.
+    const row = { ...source };
+    const edits = corrections[source.kind + ':' + source.id];
+    for (const { key } of EDITABLE_FIELD_SPECS) {
+      const value = edits?.[key];
+      if (typeof value === 'string') row[key] = value;
+    }
     const isFuture = row.kind === 'future';
     const project = isFuture ? futureById.get(row.id) : stockById.get(row.id);
     if (!project) {
@@ -408,47 +469,9 @@ export function diffQuarterlyWorkbook(
       qPropMan: row.property_management,
     };
 
-    const issues = getQuarterlyRowIssues(draft, totalArea);
-    const errors = issues.filter(i => i.severity === 'error').map(i => i.message);
-    const warnings: string[] = [];
-
-    let computedRent: number | null = null;
-    let computedVacancyRate: number | null = null;
-    if (errors.length === 0) {
-      try {
-        const payload = buildQuarterlySubmissionPayload(draft, {
-          userId: null,
-          userName: '',
-          year: openPeriod.year,
-          quarter: openPeriod.quarter,
-          totalArea,
-        });
-        computedRent = payload.net_effective_rent;
-        computedVacancyRate = payload.vacancy_rate;
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : '数值格式无效');
-      }
-    }
-
-    // QoQ anomaly check for stock buildings
-    if (!isFuture && prior && errors.length === 0) {
-      const priorRent = finite(prior.net_effective_rent);
-      const rawPriorVac = finite(prior.vacancy_rate);
-      const priorVacPct = rawPriorVac === null ? null : (rawPriorVac <= 1 ? rawPriorVac * 100 : rawPriorVac);
-      const rentPct = computedRent !== null && priorRent !== null && priorRent > 0
-        ? ((computedRent - priorRent) / priorRent) * 100
-        : null;
-      const vacPp = computedVacancyRate !== null && priorVacPct !== null
-        ? computedVacancyRate - priorVacPct
-        : null;
-      const anomalies = quarterlyAnomalies(rentPct, vacPp, config.anomaly_thresholds);
-      if (anomalies.rent && rentPct !== null) {
-        warnings.push(`租金环比 ${rentPct >= 0 ? '+' : ''}${rentPct.toFixed(1)}%`);
-      }
-      if (anomalies.vacancy && vacPp !== null) {
-        warnings.push(`空置率变化 ${vacPp >= 0 ? '+' : ''}${vacPp.toFixed(1)} pp`);
-      }
-    }
+    const { errors, warnings, computedRent, computedVacancyRate } = validateReview(
+      draft, totalArea, openPeriod, isFuture, prior, config,
+    );
 
     candidates.push({
       key: `${row.kind}:${row.id}`,
@@ -470,6 +493,8 @@ export function diffQuarterlyWorkbook(
       errors,
       warnings,
       defaultSelected: errors.length === 0 && !conflict,
+      priorMetric: prior,
+      master: { owner: project.owner ?? '', property_management: project.property_management ?? '' },
     });
   };
 
@@ -485,6 +510,71 @@ export function diffQuarterlyWorkbook(
     candidates,
     skippedMissingCount,
   };
+}
+
+function validateReview(draft: QuarterlyDraftRow, totalArea: number, openPeriod: Period,
+  isFuture: boolean, prior: LiveImportPriorMetric | undefined, config: SystemConfig) {
+  const issues = getQuarterlyRowIssues(draft, totalArea);
+  const errors = issues.filter(i => i.severity === 'error').map(i => i.message);
+  const warnings: string[] = [];
+
+  let computedRent: number | null = null;
+  let computedVacancyRate: number | null = null;
+  if (errors.length === 0) {
+    try {
+      const payload = buildQuarterlySubmissionPayload(draft, {
+        userId: null,
+        userName: '',
+        year: openPeriod.year,
+        quarter: openPeriod.quarter,
+        totalArea,
+      });
+      computedRent = payload.net_effective_rent;
+      computedVacancyRate = payload.vacancy_rate;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : '数值格式无效');
+    }
+  }
+
+  // QoQ anomaly check for stock buildings
+  if (!isFuture && prior && errors.length === 0) {
+    const priorRent = finite(prior.net_effective_rent);
+    const rawPriorVac = finite(prior.vacancy_rate);
+    const priorVacPct = rawPriorVac === null ? null : (rawPriorVac <= 1 ? rawPriorVac * 100 : rawPriorVac);
+    const rentPct = computedRent !== null && priorRent !== null && priorRent > 0
+      ? ((computedRent - priorRent) / priorRent) * 100
+      : null;
+    const vacPp = computedVacancyRate !== null && priorVacPct !== null
+      ? computedVacancyRate - priorVacPct
+      : null;
+    const anomalies = quarterlyAnomalies(rentPct, vacPp, config.anomaly_thresholds);
+    if (anomalies.rent && rentPct !== null) {
+      warnings.push(`租金环比 ${rentPct >= 0 ? '+' : ''}${rentPct.toFixed(1)}%`);
+    }
+    if (anomalies.vacancy && vacPp !== null) {
+      warnings.push(`空置率变化 ${vacPp >= 0 ? '+' : ''}${vacPp.toFixed(1)} pp`);
+    }
+  }
+
+  return { errors, warnings, computedRent, computedVacancyRate };
+}
+
+const REVIEW_FIELDS = {
+  asking_rent: 'qQuote', management_fee: 'qProp', face_rent: 'qFace', rent_free_period: 'qFree',
+  vacant_area: 'qVacArea', owner: 'qOwner', property_management: 'qPropMan', notes: 'qRemark',
+} as const;
+
+export function reviseCandidate(row: ImportCandidateRow, field: ImportFieldDiff['field'], text: string,
+  period: Period, config: SystemConfig = DEFAULT_SYSTEM_CONFIG): ImportCandidateRow {
+  if (!row.diffs.some(diff => diff.field === field)) return row;
+  const draft = { ...row.draft, [REVIEW_FIELDS[field]]: text };
+  if (field === 'notes') {
+    for (const key of Object.keys(draft)) if (key.startsWith('cellNote:')) delete draft[key];
+    Object.assign(draft, restoreQuarterlyNotes(text));
+  }
+  const diffs = row.diffs.map(diff => diff.field === field ? { ...diff, after: text } : diff);
+  const check = validateReview(draft, row.totalArea, period, row.kind === 'future', row.priorMetric, config);
+  return { ...row, draft, diffs, ...check, defaultSelected: !check.errors.length && !row.conflict };
 }
 
 export async function loadLiveImportState(period: Period): Promise<LiveImportState> {
@@ -554,6 +644,7 @@ export async function analyzeQuarterlyWorkbookImport(
   file: File,
   openPeriod: Period,
   config: SystemConfig = DEFAULT_SYSTEM_CONFIG,
+  corrections: ReviewCorrections = {},
 ): Promise<QuarterlyImportAnalysis> {
   const buffer = await file.arrayBuffer();
   const parsed = await parseQuarterlyWorkbook(buffer);
@@ -563,7 +654,7 @@ export async function analyzeQuarterlyWorkbookImport(
     );
   }
   const live = await loadLiveImportState(openPeriod);
-  const analysis = diffQuarterlyWorkbook(parsed, live, openPeriod, config);
+  const analysis = diffQuarterlyWorkbook(parsed, live, openPeriod, config, corrections);
   if (globalThis.crypto?.subtle) {
     const hash = await crypto.subtle.digest('SHA-256', buffer);
     analysis.workbookId = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -576,7 +667,8 @@ export async function commitQuarterlyImport(
   period: Period,
   reason: string,
   actorId?: string,
-  onSaved?: (tab: ImportTab, rows: ImportCandidateRow[]) => void,
+  onSaved?: (tab: ImportTab, rows: ImportCandidateRow[], id: string, receipt: OverrideReceipt) => void | Promise<void>,
+  checkpoint?: (tab: ImportTab, body: string, final: boolean) => Promise<{ id: string; revision?: DraftDocument | null }>,
 ): Promise<{ savedCount: number }> {
   const validRows = rows.filter(r => r.errors.length === 0);
   if (validRows.length === 0) throw new Error('没有可提交的有效变更。');
@@ -588,8 +680,24 @@ export async function commitQuarterlyImport(
   for (const tab of tabs) {
     const tabRows = validRows.filter(r => r.tab === tab);
     if (tabRows.length === 0) continue;
-    const regularRows: Record<string, unknown>[] = [];
-    const futureRows: Record<string, unknown>[] = [];
+    let batch: ImportCandidateRow[] = [];
+    let regularRows: Record<string, unknown>[] = [];
+    let futureRows: Record<string, unknown>[] = [];
+    let bytes = 0;
+    const commit = async () => {
+      const args = { p_year: period.year, p_quarter: period.quarter, p_tab: tab, p_regular_rows: regularRows,
+        p_future_rows: futureRows, p_reason: trimmedReason };
+      const final = savedCount + batch.length === validRows.length;
+      const step = await checkpoint?.(tab, JSON.stringify(args), final);
+      const requestId = step?.id ?? crypto.randomUUID();
+      const receipt = await sendOverride(args, requestId, actorId, step?.revision, final);
+      if (receipt?.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
+        throw new Error('导入数量未确认，请刷新核对。');
+      }
+      savedCount += batch.length;
+      await onSaved?.(tab, batch, requestId, receipt);
+      batch = []; regularRows = []; futureRows = []; bytes = 0;
+    };
 
     for (const row of tabRows) {
       const payload = buildQuarterlySubmissionPayload(row.draft, {
@@ -615,36 +723,20 @@ export async function commitQuarterlyImport(
         // Always lock against the latest live DB submission ID we just reviewed
         expected_id: row.liveExpectedId,
       };
-      if (row.kind === 'future') {
-        futureRows.push({ ...entry, future_supply_id: row.id });
-      } else {
-        regularRows.push({ ...entry, building_id: row.id });
+      if (row.master && ('owner' in entry || 'property_management' in entry)) {
+        entry.master = { before: {
+          ...('owner' in entry && { owner: row.master.owner }),
+          ...('property_management' in entry && { property_management: row.master.property_management }),
+        } };
       }
+      const command = row.kind === 'future' ? { ...entry, future_supply_id: row.id } : { ...entry, building_id: row.id };
+      const size = new TextEncoder().encode(JSON.stringify(command)).length;
+      if (batch.length && bytes + size > 460_000) await commit();
+      bytes += size;
+      batch.push(row);
+      (row.kind === 'future' ? futureRows : regularRows).push(command);
     }
-
-    const requestId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `excel-import-${Date.now()}-${tab}-${Math.random().toString(36).slice(2, 8)}`;
-
-    const receipt = await adminSubmission<{ regular_count: number; future_count: number }>(
-      'update/admin-override',
-      {
-        p_request_id: requestId,
-        p_year: period.year,
-        p_quarter: period.quarter,
-        p_tab: tab,
-        p_regular_rows: regularRows,
-        p_future_rows: futureRows,
-        p_reason: trimmedReason,
-      },
-      actorId,
-    );
-    if (receipt?.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
-      throw new Error('导入数量未确认，请刷新核对。');
-    }
-    savedCount += tabRows.length;
-    onSaved?.(tab, tabRows);
+    await commit();
   }
 
   return { savedCount };

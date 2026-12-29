@@ -1,5 +1,9 @@
 'use client';
 
+import { useControlDraft } from './useControlDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { businessKeyPart, formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import {
   AlertOctagon,
@@ -404,6 +408,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
   const [emergency, setEmergency] = React.useState(false);
   const [confirmed, setConfirmed] = React.useState(false);
   const [rollback, setRollback] = React.useState('');
+  const [rollbackReason, setRollbackReason] = React.useState('');
+  const [rollbackConfirmed, setRollbackConfirmed] = React.useState(false);
 
   const running = React.useRef(false);
   const controller = React.useRef<AbortController | null>(null);
@@ -639,6 +645,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     if (next === tab && nextTraceActor === traceActor) return;
     void requestNavigation(() => {
       setDirty(false);
+      setConfirmed(false);
+      setRollbackConfirmed(false);
       setDetail(null);
       setTraceActor(next === '追踪与差评复盘' ? nextTraceActor : undefined);
       if (isModelTab(next)) setModelTab(next);
@@ -646,7 +654,41 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     });
   }
 
+  useDraftEntry(['aiControl', 'aiModel', 'aiAlert', 'aiSimulation', 'aiEvaluation', 'aiTrace', 'aiRollback', 'aiEmergency'], target => {
+    if (!read) return false;
+    const destinations: Partial<Record<NonNullable<typeof target.form>, Tab>> = {
+      aiControl: target.parts[0] === 'budget' ? '用量与预算' : '路由策略', aiModel: '模型管理',
+      aiAlert: '故障诊断', aiSimulation: '评估测试', aiEvaluation: '评估测试',
+      aiTrace: '追踪与差评复盘', aiRollback: '配置记录', aiEmergency: '运行总览',
+    };
+    const next = target.form && destinations[target.form];
+    if (!next) return false;
+    if (isModelTab(next)) setModelTab(next);
+    setTab(next);
+    if (target.form === 'aiRollback') {
+      if (!history) return false;
+      const version = history.versions.find(row => businessKeyPart(row.version) === target.parts[0]);
+      if (version) { setRollback(version.version); setRollbackConfirmed(false); }
+    }
+    if (target.form === 'aiEmergency' && read.capabilities.includes('emergency:write')) {
+      setEmergency(true);
+      setConfirmed(false);
+    }
+    return true;
+  });
   const caps = read?.capabilities ?? [];
+  const urgent = useControlDraft(formDraft('aiEmergency'), emergency && caps.includes('emergency:write'),
+    { reason }, item => { setReason(item.reason); setConfirmed(false); }, act, !!reason);
+  const rollbackDraft = useControlDraft(formDraft('aiRollback', rollback),
+    !!rollback && (caps.includes('models:write') || caps.includes('budgets:write')),
+    { reason: rollbackReason }, item => { setRollbackReason(item.reason); setRollbackConfirmed(false); }, act, !!rollbackReason);
+  const runEmergency: ControlAction = async input => {
+    setConfirmed(false);
+    const result = await urgent.execute(input);
+    setReason('');
+    setEmergency(false);
+    return result;
+  };
   const ops = caps.includes('operations:read');
   const showPeriod = ops && ['运行总览', '用量与预算', '任务监控'].includes(tab);
   const serviceDot = !read
@@ -833,8 +875,9 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
             )}
 
             {emergency && read && (
-              <fieldset className="cc-emergency-panel">
+              <fieldset className="cc-emergency-panel" disabled={busy || urgent.saving}>
                 <legend>紧急控制</legend>
+                <FormDraftPanel draft={urgent} />
                 <div className="cc-emergency-form">
                   <label>
                     原因
@@ -842,7 +885,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       maxLength={500}
                       placeholder="请填写本次紧急操作的原因"
                       value={reason}
-                      onChange={e => setReason(e.target.value)}
+                      onChange={e => { setReason(e.target.value); setConfirmed(false); }}
                     />
                   </label>
                   <label>
@@ -855,7 +898,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                     type="button"
                     className="cc-btn cc-btn-danger-outline"
                     disabled={busy || !confirmed || !reason.trim()}
-                    onClick={() => void safeAct({
+                    onClick={() => void runEmergency({
                       action: 'emergency',
                       expectedRevision: read.state.revision,
                       reason,
@@ -872,7 +915,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       key={provider}
                       className="cc-btn cc-btn-secondary"
                       disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
+                      onClick={() => void runEmergency({
                         action: 'emergency',
                         expectedRevision: read.state.revision,
                         reason,
@@ -892,7 +935,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       key={model.id}
                       className="cc-btn cc-btn-secondary"
                       disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
+                      onClick={() => void runEmergency({
                         action: 'emergency',
                         expectedRevision: read.state.revision,
                         reason,
@@ -911,7 +954,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       type="button"
                       className="cc-btn cc-btn-danger-active"
                       disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
+                      onClick={() => void runEmergency({
                         action: 'global',
                         expectedRevision: read.globalControl!.revision,
                         enabled: !read.globalControl!.enabled,
@@ -1285,8 +1328,9 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                                 className="cc-btn cc-btn-secondary cc-btn-sm"
                                 disabled={busy}
                                 onClick={() => {
+                                  if (rollback !== v.version) setRollbackReason('');
                                   setRollback(v.version);
-                                  setConfirmed(false);
+                                  setRollbackConfirmed(false);
                                 }}
                               >
                                 选择此版本回滚
@@ -1298,24 +1342,27 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                     </ul>
                     {!history?.versions.length && <p className="cc-empty-hint">尚无已发布动态版本。</p>}
                     {rollback && (
-                      <fieldset>
+                      <fieldset disabled={busy || rollbackDraft.saving}>
                         <legend>回滚到 {rollback}</legend>
+                        <FormDraftPanel draft={rollbackDraft} />
                         <p className="cc-muted">回滚生成新版本，仍受当前权限和紧急控制约束。</p>
                         <label>
                           回滚原因
-                          <input maxLength={500} value={reason} onChange={e => setReason(e.target.value)} />
+                          <input maxLength={500} value={rollbackReason} onChange={e => { setRollbackReason(e.target.value); setRollbackConfirmed(false); }} />
                         </label>
                         <label>
-                          <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+                          <input type="checkbox" checked={rollbackConfirmed} onChange={e => setRollbackConfirmed(e.target.checked)} />
                           已核对历史配置与现行资格。
                         </label>
                         <button
                           type="button"
                           className="cc-btn cc-btn-primary"
-                          disabled={busy || !confirmed || !reason.trim()}
+                          disabled={busy || !rollbackConfirmed || !rollbackReason.trim()}
                           onClick={() => {
+                            setRollbackConfirmed(false);
                             void (async () => {
-                              await safeAct({ action: 'rollback', version: rollback, expectedRevision: read.state.revision, reason });
+                              await rollbackDraft.execute({ action: 'rollback', version: rollback, expectedRevision: read.state.revision, reason: rollbackReason });
+                              setRollbackReason('');
                               setRollback('');
                             })().catch(() => {});
                           }}

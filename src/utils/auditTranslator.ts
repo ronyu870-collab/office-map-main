@@ -139,6 +139,11 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
     case 'BUILDING_PHOTO_STORAGE_BACKFILL': return '迁移楼宇图片至私有存储';
     case 'BUILDING_PHOTO_STORAGE_BACKFILL_RECEIPT': return '记录楼宇图片迁移凭据';
     case 'BUILDING_PHOTO_STORAGE_BACKFILL_BACKUP': return '备份楼宇图片迁移前数据';
+    case 'BUSINESS_ACCESS_DENIED': return '服务端拒绝访问' + (p.http_status ? '（' + p.http_status + '）' : '');
+    case 'BUSINESS_REQUEST_FAILED': return '业务请求失败' + (p.http_status ? '（' + p.http_status + '）' : '');
+    case 'CLIENT_ACCESS_DENIED': return '前端收到拒绝响应' + (p.table ? ' · ' + p.table : '');
+    case 'CLIENT_MUTATION_FAILED': return '前端收到写入失败响应' + (p.table ? ' · ' + p.table : '');
+    case 'CLIENT_MUTATION_UNCONFIRMED': return '写入响应中断，请核验结果' + (p.table ? ' · ' + p.table : '');
     case 'CLIENT_MUTATION_OBSERVED': return `客户端观察到写请求响应：${p.table || '未标记对象'}（不代表数据库变更证明）`;
     case 'AUDIT_EXPORT': return '导出了业务审计记录';
     case "LEASE_EXPIRY_REVIEW_SAVE":

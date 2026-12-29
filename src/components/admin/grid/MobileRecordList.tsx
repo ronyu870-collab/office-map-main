@@ -20,7 +20,7 @@ export function MobileRecordList({ rows, config, dicts, context, onOpen, selecte
       {rows.slice(0, limit).map(row => {
         const key = gridRowKey(config, row)
         const text = (col: typeof keyCol) => !col ? '记录' : context.isDemo && col.masked ? '受保护字段' : displayRecordValue(col, row, dicts)
-        return <li key={key} className="px-3 py-4">
+        return <li key={key} data-record-id={key} aria-current={context.editingId === key ? "true" : undefined} className="px-3 py-4">
           <div className="flex items-start gap-2">
             {statsEnabled && <label className="flex min-h-11 min-w-11 items-center justify-center"><input aria-label={`选择${text(keyCol)}`} type="checkbox" checked={selected.has(key)} onChange={() => onToggle(key)} className="h-5 w-5" /></label>}
             <button className="min-h-11 min-w-0 flex-1 break-words text-left text-sm font-semibold text-[var(--cd-color-brand)]" onClick={() => onOpen(row)}>{text(keyCol)}</button>

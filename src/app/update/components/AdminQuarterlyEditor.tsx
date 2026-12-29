@@ -4,7 +4,11 @@ import * as React from 'react'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, ChevronRight, History, User } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
-import { adminSubmission } from '@/src/services/adminSubmission'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { activeEntries, isDraftObject } from '@/src/lib/drafts/form'
+import { sendOverride, type OverrideRequest } from '@/src/lib/drafts/quarterly'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
 import { baselineComparator } from '@/src/lib/buildings/baselineSort'
@@ -31,7 +35,6 @@ import {
 } from './ThreeQuarterComparison'
 import { formatShanghaiDateTime } from '../quarterlyPeriodStatus'
 import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError'
-import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
 
 const management = '/admin?section=submissions'
@@ -45,6 +48,8 @@ export function categoryForGrade(grade: unknown): Tab {
 }
 
 export const draftFields = [...BATCH_COLUMNS, { field: 'qOwner', label: '业主' }, { field: 'qPropMan', label: '物业公司' }]
+const masterFields = [...draftFields.slice(-2), { field: 'qMasterNotes', label: '主档备注' }]
+const adminFields = [...draftFields, masterFields[2]]
 export function formalDraft(row: Record<string, unknown>): QuarterlyDraftRow {
   const draft: QuarterlyDraftRow = restoreQuarterlyNotes(String(row.notes ?? ''))
   for (const [field, column] of Object.entries({
@@ -176,6 +181,7 @@ type Project = {
   total_area: number
   owner: string
   property_management: string
+  notes?: string | null
   launch_year?: string | number | null
   launch_quarter?: string | null
 }
@@ -272,7 +278,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     readQuarterlyPages<Project>((from, to) =>
       supabase
         .from('buildings')
-        .select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management')
+        .select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management,notes')
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
@@ -283,7 +289,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     readQuarterlyPages<Project>((from, to) =>
       supabase
         .from('future_supplies')
-        .select('id,name,grade,submarket,total_area,owner,property_management,launch_year,launch_quarter')
+        .select('id,name,grade,submarket,total_area,owner,property_management,notes,launch_year,launch_quarter')
         .not('is_entered_market', 'is', true)
         .eq('quarterly_reporting_enabled', true)
         .order('id')
@@ -448,7 +454,14 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         assigned,
         assignedIds,
         status,
-        baseline: formalDraft(prior ?? project),
+        // Quarterly notes may contain cell annotations. They are never a
+        // default for the master or vice versa. Show the current master even
+        // when a previous submission still carries a historical owner.
+        baseline: {
+          ...formalDraft(prior ?? {}),
+          qOwner: String(project.owner ?? ''), qPropMan: String(project.property_management ?? ''),
+          qMasterNotes: String(project.notes ?? ''),
+        },
         expected: prior?.id ?? null,
         total_area: totalArea,
         correctArea,
@@ -535,6 +548,45 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [reload, setReload] = React.useState(0)
   const pending = React.useRef<Map<string, { body: string; key: string }>>(new Map())
 
+  const [request, setRequest] = React.useState<OverrideRequest | null>(null)
+  const [completed, setCompleted] = React.useState<string[]>([])
+  const stateFor = (done: string[], attempt: OverrideRequest | null) => ({
+    edits: Object.fromEntries(Object.entries(edits).filter(([key]) => !done.includes(key))),
+    corrections: [...corrections].filter(key => !done.includes(key)),
+    reason, request: attempt, completed: done,
+  })
+  const protectedDraft = useFormDraft({
+    form: formDraft('adminQuarter', year, 'Q' + quarter, target ? 'target' : 'all', target || 'scope'),
+    enabled: !!actorId && !!rows, dirty: !!Object.keys(edits).length || !!corrections.size || !!reason,
+    value: busy ? undefined : stateFor(completed, request),
+    onRecover: data => {
+      if ((data.reason != null && typeof data.reason !== 'string')
+        || [data.corrections, data.completed].some(list => list != null &&
+          (!Array.isArray(list) || !list.every(key => typeof key === 'string')))
+        || (data.request && (typeof data.request.id !== 'string' || typeof data.request.body !== 'string'
+          || typeof data.request.tab !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(data.request.id)))
+        || (data.edits != null && !isDraftObject(data.edits))) throw new Error('无法载入这份代改草稿。')
+      const restored: Record<string, RowEdits> = {}
+      for (const [key, fields] of Object.entries(activeEntries(data.edits))) {
+        if (!isDraftObject(fields) || ['constructor', 'prototype', '__proto__'].includes(key)
+          || Object.values(activeEntries(fields)).some(edit => typeof edit.value !== 'string'
+            || typeof edit.original !== 'string')) throw new Error('无法载入这份代改草稿。')
+        const row = rows?.find(item => item.key === key)
+        const remaining = Object.entries(activeEntries(fields)).filter(([field, edit]) =>
+          !row || !sameField(field, edit.value, String(row.baseline[field] ?? '')))
+        if (remaining.length) restored[key] = Object.fromEntries(remaining)
+      }
+      setEdits(restored)
+      setCorrections(new Set(data.corrections ?? []))
+      setReason(data.reason ?? '')
+      setRequest(data.request ?? null)
+      if (data.request) pending.current.set(data.request.tab, { body: data.request.body, key: data.request.id })
+      setCompleted(data.completed ?? [])
+      setEditedOnly(true)
+      setConfirm(false)
+    },
+  })
+
   function refresh() {
     setConfirm(false)
     setRefreshing(true)
@@ -558,7 +610,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           setTab(focused?.tab ?? loadedRows.find(r => r.tab === 'GradeA')?.tab ?? loadedRows[0]?.tab ?? 'GradeA')
         }
         const latest = new Map(loadedRows.map(r => [r.key, r]))
-        setCorrections(prev => new Set([...prev].filter(key => latest.get(key)?.correctArea)))
+        setCorrections(prev => new Set([...prev].filter(key => !latest.has(key) || latest.get(key)?.correctArea)))
         setEdits(prev => {
           const next = { ...prev }
           for (const [key, fields] of Object.entries(prev)) {
@@ -720,7 +772,13 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const visibleFuture = visible.filter(item => item.row.future)
 
   const changed = React.useMemo(() => (rows ?? []).filter(r => modified.has(r.key)), [rows, modified])
-  const conflicts = changed.flatMap(row => draftFields.flatMap(({ field, label }) => {
+  const unavailable = React.useMemo(() => {
+    const inScope = new Set(changed.map(row => row.key))
+    return [...modified].filter(key => !inScope.has(key))
+  }, [changed, modified])
+  const [deferredScope, setDeferredScope] = React.useState('')
+  const deferred = unavailable.length > 0 && JSON.stringify(unavailable) === deferredScope
+  const conflicts = changed.flatMap(row => adminFields.flatMap(({ field, label }) => {
     const edit = edits[row.key]?.[field]
     const latest = String(row.baseline[field] ?? '')
     return edit && !sameField(field, edit.original, latest) ? [{ row, field, label, latest, edit }] : []
@@ -735,7 +793,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     setEditedOnly(false)
   }
 
-  const label = '仅提交已修改的 ' + dirty + ' 栋'
+  const label = '仅提交已修改的 ' + (deferred ? changed.length : dirty) + ' 栋'
   const payload = (draft: QuarterlyDraftRow, totalArea: number) =>
     buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea })
 
@@ -759,12 +817,24 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
       if (field === 'vacancy_rate' && !(Number(r.prior.total_area) > 0)) return true
       return r.prior[field] == null && ['vacancy_rate', 'net_effective_rent'].includes(field)
     })
-    return { ...Object.fromEntries(fields), [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
+    const changes = edits[r.key]
+    const before = {
+      ...(changes?.qOwner && { owner: changes.qOwner.original }),
+      ...(changes?.qPropMan && { property_management: changes.qPropMan.original }),
+      ...(changes?.qMasterNotes && { notes: changes.qMasterNotes.original }),
+    }
+    const master = Object.keys(before).length
+      ? { before, ...(changes?.qMasterNotes && { notes: changes.qMasterNotes.value }) } : undefined
+    // A master-only annotation must leave the original serialized quarterly
+    // annotation untouched, including cell notes unknown to this UI.
+    if (changes?.qMasterNotes && !fields.length) fields.push(['notes', r.prior?.notes == null ? null : String(r.prior.notes)])
+    return { ...Object.fromEntries(fields), ...(master && { master }), [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
   }
 
   function edit(r: Row, field: string, value: string) {
     if (busy) return
     setSaved(0)
+    setCompleted(prev => prev.filter(key => key !== r.key))
     setError('')
     setEdits(prev => {
       const original = String(r.baseline[field] ?? '')
@@ -790,6 +860,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             onClick={() => {
               setSaved(0)
               setError('')
+              setCompleted(prev => prev.filter(key => key !== r.key))
               setCorrections(prev => {
                 const next = new Set(prev)
                 if (selected) next.delete(r.key)
@@ -817,7 +888,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   }
 
   async function review() {
-    if (changed.length !== dirty) {
+    if (!changed.length || (changed.length !== dirty && !deferred)) {
       setError('部分已改楼宇已不在当前范围内，修改已保留，请核对填报范围。')
       return
     }
@@ -862,7 +933,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   }
 
   async function submit() {
-    if (!dirty || busy) return
+    if (!changed.length || (unavailable.length && !deferred) || busy) return
     setBusy(true)
     setError('')
     const succeededKeys = new Set<string>()
@@ -887,21 +958,34 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         const existing = pending.current.get(targetTab)
         const requestId = existing?.body === body ? existing.key : crypto.randomUUID()
         pending.current.set(targetTab, { body, key: requestId })
-        const receipt = await adminSubmission<SubmissionReceipt>(
-          'update/admin-override',
-          { ...args, p_request_id: requestId },
-          actorId,
-        )
+        const final = !unavailable.length && targetTab === tabsToSubmit.at(-1)
+        const attempt = { id: requestId, tab: targetTab, body, final }
+        setRequest(attempt)
+        const revision = protectedDraft.cloud.identity
+          ? await protectedDraft.prepare(stateFor([...completed, ...succeededKeys], attempt)) : null
+        const receipt = await sendOverride(args, requestId, actorId, revision, final)
         if (receipt.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
           throw new Error('提交数量未确认，请核对后重试。')
         }
         pending.current.delete(targetTab)
+        setRequest(null)
         subset.forEach(r => succeededKeys.add(r.key))
+        if (final) {
+          await protectedDraft.complete(revision, true)
+          setCompleted([])
+        } else {
+          const keys = [...completed, ...succeededKeys]
+          setCompleted(keys)
+          // Acknowledged categories are committed independently. A slow
+          // recovery queue may not prevent the next real business request.
+          void protectedDraft.capture(stateFor(keys, null)).catch(() => undefined)
+        }
       }
-      setReason('')
+      if (!unavailable.length) setReason('')
     } catch (cause) {
       if (isMasterAreaChanged(cause) || (cause instanceof Error && isMasterAreaChanged(cause.cause))) {
         if (activeTab) pending.current.delete(activeTab)
+        setRequest(null)
         setError('主档面积已变化，已保留未提交的修改。请核对最新面积和重算的空置率后再次确认。')
         if (!succeededKeys.size) refresh()
       } else {
@@ -949,7 +1033,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     const isMetaOpen = expandedMetaKey === r.key
     const isOwnerOrPropEdited = Boolean(
       edits[r.key]
-      && ((draft.qOwner ?? '') !== (r.baseline.qOwner ?? '') || (draft.qPropMan ?? '') !== (r.baseline.qPropMan ?? '')),
+      && ((draft.qOwner ?? '') !== (r.baseline.qOwner ?? '') || (draft.qPropMan ?? '') !== (r.baseline.qPropMan ?? '') || !!edits[r.key]?.qMasterNotes),
     )
     const ownerText = String(draft.qOwner ?? '').trim()
     const propText = String(draft.qPropMan ?? '').trim()
@@ -1133,15 +1217,19 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                 <span className="text-xs font-semibold text-[#003e7e]">
                   {r.name} · 业主与物业
                 </span>
-                {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+                {masterFields.map(({ field, label: fieldLabel }) => (
                   <label key={field} className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                     <span className="shrink-0 font-medium">{fieldLabel}</span>
-                    <input
+                    {field === 'qMasterNotes'
+                      ? <textarea aria-label={r.name + ' ' + fieldLabel} rows={2} maxLength={20000}
+                          className="w-72 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[13px] text-slate-900"
+                          value={draft[field] ?? ''} onChange={e => edit(r, field, e.target.value)} />
+                      : <input
                       aria-label={r.name + ' ' + fieldLabel}
                       className="h-8 w-64 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-900 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
                       value={draft[field] ?? ''}
                       onChange={e => edit(r, field, e.target.value)}
-                    />
+                    />}
                   </label>
                 ))}
                 <button
@@ -1295,15 +1383,19 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </div>
         {expandedMetaKey === r.key ? (
           <div className="mt-1 grid grid-cols-2 gap-2 text-xs text-slate-600">
-            {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
-              <label key={field} className="block">
+            {masterFields.map(({ field, label: fieldLabel }) => (
+              <label key={field} className={field === 'qMasterNotes' ? 'col-span-2 block' : 'block'}>
                 <span>{fieldLabel}</span>
-                <input
+                {field === 'qMasterNotes' ?
+                  <textarea aria-label={r.name + ' ' + fieldLabel} rows={2} maxLength={20000}
+                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
+                    value={draft[field] ?? ''} onChange={e => edit(r, field, e.target.value)} />
+                  : <input
                   aria-label={r.name + ' ' + fieldLabel}
                   className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
                   value={draft[field] ?? ''}
                   onChange={e => edit(r, field, e.target.value)}
-                />
+                />}
               </label>
             ))}
           </div>
@@ -1370,6 +1462,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </div>
       ) : null}
 
+      <FormDraftPanel draft={protectedDraft} />
       {/* Filter + Submit Toolbar */}
       <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
@@ -1497,7 +1590,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               共 {visible.length} 栋
               {visibleFuture.length > 0 ? `（含未来供应 ${visibleFuture.length}）` : ''}
             </span>
-            <Button disabled={!dirty || busy || refreshing || refreshFailed || conflicts.length > 0} onClick={review}>
+            <Button disabled={!changed.length || (unavailable.length > 0 && !deferred) || busy || refreshing || refreshFailed || protectedDraft.busy || protectedDraft.offered || conflicts.length > 0} onClick={review}>
               {label}
             </Button>
           </div>
@@ -1524,6 +1617,26 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         <button type="button" className="min-h-11 text-[#003e7e]" onClick={() => { setError(''); refresh() }}>
           重新读取最新数据
         </button>
+      )}
+      {unavailable.length > 0 && (
+        <div role="alert" className="max-h-48 shrink-0 overflow-auto bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <p>{unavailable.length} 栋已不在当前填报范围。修改仍保留在私人草稿中。</p>
+          {unavailable.map((key, index) => (
+            <details key={key} className="break-words">
+              <summary>范围外项目 {index + 1} · {key}</summary>
+              {adminFields.map(({ field, label }) => {
+                const local = edits[key]?.[field]
+                return local ? <p key={field}>{label}　{local.value || '清空'}</p> : null
+              })}
+              {corrections.has(key) && <p>同步主档面积</p>}
+            </details>
+          ))}
+          {!!changed.length && <label className="inline-flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={deferred} disabled={busy}
+              onChange={event => setDeferredScope(event.target.checked ? JSON.stringify(unavailable) : '')} />
+            本次仅提交范围内的 {changed.length} 栋
+          </label>}
+        </div>
       )}
       {conflicts.length > 0 && (
         <div role="alert" className="max-h-48 shrink-0 overflow-auto bg-amber-50 px-4 py-2 text-sm text-amber-900">
@@ -1691,7 +1804,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                     总面积 {formatArea(r.prior?.total_area)} → {formatArea(r.total_area)} ㎡ · 空置率 {evaluateRow(r).presentation.current.vacancy}
                   </p>
                 )}
-                {draftFields
+                {adminFields
                   .filter(c => edits[r.key]?.[c.field])
                   .map(c => (
                     <p key={c.field} className="break-words tabular-nums">

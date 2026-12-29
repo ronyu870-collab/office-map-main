@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { handleDevPlanRequest } from '@/src/lib/admin/dev-plans/server';
 
 export const runtime = 'nodejs';
@@ -8,4 +9,5 @@ async function route(request: Request, context: Context) {
   return handleDevPlanRequest(request, (await context.params).path ?? []);
 }
 
-export { route as GET, route as POST, route as PATCH, route as DELETE };
+const auditedRoute = withAuditOutcome('admin/dev-plans/item', route);
+export { auditedRoute as GET, auditedRoute as POST, auditedRoute as PATCH, auditedRoute as DELETE };

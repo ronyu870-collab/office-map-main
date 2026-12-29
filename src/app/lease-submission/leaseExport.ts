@@ -1,3 +1,5 @@
+import { formatLeaseStartMonth } from './leaseEntryModel';
+
 export type LeaseExportRecord = Record<string, unknown>;
 
 type LeaseExportColumn = {
@@ -7,7 +9,7 @@ type LeaseExportColumn = {
 };
 
 // 业务字段按租赁成交填报顺序排列；系统字段放在末尾。
-// 保留原有 37 个业务导出字段，家族版本及作废审计信息仅供后台查询。
+// 起租月份和未知标记合并显示，家族版本及作废审计信息仅供后台查询。
 export const LEASE_EXPORT_COLUMNS: readonly LeaseExportColumn[] = [
   { key: 'company', label: '公司名称', width: 24 },
   { key: 'suspected_company_fullname', label: '疑似企业全称', width: 24 },
@@ -41,6 +43,7 @@ export const LEASE_EXPORT_COLUMNS: readonly LeaseExportColumn[] = [
   { key: 'transaction_year', label: '成交年份', width: 12 },
   { key: 'transaction_quarter', label: '成交季度', width: 12 },
   { key: 'transaction_date', label: '成交日期（历史字段）', width: 18 },
+  { key: 'lease_start_month', label: '起租时间', width: 16 },
   { key: 'remarks', label: '备注', width: 32 },
 
   { key: 'data_source', label: '数据来源', width: 14 },
@@ -92,7 +95,9 @@ export function buildLeaseExportRows(records: LeaseExportRecord[]): Array<Array<
   return [
     LEASE_EXPORT_COLUMNS.map((column) => column.label),
     ...records.map((record) =>
-      LEASE_EXPORT_COLUMNS.map((column) => exportValue(column.key, record[column.key])),
+      LEASE_EXPORT_COLUMNS.map(({ key }) => key === 'lease_start_month'
+        ? formatLeaseStartMonth(typeof record.lease_start_month === 'string' ? record.lease_start_month : null, record.is_lease_start_unknown === true)
+        : exportValue(key, record[key])),
     ),
   ];
 }

@@ -6,6 +6,7 @@ import { clearMapReadCache } from './mapReadCache';
 import { clearCompareSnapshot } from './compareSnapshot';
 import { isPasswordSignInPending, runPasswordSignIn } from './passwordSignInTransition';
 import { isAdminRole } from '@/src/utils/adminAccess';
+import { clearImpersonationView, readImpersonationView } from './impersonationState';
 
 export const DEFAULT_APP_ROLE = 'viewer' as const;
 
@@ -100,8 +101,14 @@ function readSessionCache(): AuthSessionResult | null {
       parsed.version === AUTH_SESSION_CACHE_VERSION &&
       parsed.scope === getAuthCacheScope() &&
       typeof parsed.timestamp === 'number' &&
+      parsed.timestamp <= Date.now() &&
       Date.now() - parsed.timestamp < AUTH_SESSION_CACHE_TTL_MS &&
       typeof parsed.data?.user?.id === 'string' &&
+      parsed.data.user.id.length > 0 &&
+      parsed.data.session?.user?.id === parsed.data.user.id &&
+      typeof parsed.data.displayName === 'string' &&
+      typeof parsed.data.role === 'string' &&
+      typeof parsed.data.sessionId === 'string' &&
       typeof parsed.data?.session?.access_token === 'string';
 
     if (isValid && parsed.data) {
@@ -111,14 +118,12 @@ function readSessionCache(): AuthSessionResult | null {
         current.access_token === parsed.data.session.access_token &&
         (!current.expires_at || current.expires_at * 1000 > Date.now())) return parsed.data;
     }
-
-    // 只有 SDK 仍在使用这份有效凭据时，应用会话缓存才可复用。
-    sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY);
-  } catch (error) {
-    console.warn('读取会话缓存失败，已忽略旧缓存:', error);
-    sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY);
+  } catch {
+    // Invalid JSON errors may include cached text. Ignore the stale copy.
   }
-
+  // Some browsers reject removeItem along with getItem. Always allow the
+  // normal SDK session lookup to continue without the application cache.
+  try { sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY); } catch { /* Storage unavailable. */ }
   return null;
 }
 
@@ -351,35 +356,33 @@ export async function getSessionFast(): Promise<AuthSessionResult | null> {
   // --- 模拟模式拦截 ---
   if (typeof window !== 'undefined') {
     try {
-      const impRaw = sessionStorage.getItem('__impersonation_state');
-      if (impRaw) {
-        const imp = JSON.parse(impRaw);
-        if (imp.targetUserId && imp.targetEmail) {
-          const realSession = await getRealSession();
-          if (sessionStorage.getItem('__impersonation_state') !== impRaw) return realSession;
-          if (realSession && isAdminRole(realSession.role) &&
-            imp.adminUserId === realSession.user.id && imp.adminEmail === realSession.user.email) {
-            // 使用邮箱前缀作为 full_name，与 update_drafts.user_name 一致
-            const emailPrefix = imp.targetEmail ? imp.targetEmail.split('@')[0] : '';
-            return {
-              user: {
-                ...realSession.user,
-                id: imp.targetUserId,
-                email: imp.targetEmail,
-                user_metadata: {
-                  ...realSession.user.user_metadata,
-                  full_name: emailPrefix,
-                },
-              } as User,
-              session: realSession.session, // 真实管理员 JWT；服务端授权上下文由受验证的 impersonation header 决定
-              role: imp.targetRole || 'viewer',
-              displayName: imp.targetDisplayName || imp.targetEmail.split('@')[0],
-              sessionId: realSession.sessionId,
-            };
-          }
-          clearImpersonationCache();
-          return realSession;
+      const currentView = () => readImpersonationView(() => sessionStorage.getItem('__impersonation_state'));
+      const imp = currentView();
+      if (imp) {
+        const realSession = await getRealSession();
+        if (JSON.stringify(currentView()) !== JSON.stringify(imp)) return realSession;
+        if (realSession && isAdminRole(realSession.role) &&
+          imp.adminUserId === realSession.user.id && imp.adminEmail === realSession.user.email) {
+          // 使用邮箱前缀作为 full_name，与 update_drafts.user_name 一致
+          const emailPrefix = imp.targetEmail ? imp.targetEmail.split('@')[0] : '';
+          return {
+            user: {
+              ...realSession.user,
+              id: imp.targetUserId,
+              email: imp.targetEmail,
+              user_metadata: {
+                ...realSession.user.user_metadata,
+                full_name: emailPrefix,
+              },
+            } as User,
+            session: realSession.session, // 真实管理员 JWT；服务端授权上下文由受验证的 impersonation header 决定
+            role: imp.targetRole || 'viewer',
+            displayName: imp.targetDisplayName || imp.targetEmail.split('@')[0],
+            sessionId: realSession.sessionId,
+          };
         }
+        clearImpersonationCache();
+        return realSession;
       }
     } catch {
       // fall through to normal flow
@@ -468,6 +471,7 @@ export function clearSessionCacheOnRoleChange(): void {
  */
 export function clearImpersonationCache(): void {
   if (typeof window !== 'undefined') {
+    clearImpersonationView();
     clearMapReadCache();
     clearCompareSnapshot();
     try {

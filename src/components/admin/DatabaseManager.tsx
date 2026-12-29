@@ -6,6 +6,8 @@ import { Download, Maximize2, Minimize2 } from "lucide-react";
 
 import { IconButton } from "@/src/components/ui";
 import { supabase } from "@/src/services/supabaseClient";
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { businessKeyPart } from '@/src/lib/drafts/registry';
 import { GridPanel } from "./grid/GridPanel";
 import { CORE_TABLE_CONFIGS, ALL_CORE_TABLE_NAMES } from "./tableConfigs";
 import { discoverAutoTables } from "./schemaDiscovery";
@@ -150,6 +152,27 @@ export function DatabaseManager() {
     setSelectedAutoTable(null);
     setVisitedTabs(prev => new Set([...prev, idx]));
   }, []);
+
+  useDraftEntry(['quarterLock', 'rowUnlock', 'gridNew', 'gridImport', 'gridEdit', 'gridVoid'], target => {
+    if (!target.form) return false;
+    const lock = ['rowUnlock', 'quarterLock'].includes(target.form);
+    const match = (cfg: TableConfig) => {
+      if (lock) return cfg.table === 'building_metrics';
+      if (businessKeyPart(cfg.table) !== target.parts[0]) return false;
+      if (target.form !== 'gridNew' && target.form !== 'gridImport') return true;
+      return cfg.filterField ? target.parts[1] === businessKeyPart(cfg.filterField + '=' + cfg.filterValue)
+        : target.parts.length === 2;
+    };
+    const idx = CORE_TABLE_CONFIGS.findIndex(match);
+    if (idx !== -1) handleTabChange(idx);
+    else {
+      const cfg = autoTables.find(match);
+      if (!cfg) return false;
+      setVisitedAutoTables(prev => new Set([...prev, cfg.table]));
+      setSelectedAutoTable(cfg.table);
+    }
+    return true;
+  });
 
   // 将配置按 group 字段分组，用于渲染带层级分隔的标签栏
   const tabGroups = React.useMemo(() => {

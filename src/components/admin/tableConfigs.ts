@@ -525,8 +525,8 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
         type: "text",
         width: "w-20",
       },
-      { key: "industry", label: "行业", type: "text", width: "w-20" },
-      { key: "sub_industry", label: "子行业", type: "text", width: "w-20" },
+      { key: "industry", readOnly: true, label: "行业", type: "text", width: "w-20" },
+      { key: "sub_industry", readOnly: true, label: "子行业", type: "text", width: "w-20" },
       { key: "demand_type", label: "需求类型", type: "text", width: "w-16" },
       {
         key: "new_building",
@@ -611,6 +611,8 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
         type: "text",
         width: "w-16",
       },
+      { key: "lease_start_month", label: "起租月份", type: "date", width: "w-24", readOnly: true },
+      { key: "is_lease_start_unknown", label: "起租时间未知", type: "boolean", width: "w-24", readOnly: true },
       { key: "remarks", label: "备注", type: "textarea", width: "w-48" },
       {
         key: "data_source",

@@ -71,9 +71,9 @@ test('business reading observations deduplicate by object/state, retain origin a
   expect(fixture.getSession).not.toHaveBeenCalled();
   queue.setAuditSessionContext({ userId: 'other-user', authSessionId: 'other-session' });
   await pause();
-  const saved = await rows();
+  const saved = await rows() as Record<string,unknown>[];
   expect(saved).toHaveLength(5);
-  expect(saved.every((row: any) => row.origin_user_id === user && row.origin_auth_session_id === sessionId && row.request_source === 'frontend')).toBe(true);
+  expect(saved.every(row => row.origin_user_id === user && row.origin_auth_session_id === sessionId && row.request_source === 'frontend')).toBe(true);
   expect(saved).toEqual(expect.arrayContaining([expect.objectContaining({ target_table: 'buildings', target_id: 'building-a', target_name: '甲楼' })]));
 });
 
@@ -181,4 +181,147 @@ test('bounds top-level strings and never retains unknown caller properties',asyn
  const giant='x'.repeat(1000000);
  queue.logAuditEvent({action_type:'VIEW_BUILDING',details:{},target_name:giant,page_url:giant,module:giant,unexpected:giant} as Parameters<typeof queue.logAuditEvent>[0]);await pause();
  const stored=(await rows())[0] as Record<string,unknown>;expect(stored).not.toHaveProperty('unexpected');expect(JSON.stringify(stored).length).toBeLessThan(2000);
+});
+
+test('does not infer a server transaction from HTTP failures or a dropped connection', async () => {
+ const { reportSupabaseMutation } = await import('../auditMutationBridge');
+ for (const status of [403,409,0]) reportSupabaseMutation({
+   kind:'table',target:'buildings',operation:'UPDATE',method:'PATCH',status,occurredAt:new Date().toISOString(),
+ });
+ await pause();
+ const saved = await rows() as Array<{action_type:string;request_source:string; details:{outcome:string}}>;
+ expect(saved.map(event=>event.action_type).sort()).toEqual(['CLIENT_ACCESS_DENIED','CLIENT_MUTATION_FAILED','CLIENT_MUTATION_UNCONFIRMED']);
+ expect(saved.every(event => event.request_source === 'frontend' && event.details.outcome === 'observed')).toBe(true);
+});
+async function storeOldEvents(records: unknown[]) {
+  const db = await new Promise<IDBDatabase>((resolve,reject) => {
+    const request = indexedDB.open('colliers-audit-outbox-v1',1);
+    request.onupgradeneeded = () => request.result.createObjectStore('events', {keyPath:'event_id'});
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve,reject) => {
+      const tx = db.transaction('events','readwrite');
+      const store = tx.objectStore('events');
+      for (const record of records) store.put(record);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+const observed = (event_id: string) => ({
+  event_id, action_type:'VIEW_BUILDING', details:{count:1}, occurred_at:new Date().toISOString(),
+  origin_schema_version:2, origin_user_id:user, origin_auth_session_id:sessionId,
+});
+
+test('huge legacy fields cannot force an empty batch, busy loop or extra session refresh', async () => {
+  const giant = '旧'.repeat(42000);
+  await storeOldEvents(Array.from({length:20},(_,index) => ({
+    ...observed('old-' + index), unknown:giant, user_agent:giant, module:77, target_table:{}, page_url:giant,
+  })));
+  fixture.getSession.mockClear();
+  const sent: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (_url,init) => {
+    const raw = String(init?.body);
+    const events = JSON.parse(raw).events as Record<string,unknown>[];
+    expect(new TextEncoder().encode(raw).byteLength).toBeLessThanOrEqual(30 * 1024);
+    expect(events.length).toBeGreaterThan(0);
+    for (const row of events) {
+      expect(row).not.toHaveProperty('unknown');
+      expect(row).not.toHaveProperty('user_agent');
+      expect(row).not.toHaveProperty('module');
+      sent.push(String(row.event_id));
+    }
+    return Response.json({accepted_event_ids:sent});
+  });
+  await queue.flushAuditLogs();
+  await vi.waitFor(() => expect(sent).toHaveLength(20));
+  expect(new Set(sent).size).toBe(20);
+  await pause();
+  expect(fixture.getSession.mock.calls.length).toBeLessThanOrEqual(3);
+  expect(await rows()).toHaveLength(0);
+  expect(queue.getAuditQueueHealth()).toMatchObject({acknowledged:20,retries:0,malformed:0});
+});
+
+test('a full corrupt page cannot strand valid neighbours or spin on malformed IDs', async () => {
+  await storeOldEvents([
+    ...Array.from({length:19},(_,index) => ({...observed('broken-' + index),action_type:7})),
+    {...observed('number'), event_id:53},
+    {...observed('x'.repeat(101))}, {...observed('bad-value'),details:{invalid:BigInt(5)}},
+    observed('valid'),
+  ]);
+  fixture.getSession.mockClear();
+  await queue.flushAuditLogs();
+  await pause();
+  expect(fixture.getSession).not.toHaveBeenCalled();
+  expect(await rows()).toHaveLength(3);
+  expect(queue.getAuditQueueHealth()).toMatchObject({malformed:20,acknowledged:0});
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({accepted_event_ids:['valid']}));
+  await queue.flushAuditLogs();
+  expect(fixture.getSession).toHaveBeenCalledOnce();
+  expect(await rows()).toHaveLength(0);
+  expect(queue.getAuditQueueHealth()).toMatchObject({malformed:22,acknowledged:1,retries:0});
+});
+
+test('blocking the IndexedDB open cannot latch the flusher or read a business session', async () => {
+  fixture.getSession.mockClear();
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try {
+    const open = vi.spyOn(indexedDB,'open').mockReturnValue({} as IDBOpenDBRequest);
+    const first = queue.flushAuditLogs();
+    await vi.advanceTimersByTimeAsync(3000);
+    await first;
+    expect(open).toHaveBeenCalledOnce();
+    expect(fixture.getSession).not.toHaveBeenCalled();
+    expect(queue.getAuditQueueHealth()).toMatchObject({isFlushing:false,retries:1});
+  } finally { vi.useRealTimers(); }
+});
+
+test('a failed put keeps the record for recovery and never throws on the browser event loop', async () => {
+  const write = vi.spyOn(IDBObjectStore.prototype,'put').mockImplementationOnce(() => {
+    throw new DOMException('quota','QuotaExceededError');
+  });
+  queue.logAuditEvent({action_type:'VIEW_BUILDING',details:{count:1}});
+  await vi.waitFor(() => expect(queue.getAuditQueueHealth().storageFailures).toBeGreaterThan(0));
+  expect(queue.getAuditQueueHealth().buffered).toBe(1);
+  write.mockRestore();
+  await queue.flushAuditLogs();
+  expect(await rows()).toHaveLength(1);
+});
+
+test.each(['transport','body'])('a non-abortable %s cannot latch the queue or imply acknowledgement', async failure => {
+  await storeOldEvents([observed('retry')]);
+  const entered = Promise.withResolvers<void>();
+  const hang = () => { entered.resolve(); return new Promise<never>(() => {}); };
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    if (failure === 'transport') return hang();
+    const response = Response.json({});
+    vi.spyOn(response,'json').mockImplementation(hang);
+    return response;
+  });
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try {
+    const first = queue.flushAuditLogs();
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(10000);
+    await first;
+    expect(queue.getAuditQueueHealth()).toMatchObject({isFlushing:false,retries:1,acknowledged:0});
+    expect(await rows()).toHaveLength(1);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({accepted_event_ids:['retry']}));
+    await queue.flushAuditLogs();
+    expect(await rows()).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});
+
+test('revoked metadata and unavailable browser context do not escape old and new audit entrypoints', async () => {
+  const details = {get module():never {throw new Error('revoked');}};
+  const {AuditService} = await import('@/src/services/auditService');
+  expect(() => queue.logAction(undefined,'VIEW_BUILDING',details)).not.toThrow();
+  await expect(queue.logActionImmediate(undefined,'VIEW_BUILDING',details)).resolves.toBeUndefined();
+  expect(() => AuditService.audit('VIEW_BUILDING',details,{userId:user})).not.toThrow();
+  const client = vi.spyOn(navigator,'userAgent','get').mockImplementation(() => {throw new Error('blocked');});
+  expect(() => AuditService.pageView('/map')).not.toThrow();
+  expect(() => queue.logAction(undefined,'VIEW_BUILDING')).not.toThrow();
+  client.mockRestore();
 });

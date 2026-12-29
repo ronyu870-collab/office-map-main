@@ -17,7 +17,8 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
     [optionsMap],
   )
 
-  const [query, setQuery] = useState('')
+  const field = props.colDef?.field ?? ''
+  const [query, setQuery] = useState<string>(() => props.context?.draftQuery?.(field) ?? '')
   const [open, setOpen] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -33,18 +34,20 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
     : options
 
   const select = useCallback((val: string) => {
+    props.context?.saveQuery?.(field, '')
     onValueChange(val)
     setOpen(false)
     stopEditing()
-  }, [onValueChange, stopEditing])
+  }, [onValueChange, stopEditing, props.context, field])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
+      props.context?.saveQuery?.(field, '')
       stopEditing(true) // cancel
     } else if (e.key === 'Enter' && filtered.length === 1) {
       select(filtered[0].value)
     }
-  }, [stopEditing, filtered, select])
+  }, [stopEditing, filtered, select, props.context, field])
 
   const displayLabel = optionsMap[String(value ?? '')] ?? ''
 
@@ -59,11 +62,11 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
         type="text"
         value={open ? query : displayLabel}
         onChange={e => {
+          props.context?.saveQuery?.(field, e.target.value)
           setQuery(e.target.value)
           setOpen(true)
         }}
         onFocus={() => {
-          setQuery('')
           setOpen(true)
         }}
         placeholder="搜索..."

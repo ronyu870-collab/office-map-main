@@ -1,6 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { Button } from '@/src/components/ui'
 import { evaluatePermission } from '@/src/lib/permissions'
@@ -25,7 +30,7 @@ const choices = [
 const acceptedCoverTypes = ['image/jpeg', 'image/png', 'image/webp']
 
 type ReportContent = Pick<QuarterlyReportPublication, 'title' | 'subtitle' | 'executiveSummary' | 'commentaryMarkdown'>
-type CoverChange = { url: string } | { file: File; previewUrl?: string }
+type CoverChange = { url: string } | { upload: true }
 type Message = { text: string; error?: boolean }
 type ReportPatch = Partial<ReportContent> & {
   quarterKey: string
@@ -101,12 +106,43 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
   const fields = { ...base, ...edits }
   const contentDirty = Object.keys(edits).some(key => fields[key as keyof ReportContent] !== base[key as keyof ReportContent])
   const dirty = contentDirty || Boolean(coverChange)
-  const busy = Boolean(operation)
+  const [editContent, setEditContent] = useState(false)
+  const [editScope, setEditScope] = useState(false)
+  const [scopeRequest, setScopeRequest] = useState<QuarterlyReportVisibility>()
+  const [scopeIntent, setScopeIntent] = useState<QuarterlyReportVisibility>()
+  const [editedAt, setEditedAt] = useState('')
+  const draftValue = { edits, coverChange: coverChange ?? null, updatedAt: editedAt || report.updatedAt }
+  const content = useFileFormDraft({
+    form: formDraft('quarterlyPublish', report.quarterKey, report.id, 'content'), enabled: !disabled && (editContent || dirty),
+    value: draftValue, dirty,
+    onRecover: value => {
+      const change = value.coverChange
+      setEditedAt(value.updatedAt)
+      setEdits(Object.fromEntries(Object.entries(value.edits ?? {}).filter(([, entry]) => typeof entry === 'string')))
+      setCoverChange(change && 'upload' in change && change.upload ? { upload: true }
+        : change && 'url' in change && typeof change.url === 'string' ? { url: change.url } : undefined)
+      setCoverError(''); setContentMessage(undefined)
+    },
+  })
+  const scope = useFormDraft({
+    form: formDraft('quarterlyPublish', report.quarterKey, report.id, 'visibility'), enabled: !disabled && editScope,
+    value: { visibility: scopeIntent }, dirty: !!scopeIntent,
+    onRecover: value => { setScopeIntent(value.visibility); setScopeMessage(undefined) },
+  })
+  useDraftEntry('quarterlyPublish', target => {
+    if (disabled || target.parts[0] !== report.quarterKey || target.parts[1] !== report.id) return false
+    if (target.parts[2] === 'content') setEditContent(true)
+    else if (target.parts[2] === 'visibility') setEditScope(true)
+    else return false
+    return true
+  })
+  const stale = !!editedAt && editedAt !== report.updatedAt
+  const busy = Boolean(operation) || content.busy || scope.busy
   useGuard(dirty, busy)
 
   const externalCover = report.coverKind === 'external' ? (report.coverImageUrl ?? '') : ''
-  const file = coverChange && 'file' in coverChange ? coverChange.file : undefined
-  const uploadPreviewUrl = coverChange && 'file' in coverChange ? coverChange.previewUrl : undefined
+  const file = content.files[0]
+  const uploadPreviewUrl = useMemo(() => file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined, [file])
   useEffect(() => {
     if (uploadPreviewUrl) return () => URL.revokeObjectURL(uploadPreviewUrl)
   }, [uploadPreviewUrl])
@@ -115,13 +151,15 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
   const coverPresent = Boolean(file || coverInputUrl || (!coverChange && report.hasCover))
 
   function edit(field: keyof ReportContent, value: string) {
+    if (!editedAt) setEditedAt(report.updatedAt)
     setEdits(current => ({ ...current, [field]: value }))
     setContentMessage(undefined)
   }
 
   function changeCover(url: string) {
     if (fileInput.current) fileInput.current.value = ''
-    setCoverChange({ url })
+    if (!editedAt) setEditedAt(report.updatedAt)
+    content.setItems([]); setCoverChange({ url })
     setCoverError('')
     setContentMessage(undefined)
   }
@@ -133,15 +171,19 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
       setCoverError('请选择不超过 4 MB 的 JPG、PNG 或 WebP 图片。')
       return
     }
-    setCoverChange({ file, previewUrl: typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined })
+    try { content.setItems([draftOriginal(file)]) }
+    catch { setCoverError('请检查封面文件名和大小。'); return }
+    if (!editedAt) setEditedAt(report.updatedAt)
+    setCoverChange({ upload: true })
     setCoverError('')
     setContentMessage(undefined)
   }
 
   async function save(visibility?: QuarterlyReportVisibility) {
-    if (running.current || disabled) return
+    if (running.current || disabled || busy || (visibility ? scope.offered : content.offered || stale)) return
     const patch: ReportPatch = { quarterKey: report.quarterKey, updatedAt: report.updatedAt }
     if (visibility) {
+      setScopeIntent(visibility)
       patch.visibility = visibility
       setScopeMessage(undefined)
     } else {
@@ -165,7 +207,16 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
     running.current = true
     setOperation(visibility ? 'visibility' : 'content')
     try {
+      const revision = visibility ? await scope.prepare({ visibility }) : await content.prepare()
       const { publication } = await send(endpoint, body) as { publication: QuarterlyReportPublication }
+      if (visibility) {
+        await scope.complete(revision)
+        setScopeIntent(undefined)
+        if (editedAt && !stale) setEditedAt(publication.updatedAt)
+      } else {
+        await content.complete(revision)
+        setEditedAt('')
+      }
       await onSave(publication)
       if (visibility) {
         setScopeMessage({ text: visibility === 'draft' ? '季报已下架并转为草稿。' : '季报可见范围已更新。' })
@@ -186,6 +237,19 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
     }
   }
 
+  // Only an explicit click in this live editor can change visibility. The
+  // queued click is never serialised and cannot survive a reload or recovery.
+  const submitScope = useEffectEvent((visibility: QuarterlyReportVisibility) => {
+    setScopeRequest(undefined)
+    if (!scope.offered) void save(visibility)
+  })
+  useEffect(() => {
+    if (!scopeRequest || !editScope) return
+    let live = true
+    queueMicrotask(() => { if (live) submitScope(scopeRequest) })
+    return () => { live = false }
+  }, [scopeRequest, editScope])
+
   return <article className={s.editor}>
     <div className={s.editorHeader}>
       <h3>季报内容</h3>
@@ -194,7 +258,12 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
           预览季报 <ArrowUpRight size={16} aria-hidden="true" />
         </a>}
     </div>
-    <form onSubmit={event => { event.preventDefault(); void save() }}>
+    {!editContent && !dirty && !disabled && <button type="button" className={s.remove}
+      onClick={() => setEditContent(true)}>继续编辑季报草稿</button>}
+    <FormDraftPanel draft={content} />
+    {stale && <p role="alert">季报已更新，请核对恢复的内容。
+      <Button variant="secondary" onClick={() => setEditedAt(report.updatedAt)}>已核对最新季报</Button></p>}
+    <form onFocus={() => setEditContent(true)} onSubmit={event => { event.preventDefault(); void save() }}>
       <fieldset disabled={disabled || busy} className={s.fields}>
         <div className={s.textFields}>
           <label>标题<input required maxLength={reportTextLimits.title} value={fields.title} onChange={event => edit('title', event.target.value)} /></label>
@@ -216,7 +285,7 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
         </section>
       </fieldset>
       <div className={s.save}>
-        <Button type="submit" disabled={!dirty || !fields.title.trim() || disabled || busy}>
+        <Button type="submit" disabled={!dirty || !fields.title.trim() || disabled || busy || stale || content.offered || !!content.progress.missing}>
           {operation === 'content' ? '正在保存…' : '保存内容'}
         </Button>
         <Feedback message={contentMessage} />
@@ -228,10 +297,19 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
         {dirty ? <p>保存内容后可发布。</p> :
           report.visibility !== 'draft' ? <p>选择草稿即可下架。</p> : null}
       </div>
+      {!editScope && !disabled && <button type="button" className={s.remove}
+        onClick={() => setEditScope(true)}>找回上次选择的范围</button>}
+      <FormDraftPanel draft={scope} allowDialog={!content.showRecovery} />
+      {scopeIntent && !busy && <p>上次选择了“{choices.find(choice => choice.value === scopeIntent)?.label}”，尚未确认。请重新选择后应用。</p>}
       <div className={s.choices}>
         {choices.map(choice => <button key={choice.value} type="button" aria-pressed={report.visibility === choice.value}
-          disabled={disabled || busy || (dirty && choice.value !== 'draft')}
-          onClick={() => { if (choice.value !== report.visibility) void save(choice.value) }}>
+          disabled={disabled || busy || scope.offered || (dirty && choice.value !== 'draft')}
+          onFocus={() => setEditScope(true)}
+          onClick={() => {
+            if (choice.value === report.visibility) return
+            setEditScope(true)
+            setScopeRequest(choice.value)
+          }}>
           {choice.label}
         </button>)}
       </div>

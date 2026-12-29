@@ -4,18 +4,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { clearImpersonationCache } from '@/src/services/Auth';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { isAdminRole } from '@/src/utils/adminAccess';
+import { parseUserRole } from '@/src/types/auth';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { bindImpersonationView, readImpersonationView, type ImpersonationStoredState } from '@/src/services/impersonationState';
 
 const STORAGE_KEY = '__impersonation_state';
-
-interface ImpersonationStoredState {
-  targetUserId: string;
-  targetEmail: string;
-  targetDisplayName: string;
-  targetRole: string;
-  adminUserId: string;
-  adminEmail: string;
-  startedAt: number;
-}
 
 interface ImpersonationContextValue {
   isImpersonating: boolean;
@@ -46,23 +39,16 @@ export function useImpersonation() {
 }
 
 function getStoredState(): ImpersonationStoredState | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ImpersonationStoredState;
-    if (parsed.targetUserId && parsed.targetEmail) return parsed;
-    return null;
-  } catch {
-    return null;
-  }
+  return readImpersonationView(() => sessionStorage.getItem(STORAGE_KEY));
 }
 
 function setStoredState(state: ImpersonationStoredState | null) {
   if (typeof window === 'undefined') return false;
   try {
     if (state) {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const raw = JSON.stringify(state);
+      sessionStorage.setItem(STORAGE_KEY, raw);
+      if (sessionStorage.getItem(STORAGE_KEY) !== raw) return false;
     } else {
       sessionStorage.removeItem(STORAGE_KEY);
     }
@@ -84,6 +70,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   const [isStopping, setIsStopping] = useState(false);
   const stopPending = useRef(false);
   const { session, status } = useAppSession();
+  React.useLayoutEffect(() => bindImpersonationView(state), [state]);
 
   useEffect(() => {
     if (!state || status === 'loading') return;
@@ -136,7 +123,8 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     }
 
     const profile = await res.json();
-    if (profile.user_id !== userId || !profile.email) throw new Error('返回的模拟用户信息不完整');
+    if (profile?.user_id !== userId || !/^[a-z0-9_-]{1,100}$/i.test(userId) ||
+      typeof profile.email !== 'string' || !profile.email.trim()) throw new Error('返回的模拟用户信息不完整');
 
     async function assertCurrentCredential() {
       const current = await getCredential();
@@ -147,7 +135,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     }
 
     await assertCurrentCredential();
-    const audit = await fetch('/api/admin/impersonate', {
+    const post = (auditSignal: AbortSignal) => fetch('/api/admin/impersonate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -158,25 +146,34 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
         target_user_id: profile.user_id,
         target_email: profile.email,
       }),
-      signal,
+      signal: auditSignal,
     });
-    if (!audit.ok) {
-      const body = audit.status === 403 ? await audit.json().catch(() => ({})) : {};
-      throw new Error(typeof body.error === 'string' ? body.error : '无法记录模拟操作，请重试');
-    }
+    // Include the response body. A gateway can return a login document or a
+    // truncated success response even when the HTTP status is 200.
+    await withRequestTimeout(8_000, signal, async auditSignal => {
+      const audit = await post(auditSignal);
+      const body = audit.ok || audit.status === 403 ? await audit.json().catch(() => null) : null;
+      if (!audit.ok || body?.success !== true) {
+        throw new Error(audit.status === 403 && typeof body?.error === 'string' ? body.error : '无法记录模拟操作，请重试');
+      }
+    }, '无法确认模拟操作，请稍后重试。');
+    signal.throwIfAborted();
     await assertCurrentCredential();
 
     const stored: ImpersonationStoredState = {
       targetUserId: profile.user_id,
       targetEmail: profile.email,
-      targetDisplayName: profile.displayName,
-      targetRole: profile.role,
+      targetDisplayName: (typeof profile.displayName === 'string' && profile.displayName.trim()) || profile.email.split('@')[0],
+      targetRole: parseUserRole(profile.role) ?? 'viewer',
       adminUserId: credential.user.id,
       adminEmail: credential.user.email ?? '',
       startedAt: Date.now(),
     };
     clearImpersonationCache();
-    if (!setStoredState(stored)) throw new Error('浏览器无法保存模拟状态，请允许此网站使用会话存储后重试');
+    if (!setStoredState(stored)) {
+      setStoredState(null);
+      throw new Error('浏览器无法保存模拟状态，请允许此网站使用会话存储后重试');
+    }
     setState(stored);
     window.location.href = `/?impersonate=${encodeURIComponent(userId)}`;
   }, []);

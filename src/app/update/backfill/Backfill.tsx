@@ -1,7 +1,15 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import * as React from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight, FileDown, FileUp, FolderClock, PencilLine, RotateCcw } from 'lucide-react';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { useDraftOwner } from '@/src/hooks/useCloudDraft';
+import { confirmWorkbookExit, isWorkbookSource, useDraftWorkbook, useWorkbookAccount, workbookSource, type WorkbookSource } from '@/src/hooks/useDraftWorkbook';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { containsForm } from '@/src/lib/drafts/form';
+import type { DraftFile } from '@/src/lib/drafts/types';
 import { supabase } from '@/src/services/supabaseClient';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import { quarterlyPresentation } from '../quarterlyPresentation';
@@ -23,11 +31,12 @@ import {
   type Building,
   type Drafts,
   type EditableField,
+  type Field,
   type Grade,
   type Period,
 } from './model';
 import { Comparison, comparisonLabels, type Comparisons } from './Comparison';
-import { draftQueue, reconcile, type CloudSnapshot, type CloudState } from './cloud';
+import { draftQueue, readableBackfill, reconcile, type CloudSnapshot, type CloudState } from './cloud';
 import { ProgressView, type Progress } from './Progress';
 import s from './backfill.module.css';
 
@@ -43,11 +52,36 @@ type HistoryEntry = {
 type Snapshot = CloudSnapshot & { progress?: Progress; actor: string; rows: Building[]; history?: HistoryEntry[]; comparisons?: Record<string, Comparisons> };
 type Attempt = { revision?: number; key: string; rows: ReturnType<typeof changes>; reason: string };
 
+// Only an exact copy of the current, validated batch may resume a previous
+// request. Keep unrelated usable cells even when the attempt itself is damaged.
+function pendingAttempt(value: Attempt | null | undefined, rows: Building[], drafts: Drafts, admin: boolean) {
+  if (!value || !Array.isArray(value.rows) || !value.rows.length || typeof value.reason !== 'string'
+    || typeof value.key !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.key)
+    || (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || value.revision < 0))) return;
+  try {
+    const requested = changes(rows, drafts, admin);
+    if (containsForm({ form: { rows: value.rows } }, { rows: requested })) return { ...value, rows: requested };
+  } catch { /* edit the usable fields before constructing a fresh command */ }
+}
+
+type PasteSource = { text: string; startId: string; field: Field; projectKeys: string[] };
+type ProtectedBackfill = {
+  drafts: Drafts; reason: string; request: Attempt | null; source: WorkbookSource | null;
+  pasted: PasteSource | null; reviewing: boolean; category: Grade; changedRows: Drafts;
+};
+
 // Keep the current-quarter workspace mounted, including its draft stores,
 // toolbar state and scroll position. Fetch history only on explicit entry.
 export function PreviousQuarterButton({ active, grade, account, onSubmitted }: Props) {
   const ref = React.useRef<HTMLDialogElement>(null);
   const [open, setOpen] = React.useState(false);
+  useDraftEntry('backfill', target => {
+    const previous = prev(active);
+    if (target.draft_id !== formDraft('backfill', previous.year, 'Q' + previous.quarter).draftId || !ref.current) return false;
+    if (!ref.current.open) ref.current.showModal();
+    setOpen(true);
+    return true;
+  });
   return (
     <>
       <button
@@ -84,9 +118,22 @@ export function PreviousQuarterButton({ active, grade, account, onSubmitted }: P
   );
 }
 
-export function Backfill({ active, grade, account, onReturn, onSubmitted }: Props) {
+export function Backfill(props: Props) {
+  const owner = useWorkbookAccount(props.account);
+  const key = JSON.stringify([owner, props.account, props.active.year, props.active.quarter, !!props.onReturn]);
+  return <ScopedBackfill key={key} {...props} />;
+}
+
+function ScopedBackfill({ active, grade, account, onReturn, onSubmitted }: Props) {
   const admin = !onReturn;
   const [period, setPeriod] = React.useState(() => prev(active));
+  useDraftEntry('adminBackfill', target => {
+    const year = Number(target.parts[0]), quarter = Number(target.parts[1]?.slice(1));
+    if (!admin || !Number.isInteger(year) || year < 2000 || !/^Q[1-4]$/.test(target.parts[1]) ||
+      year * 4 + quarter >= active.year * 4 + active.quarter) return false;
+    setPeriod({ year, quarter });
+    return true;
+  });
   const name = periodName(period);
   const [retry, setRetry] = React.useState(0);
   const [snapshot, setSnapshot] = React.useState<Snapshot>();
@@ -97,6 +144,12 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
   const [drafts, setDrafts] = React.useState<Drafts>({});
   const [attempt, setAttempt] = React.useState<Attempt>();
   const [review, setReview] = React.useState(false);
+  const [touched, setTouched] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const [pasted, setPasted] = React.useState<PasteSource | null>(null);
+  const [source, setSource] = React.useState<WorkbookSource | null>(null);
+  const [originalFile, setOriginalFile] = React.useState<File | null>(null);
+  const [changedRows, setChangedRows] = React.useState<Drafts>({});
   const [reason, setReason] = React.useState('');
   const [edit, setEdit] = React.useState<string[]>([]);
   const [category, setCategory] = React.useState<Grade>(grade ?? 'GradeA');
@@ -118,7 +171,7 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
   const inFlight = React.useRef(false);
   const justSubmitted = React.useRef(false);
   const categoryRef = React.useRef(category);
-  categoryRef.current = category;
+  React.useLayoutEffect(() => { categoryRef.current = category; }, [category]);
   const args = { p_year: period.year, p_quarter: period.quarter, p_admin: admin };
   const storagePrefix = ['quarter-backfill', admin ? 'admin' : 'self', name, ''].join(':');
   const storageKey = snapshot && storagePrefix + snapshot.actor;
@@ -141,8 +194,8 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
       if (signal.aborted) return;
       if (error || !data?.actor || !Array.isArray(data.rows) || (account && data.actor !== account)) throw Error();
       const key = storagePrefix + data.actor;
-      const remote = (data.drafts ?? {}) as Drafts;
-      const enabled = Number.isInteger(data.revision);
+      const remote = readableBackfill(data.drafts);
+      const enabled = Number.isSafeInteger(data.revision) && data.revision >= 0;
       let stored: { drafts?: Drafts; attempt?: Attempt; revision?: number; conflict?: boolean } = {};
       setAttempt(undefined);
       setReview(false);
@@ -152,10 +205,12 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
       } catch {
         setStorageError(true);
       }
-      const local = stored.drafts;
+      const cleaned = readableBackfill(stored.drafts);
+      const local = Object.keys(cleaned).length || (stored.drafts && !Array.isArray(stored.drafts)
+        && typeof stored.drafts === 'object' && !Object.keys(stored.drafts).length) ? cleaned : undefined;
       const { valid, stale } = reconcile(data.rows, local ?? remote);
-      const pending = stored.attempt;
-      const retrying = pending && !stale && pending.rows.every((x) => valid[x.id]);
+      const pending = !stale ? pendingAttempt(stored.attempt, data.rows, valid, admin) : undefined;
+      const retrying = !!pending;
       if (retrying) {
         setAttempt(pending);
         setReason(pending.reason);
@@ -182,7 +237,8 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
         });
         cloud.current = queue;
         if (!retrying && (local || stale)) {
-          const changedElsewhere = !!local && (!!stored.conflict || (stored.revision ?? 0) !== data.revision);
+          const changedElsewhere = !!local && (stored.conflict === true ||
+            (Number.isSafeInteger(stored.revision) ? stored.revision !== data.revision : !!Object.keys(remote).length));
           // A response may have been lost after a successful save or submit.
           const keys = Array.from(new Set([...Object.keys(valid), ...Object.keys(remote), 'version', 'patch', ...editableFields]));
           const same = JSON.stringify(valid, keys) === JSON.stringify(remote, keys);
@@ -247,6 +303,7 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
     setDrafts(next);
     setAttempt(pending);
     if (!storageKey) return;
+    if (changed) setTouched(true);
     if (changed && !pending) cloud.current?.queue(next);
     try {
       if (Object.keys(next).length || (changed && cloud.current)) {
@@ -301,21 +358,80 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
     drafts[b.id].patch.total !== undefined ||
     fields.some((k) => drafts[b.id].patch[k] !== undefined && b.values[k] != null),
   );
+  const actor = useDraftOwner(!!snapshot);
+  const stateFor = (request = attempt): ProtectedBackfill => ({
+    drafts, reason, request: request ?? null, source, pasted, reviewing: review, category, changedRows,
+  });
+  const backup = useFormDraft<ProtectedBackfill>({
+    form: formDraft(admin ? 'adminBackfill' : 'backfill', period.year, 'Q' + period.quarter),
+    enabled: !!actor && actor === snapshot?.actor && (!account || account === actor),
+    value: sending || !snapshot ? undefined : stateFor(),
+    dirty: touched || !!attempt, matchLoaded: !touched,
+    onRecover: saved => {
+      if (sync === 'conflict' || busy || !snapshot) throw Error('请先处理已有版本。');
+      const restored = readableBackfill(saved.drafts);
+      if ((saved.reason != null && typeof saved.reason !== 'string')
+        || (saved.pasted && (typeof saved.pasted.text !== 'string' || !fields.includes(saved.pasted.field)
+          || !Array.isArray(saved.pasted.projectKeys) || !saved.pasted.projectKeys.every(key => typeof key === 'string')))
+        || (Object.keys(saved.drafts ?? {}).length && !Object.keys(restored).length)) throw Error('补录草稿格式异常。');
+      const { valid, stale } = reconcile(rows, restored);
+      const changed = readableBackfill(saved.changedRows);
+      if (stale) for (const [id, entry] of Object.entries(restored)) {
+        if (valid[id]?.version !== entry.version) changed[id] = entry;
+      }
+      // Never replay a cached request against other rows. A lost receipt
+      // keeps its original request ID, version and validated immutable body.
+      const pending = !stale ? pendingAttempt(saved.request, rows, valid, admin) : undefined;
+      if (attempt && attempt.key !== pending?.key) throw Error('请先确认上次提交结果。');
+      setChangedRows(changed);
+      setReason(saved.reason ?? '');
+      setSource(isWorkbookSource(saved.source) ? saved.source : null);
+      setOriginalFile(null);
+      setPasted(saved.pasted ?? null);
+      if (Object.hasOwn(categories, saved.category)) setCategory(saved.category);
+      setReview(!!pending || (!!saved.reviewing && !stale && !!Object.keys(valid).length));
+      setStatus('all');
+      setEdit(admin ? Object.keys(valid) : []);
+      setMessage(stale ? '部分楼宇已变化，原值已保留，请核对后重新填写。' : '');
+      persist(valid, pending);
+    },
+  });
+  const onUploaded = React.useCallback((attachment: DraftFile) =>
+    setSource(previous => previous ? { ...previous, attachment } : null), []);
+  const workbook = useDraftWorkbook(backup.cloud, source, originalFile, onUploaded, snapshot?.actor ?? account);
+  function clearSource() {
+    setSource(null); setOriginalFile(null); setPasted(null); setTouched(false); setChangedRows({});
+  }
   const failure = (e: unknown) => setMessage(e instanceof Error ? e.message : '请检查数据。');
   function apply(result: ReturnType<typeof paste>) {
     persist(result.drafts);
     setStatus('missing');
     setMessage('已填入 ' + result.count + ' 项草稿，已有值未覆盖。');
   }
-  async function excel(input?: File) {
+  async function excel(input?: File, reusing = false) {
     if (locked) return;
     setBusy(true);
     setMessage('');
     try {
       const { buildWorkbook, importBook } = await import('./workbook');
+      if (reusing) input = await workbook.load();
       if (input) {
         if (input.size > 10_000_000) throw Error('请分批导入 10 MB 以内的清单。');
-        apply(await importBook(await input.arrayBuffer(), filtered, name, drafts));
+        // Keep a verified page owner’s original in memory until the shared
+        // session binds. The draft hook independently authorizes any upload.
+        let meta: WorkbookSource | null = null;
+        if (!reusing && snapshot?.actor) {
+          try { meta = workbookSource(input); }
+          catch (cause) { if (backup.cloud.identity) throw cause; }
+        }
+        const parsed = await importBook(await input.arrayBuffer(), filtered, name, drafts);
+        if (!workbook.current()) return;
+        if (meta) {
+          setSource(meta);
+          setOriginalFile(input);
+          setTouched(true);
+        }
+        apply(parsed);
       } else {
         const { downloadWorkbook } = await import('@/src/lib/excel');
         const book = buildWorkbook(gaps, name);
@@ -324,11 +440,11 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
           'quarterly_backfill_' + period.year + 'Q' + period.quarter,
           gaps.length,
         );
-        await downloadWorkbook(book, name + ' 缺失清单.xlsx');
+        if (workbook.current()) await downloadWorkbook(book, name + ' 缺失清单.xlsx');
       }
     } catch (e) {
       setMessage(
-        input
+        input || reusing
           ? '导入未完成。' +
               (e instanceof Error && /[\u4e00-\u9fa5]/.test(e.message) ? e.message : '请使用导出的 Excel 清单。')
           : '导出未完成，请检查权限后重试。',
@@ -348,13 +464,21 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
   }
   async function submit() {
     if (inFlight.current || !snapshot || !dirty.length) return;
+    if (workbook.rejected || backup.offered || backup.busy || sync === 'conflict') return;
     inFlight.current = true;
+    setSending(true);
     setBusy(true);
     setMessage('');
     try {
-      if (!attempt && cloud.current && !(await cloud.current.flush())) {
-        setReview(false);
-        return;
+      if (!attempt && cloud.current) {
+        await cloud.current.flush();
+        if (!workbook.current()) return;
+        // The official RPC checks both row snapshots and the last known
+        // revision. A failed backup alone cannot veto a legitimate write.
+        if (cloud.current.conflicted()) {
+          setReview(false);
+          return;
+        }
       }
       const pending = attempt ?? {
         revision: cloud.current?.revision(),
@@ -362,6 +486,8 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
         rows: changes(rows, drafts, admin),
         reason: correction ? reason.trim() : '',
       };
+      const revision = backup.cloud.identity ? await backup.prepare(stateFor(pending)) : null;
+      workbook.assertAllowed();
       persist(drafts, pending);
       const payload = {
         ...args,
@@ -373,6 +499,14 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
       const { data, error } = pending.revision === undefined
         ? await supabase.rpc('submit_quarterly_backfill_v1', payload)
         : await supabase.rpc('submit_quarterly_backfill_v2', { ...payload, p_revision: pending.revision });
+      if (!workbook.current()) return;
+      if (error?.message?.includes('BACKFILL_DRAFT_CONFLICT')) {
+        persist(drafts, undefined, false);
+        cloud.current?.queue(drafts, true);
+        setReview(false);
+        setMessage('云端草稿版本已变化，已保留本次输入。请核对后再提交。');
+        return;
+      }
       if (error?.message?.includes('BACKFILL_METRIC_CONFLICT') || error?.code === '23514') {
         persist(drafts, undefined, false);
         setReview(false);
@@ -395,6 +529,10 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
         return;
       }
       if (error || data?.request !== pending.key || data?.count !== pending.rows.length) throw Error();
+      cloud.current?.stop();
+      await backup.complete(revision).catch(() => false);
+      if (!workbook.current()) return;
+      clearSource();
       persist({}, undefined, false);
       setEdit([]);
       setReview(false);
@@ -404,18 +542,31 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
       justSubmitted.current = true;
       onSubmitted?.();
       invalidate();
-    } catch {
-      setMessage('尚未收到提交确认。请重试确认，同一笔补录不会重复提交。');
+    } catch (cause) {
+      setMessage(cause instanceof Error && /草稿|核对当前账号|编辑已切换/.test(cause.message)
+        ? cause.message : '尚未收到提交确认。请重试确认，同一笔补录不会重复提交。');
     } finally {
       inFlight.current = false;
+      setSending(false);
       setBusy(false);
     }
   }
   const leave = async () => {
     if (busy) return;
+    if (backup.cloud.identity) {
+      try { await workbook.waitLocal(backup.waitLocal); }
+      catch {
+        if (!workbook.current()) return;
+        if (confirmWorkbookExit()) onReturn?.();
+        else setMessage('未能在本机保存，请保留补录页面并重试。');
+        return;
+      }
+    }
+    if (!workbook.current()) return;
     if (cloud.current?.dirty()) {
       setBusy(true);
       const ok = await cloud.current.flush();
+      if (!workbook.current()) return;
       setBusy(false);
       if (!ok && !window.confirm('草稿还未保存到云端，确定离开？')) return;
     }
@@ -453,6 +604,7 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
               onChange={(e) => {
                 if (storageError && dirty.length && !window.confirm('当前草稿无法暂存，确定切换季度？')) return;
                 const [year, quarter] = e.target.value.split(' Q').map(Number);
+                clearSource();
                 setPeriod({ year, quarter });
                 setShowHistory(false);
                 setRecords(false);
@@ -529,6 +681,21 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
           </div>
         )}
       </div>
+      {!records && !progress && <FormDraftPanel draft={backup} allowDialog={!busy && sync !== 'conflict'}>
+        {workbook.notice && <span role="status">{workbook.notice}</span>}
+        {workbook.pending && (workbook.failed
+          ? <button type="button" onClick={workbook.retry}>重试上传原件</button>
+          : !workbook.notice && <span role="status">正在同步原件…</span>)}
+        {source && !review && <button type="button" disabled={locked}
+          onClick={() => void excel(undefined, true)}>用原件补齐空格</button>}
+        {pasted && <details><summary>上次粘贴内容</summary>
+          <textarea aria-label="上次粘贴原文" rows={4} readOnly value={pasted.text} /></details>}
+        {!!Object.keys(changedRows).length && <details><summary>核对已变化楼宇的原草稿</summary>
+          {Object.entries(changedRows).map(([id, entry]) => <p key={id}>
+            {rows.find(item => item.id === id)?.name ?? '已移出本季度'}　
+            {editableFields.filter(k => entry.patch[k] !== undefined).map(k => labels[k] + ' ' + entry.patch[k]).join('、')}
+          </p>)}</details>}
+      </FormDraftPanel>}
       {progress && admin && snapshot.progress ? (
         <ProgressView rows={rows} progress={snapshot.progress} refresh={invalidate} />
       ) : records ? (
@@ -631,7 +798,7 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
                   maxLength={300}
                   aria-label="修改原因"
                   placeholder="更正已有数据，请填写原因"
-                  onChange={(e) => setReason(e.target.value)}
+                  onChange={(e) => { setReason(e.target.value); setTouched(true); }}
                 />
               )}
               {attempt && <span>正在核对提交结果</span>}
@@ -741,6 +908,8 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
                                   return;
                                 }
                                 try {
+                                  setPasted({ text, field: k, startId: b.id, projectKeys: display.map(item => item.id) });
+                                  setTouched(true);
                                   apply(paste(display, index, k, text, drafts));
                                 } catch (cause) {
                                   failure(cause);
@@ -839,7 +1008,8 @@ export function Backfill({ active, grade, account, onReturn, onSubmitted }: Prop
               )}
               <button
                 className={s.primary}
-                disabled={busy || sync === 'conflict' || !dirty.length || (review && correction && !reason.trim())}
+                disabled={busy || sync === 'conflict' || !dirty.length || backup.offered || backup.busy ||
+                  workbook.rejected || (review && correction && !reason.trim())}
                 onClick={() => (review ? void submit() : prepare())}
               >
                 {busy ? '处理中…' : attempt ? '重试确认' : review ? '确认提交' : '核对补录'}

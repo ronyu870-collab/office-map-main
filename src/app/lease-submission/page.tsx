@@ -1,5 +1,10 @@
 'use client';
+import { formatLeaseStartMonth } from './leaseEntryModel';
 
+import { useDraftTarget } from '@/src/hooks/useDraftTarget';
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
 import { LeaseExpiryLink } from '@/src/components/lease/LeaseExpiryLink';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import * as React from 'react';
@@ -138,7 +143,7 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-[13px]">
             <thead className="bg-slate-50/90 text-xs text-slate-500">
-              <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
+              <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','起租时间','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
               <tr key={item.id ?? index} className="border-b border-slate-100 last:border-0 transition-colors hover:bg-slate-50/70">
@@ -148,6 +153,7 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
                 <td className="px-3 py-2.5 text-right tabular-nums font-medium text-[#003e7e]">{formatLeaseRent(item.effective_rent)}</td>
                 <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '-'}</td>
                 <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '-'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-600">{formatLeaseStartMonth(item.lease_start_month, item.is_lease_start_unknown)}</td>
                 <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '-'}</td>
                 <td className="px-3 py-2.5 text-center">
                   {canWrite ? (
@@ -197,6 +203,19 @@ export default function LeaseSubmissionPage() {
   const { isImpersonating, targetUserId } = useImpersonation();
   const [buildingSelection, setBuildingSelection] = React.useState<{ record: LeaseTransaction; trigger: HTMLButtonElement } | null>(null);
   const canWrite = canWriteBusinessData(userRole) && !isImpersonating && !targetUserId;
+
+  const targetDraft = useDraftTarget();
+  const transferDraft = useFormDraft({
+    form: formDraft('leaseTransfer', transferringRecord?.id ?? 'none'),
+    enabled: canWrite && !!transferringRecord,
+    value: { recipient: selectedBrokerId }, dirty: !!selectedBrokerId && !transferPending,
+    paused: !!transferPending || !brokers.length,
+    onRecover: item => {
+      if (!brokers.some(broker => broker.user_id === item.recipient)) throw Error('接收人已不可用，请重新选择。');
+      setSelectedBrokerId(item.recipient);
+      setTransferError(null);
+    },
+  });
 
   const syncPendingTransfers = React.useCallback((uid: string) => {
     try {
@@ -276,11 +295,13 @@ export default function LeaseSubmissionPage() {
   const [resumeAttempt, retryResume] = React.useReducer((count: number) => count + 1, 0);
   React.useEffect(() => {
     if (!ready || !userId || !canWrite || showForm || resumed.current === userId) return;
+    if (targetDraft?.form === 'leaseTransfer') return;
     const target = getLeaseResume(userId);
     if (!target) return;
-    const record = target === 'create' ? null : submissions?.find(item => item.id === target)
+    const creating = target === 'create' || /^new:[0-9a-f-]{36}$/i.test(target);
+    const record = creating ? null : submissions?.find(item => item.id === target)
       ?? (isUserAdmin(userRole) ? teamSubmissions.find(item => item.id === target) : null);
-    if (target === 'create' || record) {
+    if (creating || record) {
       let active = true;
       queueMicrotask(() => {
         if (!active) return;
@@ -302,7 +323,7 @@ export default function LeaseSubmissionPage() {
       if (!controller.signal.aborted) setResumeError('暂时无法恢复上次编辑的成交记录。');
     });
     return () => controller.abort();
-  }, [ready, userId, userRole, canWrite, showForm, submissions, submissionsPending, teamSubmissions, teamLoading, teamError, resumeAttempt]);
+  }, [ready, userId, userRole, canWrite, showForm, submissions, submissionsPending, teamSubmissions, teamLoading, teamError, resumeAttempt, targetDraft]);
 
   const refreshData = React.useCallback(async () => {
     if (!userId) return;
@@ -341,6 +362,22 @@ export default function LeaseSubmissionPage() {
     }
   };
 
+  const resumeTransfer = React.useEffectEvent(openTransfer);
+  React.useEffect(() => {
+    if (!ready || targetDraft?.form !== 'leaseTransfer' || targetDraft.owner_id !== userId || !canWrite ||
+        resumed.current === userId || transferringRecord || showForm || !submissions || submissionsPending) return;
+    const id = targetDraft.parts[0];
+    const controller = new AbortController();
+    const found = submissions.find(row => row.id === id);
+    void (found ? Promise.resolve(found) : readOwnLeaseForRecovery(userId, id, controller.signal)).then(record => {
+      if (controller.signal.aborted) return;
+      resumed.current = userId;
+      if (record) void resumeTransfer(record);
+      else setResumeError('原成交已不在可转交范围。');
+    }).catch(() => { if (!controller.signal.aborted) setResumeError('暂时无法读取原成交。'); });
+    return () => controller.abort();
+  }, [ready, userId, targetDraft, canWrite, transferringRecord, showForm, submissions, submissionsPending, resumeAttempt]);
+
   const reopenPendingTransfer = (pending: PendingLeaseTransfer) => {
     if (!canWrite || transferBusyRef.current) return;
     transferDialogRef.current += 1;
@@ -369,9 +406,20 @@ export default function LeaseSubmissionPage() {
     setTransferring(true);
     setTransferError(null);
     try {
-      const pending = transferPending ?? prepareLeaseTransfer(actor, transferringRecord, selectedBrokerId);
+      const revision = !transferPending ? await transferDraft.prepare({ recipient: selectedBrokerId }) : null;
+      if (activeUserRef.current !== actor) return;
+      const pending = transferPending ?? (revision
+        ? prepareLeaseTransfer(actor, transferringRecord, selectedBrokerId, { id: revision.id, version: revision.version })
+        : prepareLeaseTransfer(actor, transferringRecord, selectedBrokerId));
       setTransferPending(pending);
       const receipt = await submitLeaseTransfer(pending);
+      if (activeUserRef.current !== actor) return;
+      if (pending.draft && transferDraft.cloud.identity?.owner_id === actor &&
+        transferDraft.cloud.identity.draft_id === formDraft('leaseTransfer', receipt.submissionId).draftId) {
+        // finish() checks the durable local queue, document ID and version.
+        // A lost reply can be reconciled without archiving a later edit.
+        await transferDraft.cloud.finish?.(pending.draft);
+      }
       if (activeUserRef.current !== actor) return;
       setTransferringRecord(null);
       setTransferPending(null);
@@ -527,6 +575,7 @@ export default function LeaseSubmissionPage() {
               <div className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] text-slate-600"><div className="font-semibold text-slate-900">{transferringRecord.company || '待确认成交记录'}</div><div className="mt-1 flex items-center gap-1"><Building2 size={11} /> {transferringRecord.new_building || '-'} · {transferringRecord.area_sqm?.toLocaleString('zh-CN') || '-'} ㎡</div></div>
               {transferPending?.state === 'unknown' && <div className="mb-3"><ValidationMessage severity="warning">原转交结果尚未确认，接收人已锁定。请确认原操作后再进行新的转交。</ValidationMessage></div>}
               {transferError && <div className="mb-3"><ValidationMessage severity="error">{transferError}</ValidationMessage></div>}
+              {!transferPending && <FormDraftPanel draft={transferDraft} />}
               <label htmlFor="transfer-target" className="mb-1 block text-[13px] font-medium text-slate-600">选择接收人</label>
               <select id="transfer-target" value={selectedBrokerId} disabled={transferring || Boolean(transferPending)} onChange={(event) => setSelectedBrokerId(event.target.value)} className="min-h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs outline-none focus:border-[#003e7e]"><option value="">请选择…</option>{transferPending && !brokers.some((broker) => broker.user_id === transferPending.targetUserId) && <option value={transferPending.targetUserId}>原操作接收人（待确认）</option>}{brokers.map((broker) => <option key={broker.user_id} value={broker.user_id}>{broker.name}</option>)}</select>
         </Dialog>

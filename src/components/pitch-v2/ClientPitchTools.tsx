@@ -1,6 +1,10 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { forgetTourDraft, localTourExpiry, readTourDraft, rememberTourAttempt, storeTourDraft, tourAttemptKey, TOUR_DRAFT_LIFETIME, tourFields } from './localTourDraft';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { calculateClientTrial, contiguousClientFloors, trialLimits, type ClientFloors, type CostInteraction } from '@/src/lib/pitch-v2/client-interactions';
 import { tourRequestSchema, tourSlotLabels, tourSlots } from '@/src/lib/pitch-v2/client-share';
 import { chartNumber, layoutChartGraphic, signedChartNumber } from '@/src/lib/pitch-v2/commercial-graphics';
@@ -13,11 +17,23 @@ import styles from './presentation.module.css';
 type Page = PresentationDeck['slides'][number];
 type Trial = { areaSqm: number; freeMonths: number };
 
-export function ClientTrialControls({ model, trial, onChange, language }: {
-  model: CostInteraction; trial?: Trial; onChange: (value?: Trial) => void; language?: PitchLanguage;
+export function ClientTrialControls({ model, trial, onChange, language, trialScope }: {
+  trialScope?: string; model: CostInteraction; trial?: Trial; onChange: (value?: Trial) => void; language?: PitchLanguage;
 }) {
   const limits = trialLimits(model);
   const selection = trial ?? { areaSqm: limits.areaSqm, freeMonths: limits.freeMonths };
+  const [editing, setEditing] = useState(false);
+  const draft = useFormDraft({
+    form: formDraft('pitchCalculator', trialScope ?? 'preview'), enabled: !!trialScope && editing,
+    value: selection, dirty: !!trial, matchLoaded: true,
+    onRecover: ({ areaSqm, freeMonths }) => {
+      if (!(areaSqm >= limits.minArea && areaSqm <= limits.maxArea &&
+        freeMonths >= limits.freeMonths + limits.minFreeDelta && freeMonths <= limits.freeMonths + limits.maxFreeDelta)) {
+        throw new Error('试算范围已更新，请重新填写。');
+      }
+      onChange({ areaSqm, freeMonths });
+    },
+  });
   const freeOffset = limits.relativeFreeMonths ? limits.freeMonths : 0;
   const freeValue = selection.freeMonths - freeOffset;
   const freeMin = limits.freeMonths + limits.minFreeDelta - freeOffset;
@@ -25,7 +41,7 @@ export function ClientTrialControls({ model, trial, onChange, language }: {
   const freeLabel = limits.relativeFreeMonths ? pitchCopy(language, '免租增减', 'Rent-free adjustment') : pitchCopy(language, '免租月数', 'Rent-free months');
   const freeAmount = (limits.relativeFreeMonths ? signedChartNumber(freeValue) : chartNumber(freeValue)) + (language === 'en' ? ' mo' : ' 个月');
   const changed = selection.areaSqm !== limits.areaSqm || selection.freeMonths !== limits.freeMonths;
-  return <div className={styles.trialBar} role="group" aria-label={pitchCopy(language, '现场试算', 'Cost calculator')}>
+  return <><div className={styles.trialBar} onFocus={() => setEditing(true)} onChange={() => setEditing(true)} role="group" aria-label={pitchCopy(language, '现场试算', 'Cost calculator')}>
     <label><span>{pitchCopy(language, '面积', 'Area')} <output>{chartNumber(selection.areaSqm)} ㎡</output></span>
       <input type="range" aria-label={pitchCopy(language, '面积', 'Area')} min={limits.minArea} max={limits.maxArea} step="any"
         value={selection.areaSqm} onChange={event => onChange({ ...selection, areaSqm: Math.round(event.target.valueAsNumber * 100) / 100 })} />
@@ -38,7 +54,7 @@ export function ClientTrialControls({ model, trial, onChange, language }: {
         }} />
     </label>
     {changed && <button type="button" onClick={() => onChange()}>{pitchCopy(language, '恢复原方案', 'Restore original')}</button>}
-  </div>;
+  </div><FormDraftPanel draft={draft} /></>;
 }
 
 export function clientTrialPage(page: Page, model: CostInteraction, trial: Trial | undefined, language?: PitchLanguage): Page {
@@ -176,6 +192,94 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
   const pending = useRef(false);
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
 
+  const element = useRef<HTMLFormElement>(null);
+  const [until, setUntil] = useState(0);
+  const [retryUntil, setRetryUntil] = useState(0);
+  const [feedback, setFeedback] = useState('');
+  const generation = useRef(0);
+  const restoring = useRef<Promise<void> | undefined>(undefined);
+  const submission = useRef<AbortController | undefined>(undefined);
+
+  const clearAttempts = useCallback((cache: Map<string, string>, unmounting = false) => {
+    generation.current++;
+    cache.clear();
+    restoring.current = undefined;
+    if (!unmounting) setRetryUntil(0);
+  }, []);
+
+  useEffect(() => {
+    const cache = attempts.current;
+    return () => {
+      clearAttempts(cache, true);
+      submission.current?.abort();
+    };
+  }, [attempts, clearAttempts, shareId]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const checkExpiry = () => {
+      window.clearTimeout(timer);
+      const expiry = localTourExpiry(shareId);
+      const expired = until && !expiry;
+      if (expired || (retryUntil && retryUntil <= Date.now())) clearAttempts(attempts.current);
+      if (expired) {
+        setUntil(0);
+        setFeedback(pitchCopy(language, '本页暂存已到期。', 'The local copy expired.'));
+      }
+      const next = Math.min(expiry || Infinity, retryUntil || Infinity);
+      if (next > Date.now() && Number.isFinite(next)) timer = window.setTimeout(checkExpiry, Math.max(1, next - Date.now()));
+    };
+    checkExpiry();
+    window.addEventListener('pageshow', checkExpiry);
+    document.addEventListener('visibilitychange', checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pageshow', checkExpiry);
+      document.removeEventListener('visibilitychange', checkExpiry);
+    };
+  }, [until, retryUntil, shareId, language, attempts, clearAttempts]);
+
+  function keepLocal(expiry: number, requestId?: string, form: HTMLFormElement | FormData | null = element.current) {
+    if (!form || !storeTourDraft(shareId, form, expiry, requestId)) {
+      // A failed optional write must not discard an in-flight submission ID.
+      // Remove any stale copy and keep the bounded retry cache in memory only.
+      forgetTourDraft(shareId);
+      setUntil(0);
+      setFeedback(tr('未能暂存本次输入，请保留页面并核对内容。', 'Could not save these details. Keep this page open.'));
+      return;
+    }
+    setUntil(expiry);
+    setFeedback(tr('已暂存在本标签页。', 'Saved in this tab.'));
+  }
+  function clearLocal() {
+    clearAttempts(attempts.current);
+    setUntil(0);
+    setFeedback(forgetTourDraft(shareId) ? tr('已清除本页暂存。', 'Local copy removed.')
+      : tr('无法清除暂存，请关闭标签页。', 'Close this tab to remove the local copy.'));
+  }
+  function restoreLocal() {
+    const saved = readTourDraft(shareId, buildings);
+    if (!element.current || !saved) {
+      setFeedback(tr('本标签页没有可恢复的预约。', 'No saved details in this tab.'));
+      return;
+    }
+    for (const key of tourFields) {
+      const input = element.current.elements.namedItem(key);
+      if (input instanceof HTMLInputElement || input instanceof HTMLSelectElement) input.value = saved.fields[key];
+    }
+    const requestId = saved.requestId;
+    if (requestId) {
+      const version = generation.current;
+      const expiry = saved.until;
+      setRetryUntil(previous => Math.min(previous || Infinity, expiry));
+      restoring.current = tourAttemptKey(shareId, { ...saved.fields, buildings: saved.buildings }).then(digest => {
+        if (version === generation.current && Date.now() < expiry) rememberTourAttempt(attempts.current, digest, requestId);
+      }).catch(() => undefined);
+    }
+    setSelected(saved.buildings);
+    setFeedback(tr('已找回，请核对后自行提交。', 'Review your details before submitting.'));
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current) return;
@@ -184,42 +288,60 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
     const payload = { buildings: [...selected].sort(), slot: form.get('slot'),
       company: String(form.get('company') ?? '').trim() || undefined,
       name: String(form.get('name') ?? '').trim(), contact: String(form.get('contact') ?? '').trim() };
-    const key = JSON.stringify(payload);
+    const controller = new AbortController();
+    submission.current = controller;
+    pending.current = true;
+    setBusy(true);
+    const version = generation.current;
     const defaultError = tr('暂时无法提交，请重试', 'Could not submit. Try again.');
     try {
-      const requestId = attempts.current.get(key) ?? crypto.randomUUID();
+      const [digest] = await Promise.all([tourAttemptKey(shareId, payload), restoring.current]);
+      if (controller.signal.aborted || version !== generation.current) return;
+      const now = Date.now();
+      if (retryUntil && retryUntil <= now) clearAttempts(attempts.current);
+      const requestId = attempts.current.get(digest) ?? crypto.randomUUID();
       const parsed = tourRequestSchema.safeParse({ ...payload, requestId });
       if (!parsed.success) {
         setError(tr('请选择 1–2 栋楼宇，并填写时段和联系方式', 'Select 1–2 buildings and enter your preferred time and contact.'));
         return;
       }
-      attempts.current.set(key, requestId);
-      pending.current = true;
-      setBusy(true);
-      const response = await withRequestTimeout(10_000, undefined, signal =>
+      rememberTourAttempt(attempts.current, digest, requestId);
+      setRetryUntil(Math.min(retryUntil > now ? retryUntil : now + TOUR_DRAFT_LIFETIME, until > now ? until : Infinity));
+      if (until > now) keepLocal(until, requestId, form);
+      const response = await withRequestTimeout(10_000, controller.signal, signal =>
         fetch(`/api/intelligence/pitch/shared/${shareId}/tour-request`, {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(parsed.data), signal,
         }));
-      if (response.ok) { attempts.current.clear(); onBooked(); }
-      else if (shareAccessDenied(response)) onRevoked();
+      if (controller.signal.aborted) return;
+      if (response.ok) { clearAttempts(attempts.current); forgetTourDraft(shareId); setUntil(0); onBooked(); }
+      else if (shareAccessDenied(response)) {
+        clearAttempts(attempts.current);
+        forgetTourDraft(shareId);
+        setUntil(0);
+        onRevoked();
+      }
       else setError(response.status === 429 ? tr('预约提交过于频繁，请稍后重试', 'Too many tour requests. Try again later.') : defaultError);
     } catch {
-      setError(defaultError);
+      if (!controller.signal.aborted) setError(defaultError);
     } finally {
-      pending.current = false;
-      setBusy(false);
+      if (submission.current === controller) {
+        submission.current = undefined;
+        pending.current = false;
+        setBusy(false);
+      }
     }
   }
 
   if (booked) return <p role="status" className={styles.tourConfirmation}>{tr('已收到您的看房预约，顾问将与您确认时间。', 'Received. Your advisor will be in touch.')}</p>;
   return <details className={styles.tourBooking}>
     <summary>{tr('预约看房', 'Book a tour')}</summary>
-    <form onSubmit={submit} className={styles.tourForm}>
+    <form ref={element} onSubmit={submit} className={styles.tourForm}
+      onChange={event => { if (until && event.target.getAttribute('name')) keepLocal(until); }}>
       <fieldset disabled={busy}>
         <legend>{tr('候选楼宇（选 1–2 栋）', 'Buildings (choose 1–2)')}</legend>
         <div className={styles.tourBuildings}>{buildings.map(building => <label key={building}>
-          <input type="checkbox" checked={selected.includes(building)} disabled={selected.length === 2 && !selected.includes(building)}
+          <input name="building" value={building} type="checkbox" checked={selected.includes(building)} disabled={selected.length === 2 && !selected.includes(building)}
             onChange={event => setSelected(current => event.target.checked ? [...current, building] : current.filter(item => item !== building))} />
           {building}
         </label>)}</div>
@@ -232,6 +354,15 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
         <label>{tr('姓名', 'Name')}<input name="name" autoComplete="name" maxLength={60} required disabled={busy} /></label>
         <label>{tr('公司（选填）', 'Company (optional)')}<input name="company" autoComplete="organization" maxLength={100} disabled={busy} /></label>
         <label>{tr('手机号或微信', 'Phone or WeChat')}<input name="contact" minLength={3} maxLength={120} required disabled={busy} /></label>
+      </div>
+      <div className={styles.tourPrivacy}>
+        <span>{tr('提交后，顾问将收到您的预约资料，用于联系和安排看房。默认不在此设备保存。', 'Only when you submit will your advisor receive these details to arrange a tour. Local saving is off by default.')}</span>
+        <label><input type="checkbox" disabled={busy} checked={!!until}
+          onChange={event => event.target.checked ? keepLocal(Date.now() + TOUR_DRAFT_LIFETIME) : clearLocal()} />
+          {tr('同意在本标签页暂存预约资料 30 分钟（含联系方式）', 'Keep a local copy in this tab for 30 minutes, including contact details')}</label>
+        <div><button type="button" disabled={busy} onClick={restoreLocal}>{tr('找回本页暂存', 'Restore local copy')}</button>
+          <button type="button" disabled={busy} onClick={clearLocal}>{tr('清除暂存', 'Remove local copy')}</button></div>
+        {feedback && <span role="status">{feedback}</span>}
       </div>
       {error && <p role="alert">{error}</p>}
       <button type="submit" disabled={!selected.length || busy}>{busy ? tr('提交中…', 'Sending…') : tr('提交预约', 'Request tour')}</button>

@@ -1,5 +1,9 @@
 'use client';
 
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { useDraftTarget, useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import { feedbackReasons, type FeedbackReason } from '@/src/features/colliers-ai/feedback';
 import { errorTags, reviewLabels, reviewStatuses, type Review, type ReviewStatus,
@@ -56,10 +60,40 @@ function JobRow({ job }: { job: TraceJob }) {
   </article>;
 }
 
-function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save: (value: object) => void }) {
+function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save: (value: object) => Promise<boolean | undefined> }) {
   const [tags, setTags] = React.useState(entry.error_tags);
   const [notes, setNotes] = React.useState(entry.review_notes ?? '');
   const [status, setStatus] = React.useState<ReviewStatus>(entry.review_status);
+  const [open, setOpen] = React.useState(false);
+  useDraftEntry('aiTrace', target => {
+    if (target.draft_id !== formDraft('aiTrace', entry.id).draftId) return false;
+    setOpen(true);
+    return true;
+  });
+  const [pending, setPending] = React.useState(false);
+  const [issue, setIssue] = React.useState('');
+  const value = { status, notes, tags, reviewedAt: entry.reviewed_at };
+  const dirty = status !== entry.review_status || notes !== (entry.review_notes ?? '') ||
+    JSON.stringify(tags) !== JSON.stringify(entry.error_tags);
+  const draft = useFormDraft({
+    form: formDraft('aiTrace', entry.id), enabled: open || dirty, value, dirty,
+    onRecover: item => {
+      if (item.reviewedAt !== entry.reviewed_at || !reviewStatuses.includes(item.status)
+        || !Array.isArray(item.tags) || !item.tags.every(tag => errorTags.some(value => value === tag))) throw Error('请核对复盘版本。');
+      setTags(item.tags); setStatus(item.status); setNotes(item.notes);
+    },
+  });
+  async function submit() {
+    if (busy || pending) return;
+    setPending(true);
+    setIssue('');
+    try {
+      const revision = draft.cloud.identity ? await draft.prepare(value) : null;
+      const saved = await save({ id: entry.id, review_status: status, error_tags: tags, review_notes: notes, reviewed_at: entry.reviewed_at });
+      if (saved) await draft.complete(revision);
+    } catch { setIssue('请核对复盘及草稿状态后重试。'); }
+    finally { setPending(false); }
+  }
   return <article className={styles.entry}>
     <div className={styles.line}><span className={styles.issue}>{feedbackReasons[entry.reason_tag as FeedbackReason] ?? '其他'}</span>
       <strong>{reviewLabels[entry.review_status]}</strong></div>
@@ -69,13 +103,12 @@ function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save
     <p className={styles.answer}>回答摘要　{entry.answer_summary || '—'}</p>
     {entry.note && <p>用户反馈　{entry.note}</p>}
     {entry.reviewed_at && <p className={styles.meta}>{entry.reviewed_by_name || '管理员'} · {date(entry.reviewed_at)} 复盘</p>}
-    <details className={styles.edit}>
+    <details open={open} className={styles.edit} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>{entry.reviewed_at ? '修改复盘' : '填写复盘'}</summary>
-      <form onSubmit={event => {
-        event.preventDefault();
-        save({ id: entry.id, review_status: status, error_tags: tags, review_notes: notes, reviewed_at: entry.reviewed_at });
-      }}>
-        <fieldset disabled={busy}><legend>错因标签</legend>
+      <FormDraftPanel draft={draft} />
+      {issue && <p role="alert">{issue}</p>}
+      <form onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <fieldset disabled={busy || pending}><legend>错因标签</legend>
           <div className={styles.tags}>{errorTags.map(tag => <button type="button" key={tag} aria-pressed={tags.includes(tag)}
             onClick={() => setTags(tags.includes(tag) ? tags.filter(value => value !== tag) : [...tags, tag])}>{tag}</button>)}</div>
           <label>复盘备注<textarea rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} /></label>
@@ -102,6 +135,10 @@ function Pager({ page, size, total, move }: { page: number; size: number; total:
 
 export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: ManagementScope; revision?: number; actor?: string }) {
   const [board, setBoard] = React.useState<TraceBoard>();
+  const target = useDraftTarget();
+  const [followDraft, setFollowDraft] = React.useState(true);
+  const feedbackId = followDraft && target?.form === 'aiTrace' && /^[a-f\d-]{36}$/i.test(target.parts[0])
+    ? target.parts[0] : undefined;
   const [filters, setFilters] = React.useState({ days: '7', status: '', tag: '', run_page: 0, job_page: 0, feedback_page: 0 });
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState('');
@@ -122,7 +159,7 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
         setMessage('复盘已保存。');
       }
       const query = new URLSearchParams();
-      for (const [key, value] of Object.entries({ ...filters, actor })) if (value) query.set(key, String(value));
+      for (const [key, value] of Object.entries({ ...filters, actor, feedback_id: feedbackId })) if (value) query.set(key, String(value));
       const result = await requestTraceReview(scope, signal, '?' + query, undefined);
       if (!signal.aborted) {
         setBoard(result);
@@ -132,16 +169,17 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
         }
       }
     } catch (cause) {
-      if (signal.aborted) return;
+      if (signal.aborted) return saved;
       const denied = cause instanceof ManagementError && cause.reason === 'denied';
       if (!update || saved || denied) setBoard(undefined);
       setError(denied ? '请使用管理员本人账号。' : saved ? '复盘已保存，清单刷新失败。'
-        : cause instanceof ManagementError && cause.reason === 'conflict' ? '反馈已变更，请刷新后再复盘。'
+        : cause instanceof ManagementError && cause.reason === 'conflict' ? '反馈已变更或撤回，请核对后再复盘。'
           : update ? '未能确认保存结果，请刷新核对。' : '读取失败，请稍后刷新。');
     } finally {
       if (!signal.aborted) setBusy(false);
     }
-  }, [scope, filters, actor]);
+    return saved;
+  }, [scope, filters, actor, feedbackId]);
   React.useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === 'hidden') {
@@ -194,16 +232,16 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
           <h2>AI 回答差评复盘清单 · {board.feedback_total} 条</h2>
           <div className={styles.tools}>
             <select aria-label="按状态筛选" disabled={busy} value={filters.status}
-              onChange={event => setFilters({ ...filters, status: event.target.value, feedback_page: 0 })}>
+              onChange={event => { setFollowDraft(false); setFilters({ ...filters, status: event.target.value, feedback_page: 0 }); }}>
               <option value="">全部状态</option>{labels}</select>
             <select aria-label="按错因筛选" disabled={busy} value={filters.tag}
-              onChange={event => setFilters({ ...filters, tag: event.target.value, feedback_page: 0 })}>
+              onChange={event => { setFollowDraft(false); setFilters({ ...filters, tag: event.target.value, feedback_page: 0 }); }}>
               <option value="">全部错因</option>{errorTags.map(tag => <option key={tag}>{tag}</option>)}</select>
           </div>
           {board.feedback.map(entry => <ReviewEntry key={entry.id + entry.reviewed_at} entry={entry} busy={busy} save={load} />)}
           {!board.feedback.length && <p>没有符合条件的差评。</p>}
-          <Pager page={filters.feedback_page} total={board.feedback_total} size={5}
-            move={feedback_page => setFilters({ ...filters, feedback_page })} />
+          <Pager page={board.feedback_page ?? filters.feedback_page} total={board.feedback_total} size={5}
+            move={feedback_page => { setFollowDraft(false); setFilters({ ...filters, feedback_page }); }} />
         </div>
       </div>
     </>}

@@ -1,9 +1,9 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getAuditRequestContext } from '@/src/utils/server/auditRequestContext';
-import { sanitizeAuditPayload, sanitizeAuditText, sanitizeAuditDetails } from '@/src/utils/auditSanitizer';
+import { auditSummaryLabel, isTourAudit, isDraftAudit, sanitizeAuditPayload, sanitizeAuditText, sanitizeAuditDetails } from '@/src/utils/auditSanitizer';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
-import { AUDIT_SCHEMA_VERSION } from '@/src/utils/auditRegistry';
+import { auditDefinition, AUDIT_SCHEMA_VERSION } from '@/src/utils/auditRegistry';
 import { isAuditOriginCurrent } from '@/src/utils/auditOrigin';
 
 export const dynamic = 'force-dynamic';
@@ -47,36 +47,38 @@ function normalizeEvent(
 ) {
   const eventId = text(event.event_id, 100);
   const actionType = text(event.action_type, 100);
-  if (!eventId || !actionType || !/^[A-Za-z0-9_-]+$/.test(actionType)) return null;
+  if (!eventId || !actionType || sanitizeAuditText(eventId) !== eventId || sanitizeAuditText(actionType) !== actionType || !/^[A-Za-z0-9_-]+$/.test(actionType)) return null;
 
   const duration = typeof event.duration_ms === 'number' && Number.isFinite(event.duration_ms)
     ? Math.max(0, Math.min(Math.round(event.duration_ms), 3_600_000))
     : null;
 
-  const aiSummary=actionType.toUpperCase().startsWith('AI_')||event.module==='intelligence';
+  if (auditDefinition(actionType).tier === 'C' || /^BUSINESS_(ACCESS_DENIED|REQUEST_FAILED)$/i.test(actionType)) return null;
+  const draft = isDraftAudit(actionType, event.target_table);
+  const summary = auditSummaryLabel(actionType, event.target_table, event.module);
   return {
     event_id: eventId,
     user_id: userId,
     action_type: actionType,
-    details: { ...sanitizeAuditDetails(actionType,jsonWithinLimit(event.details, MAX_DETAILS_BYTES),event.module), _schema_version:AUDIT_SCHEMA_VERSION,_evidence:'client_reported' },
+    details: { ...sanitizeAuditDetails(draft ? 'DRAFT_EVENT' : isTourAudit(actionType, event.target_table) ? 'PITCH_TOUR' : actionType,jsonWithinLimit(event.details, MAX_DETAILS_BYTES),event.module), _schema_version:AUDIT_SCHEMA_VERSION,_evidence:'client_observed' },
     request_source: 'frontend',
-    module: text(event.module, 100),
-    page_url: text(event.page_url, 500),
-    target_table: text(event.target_table, 100),
-    target_id: text(event.target_id, 200),
-    target_name: aiSummary ? 'AI 任务摘要' : sanitizeAuditText(text(event.target_name, 500)),
-    old_values: aiSummary ? {} : jsonWithinLimit(event.old_values, MAX_DETAILS_BYTES),
-    new_values: aiSummary ? {} : jsonWithinLimit(event.new_values, MAX_DETAILS_BYTES),
+    module: draft ? 'drafts' : sanitizeAuditText(text(event.module, 100)),
+    page_url: summary ? null : sanitizeAuditText(text(event.page_url, 500)?.split(/[?#]/)[0]),
+    target_table: draft ? 'workspace_drafts' : sanitizeAuditText(text(event.target_table, 100)),
+    target_id: draft ? (/^[0-9a-f-]{36}$/i.test(String(event.target_id)) ? text(event.target_id, 36) : null) : sanitizeAuditText(text(event.target_id, 200)),
+    target_name: summary ?? sanitizeAuditText(text(event.target_name, 500)),
+    old_values: summary ? {} : jsonWithinLimit(event.old_values, MAX_DETAILS_BYTES),
+    new_values: summary ? {} : jsonWithinLimit(event.new_values, MAX_DETAILS_BYTES),
     duration_ms: duration,
-    error_message: sanitizeAuditText(text(event.error_message, 1000)),
+    error_message: summary ? null : sanitizeAuditText(text(event.error_message, 1000)),
     occurred_at: occurredAt(event.occurred_at),
     auth_session_id: authSessionId,
-    client_device_id: text(event.client_device_id, 100),
+    client_device_id: sanitizeAuditText(text(event.client_device_id, 100)),
     ip_address: requestContext.ipAddress,
     ip_country: requestContext.country,
     ip_region: requestContext.region,
     ip_city: requestContext.city,
-    user_agent: requestContext.userAgent,
+    user_agent: sanitizeAuditText(requestContext.userAgent),
     browser_name: requestContext.browserName,
     browser_version: requestContext.browserVersion,
     os_name: requestContext.osName,

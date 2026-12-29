@@ -94,6 +94,12 @@ describe('resolveEffectiveRequestIdentity', () => {
     expect(result.identity.effectiveRole).toBe('editor');
     expect(result.identity.isImpersonating).toBe(true);
     expect(result.identity.targetDisplayName).toBe('编辑用户');
+
+    const invalid = createClient({callerRole:'admin'});
+    request.headers.set('X-Colliers-Impersonate-User','!');
+    const denied = await resolveEffectiveRequestIdentity(request, invalid.client);
+    expect('response' in denied && denied.response.status).toBe(403);
+    expect(invalid.maybeSingle).toHaveBeenCalledOnce();
   });
 
   it('rejects a simulation header from a non-admin real session', async () => {

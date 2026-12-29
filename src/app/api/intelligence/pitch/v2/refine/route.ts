@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
 import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
@@ -19,7 +20,7 @@ import type { PitchSlide } from '@/src/lib/pitch-v2/types';
 export const runtime = 'nodejs';
 export const maxDuration = 130;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/refine', withPitchRequest(async context => {
   const request = context.request;
   const input = refineRequestSchema.safeParse(await request.json().catch(() => null));
   if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
@@ -176,4 +177,4 @@ export const POST = withPitchRequest(async context => {
     'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store, no-transform',
     'X-Accel-Buffering': 'no', Vary: 'Authorization, X-Colliers-Impersonate-User, Accept',
   } });
-});
+}));
