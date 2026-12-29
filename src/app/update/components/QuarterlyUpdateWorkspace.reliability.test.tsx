@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   metricRead: vi.fn<() => Promise<void>>(),
   formalRead: vi.fn<() => Promise<void>>(),
   latestArea: undefined as number | null | 'missing' | 'offline' | undefined,
+  otherOwnerIds: [] as string[],
   extraAssignments: [] as string[],
   futureAssignments: [] as { id: string; future_supply_id: string }[],
   futureSupplies: [] as { id: string; name: string; grade: string; total_area: number }[],
@@ -75,7 +76,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
           .filter(row => !filters.id || (filters.id as string[]).includes(row.id))
           .map(row => state.latestArea === undefined ? row : { ...row, total_area: state.latestArea });
       }
-      if (table === 'building_assignments') data = state.noTasks ? [] : [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
+      if (table === 'building_assignments') data = state.noTasks ? [] : [...state.buildings.filter(b => !state.otherOwnerIds.includes(b.id)).map(b => b.id), ...state.extraAssignments].map(building_id => ({ building_id }));
       if (table === 'future_supply_assignments') data = state.futureAssignments;
       if (table === 'future_supplies') data = state.futureSupplies;
       if (table === 'app_settings') data = [{ key: 'current_submission_year', value: String(state.year) }, { key: 'current_submission_quarter', value: String(state.quarter) }];
@@ -121,7 +122,7 @@ function draft(quote: string) { return { data: { draft_data: { 'synthetic-a': { 
 beforeEach(() => {
   state.roleMissing = false;
   state.roleFailure = '';
-  state.query=new URLSearchParams();state.noTasks=false;state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
+  state.query=new URLSearchParams();state.noTasks=false;state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = []; state.otherOwnerIds = [];
   state.futureAssignments = []; state.futureSupplies = [];
   state.formalReadFailure = false;
   state.formalRead.mockReset().mockResolvedValue(undefined);
@@ -1674,16 +1675,36 @@ describe('mobile project navigation', () => {
     expect(card().getByLabelText(/^报价 \*$/)).toHaveValue(220);
   });
 
+  it('个人页仅筛本人当前等级，切换等级后清空，不显示市场汇总', async () => {
+    state.query = new URLSearchParams({ mode: 'all' });
+    state.otherOwnerIds = ['other-a'];
+    state.buildings = [...state.buildings, { id: 'other-a', name: '其他负责人甲级楼', grade: 'A', submarket: '望京', total_area: 1000 }];
+    state.buildings = state.buildings.map(b => b.id === 'synthetic-a2' ? { ...b, submarket: ' ' } : b);
+    render(<QuarterlyUpdateWorkspace />); await ready();
+    const picker = screen.getByLabelText('按子市场筛选');
+    expect(within(picker).queryByText('望京')).toBeNull();
+    expect(within(picker).queryByText('亦庄')).toBeNull();
+    expect(screen.queryByText('子市场汇总')).toBeNull();
+    fireEvent.click(picker.querySelector('summary')!);
+    fireEvent.click(within(picker).getByRole('button', { name: '未分类' }));
+    expect(picker).not.toHaveAttribute('open');
+    expect(picker.querySelector('summary')).toHaveTextContent('未分类');
+    expect(screen.getByLabelText('选择项目')).toHaveValue('building:synthetic-a2');
+    expect(screen.getByLabelText('项目序号')).toHaveTextContent('1 / 1');
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    await waitFor(() => expect(screen.getByLabelText('按子市场筛选').querySelector('summary')).toHaveTextContent('全部子市场'));
+  });
+
   it('remembers the selection per category and disables both buttons for a single project', async () => {
     render(<QuarterlyUpdateWorkspace />); await ready();
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'building:synthetic-a3' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择项目' }), { target: { value: 'building:synthetic-a3' } });
     fireEvent.click(screen.getByRole('button', { name: '乙级' }));
-    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('building:synthetic-b'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择项目' })).toHaveValue('building:synthetic-b'));
     expect(screen.getByLabelText('项目序号')).toHaveTextContent('1 / 1');
     expect(screen.getByRole('button', { name: '上一个' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '下一个' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '甲级' }));
-    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('building:synthetic-a3'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '选择项目' })).toHaveValue('building:synthetic-a3'));
   });
 
   it('shows an empty category without a stale project or navigation controls', async () => {

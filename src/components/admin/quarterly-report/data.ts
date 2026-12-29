@@ -11,6 +11,7 @@ import {
   type Building,
   type BuildingAssignmentInput,
   type MetricRow,
+  type ReportInput,
   type Period,
   type SupplyAssignment,
   type SupplyProject,
@@ -29,7 +30,7 @@ export function createDirectoryReader() {
   return () => pending ??= readUsers().finally(() => { pending = undefined; });
 }
 
-export async function loadReport(period: Period, config?: SystemConfig, loadUsers = readUsers) {
+export async function loadReport(period: Period, config?: SystemConfig, loadUsers = readUsers, captureInput?: (input: ReportInput) => void) {
   const previous = previousPeriod(period);
   const yoy = yoyPeriod(period);
   const capturedAt = new Date().toISOString();
@@ -52,7 +53,9 @@ export async function loadReport(period: Period, config?: SystemConfig, loadUser
     loadUsers(),
   ]);
   // No user/assignment filter, current-activity filter, draft fallback or cross-quarter carry-forward.
-  return buildReport({ period, submissions, previousMetrics, yoyMetrics, buildings, assignments, users, capturedAt }, config);
+  const input = { period, submissions, previousMetrics, yoyMetrics, buildings, assignments, users, capturedAt };
+  captureInput?.(input);
+  return buildReport(input, config);
 }
 
 export async function loadFutureSupply(period: Period, config: SystemConfig = DEFAULT_SYSTEM_CONFIG, loadUsers = readUsers) {
