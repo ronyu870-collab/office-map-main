@@ -87,12 +87,18 @@ try{
  if(!(await db.query("select to_regclass('public.lease_transactions_active_v1') r")).rows[0].r){
   await installLeasePrerequisites(db);
   await installLeaseFamily();
-  // This disposable stack has no AI snapshot functions. Only install the
-  // submission columns, constraints, grant and active view used by this test.
+  // The disposable stack omits the AI snapshot functions. Keep the real
+  // form columns, active view and revision guard without installing AI.
+  await db.query(await migration('20261225091000'));
   const startSql=await migration('20261228021000');
   const readView=startSql.indexOf('create or replace view public.lease_transactions_read_v1');
   assert.ok(readView>startSql.indexOf('create or replace view public.lease_transactions_active_v1') && readView>0);
-  await db.query(startSql.slice(0,readView)+'commit;');
+  const revision = startSql.slice(startSql.indexOf('do $migration$'))
+    .replace(/^  (?:ih_)?snapshot text:=.*$/gm, '')
+    .replace(/if cardinality.*snapshot,old_hash[\s\S]*?or cardinality\(string_to_array\(revision,old_hash/, 'if cardinality(string_to_array(revision,old_hash')
+    .replace(/^  execute replace\((?:ih_)?snapshot,.*$/gm, '');
+  assert.ok(revision.includes('LEASE_START_CANNOT_CLEAR') && !revision.includes('snapshot'));
+  await db.query(startSql.slice(0,readView)+revision);
  }
  const authPrivileges=(await db.query(`select
    has_table_privilege('authenticated','auth.sessions','select') as sessions,

@@ -83,8 +83,8 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     const select = async (locator, value) => { await locator.click(); await page.getByRole('option', { name: value, exact: true }).click(); };
     await page.locator('#company').fill(company);
     await select(page.locator('#enterprise_type'), '其他');
-    await select(page.locator('#industry'), industry);
-    await select(page.locator('label').filter({ hasText: /^所属子行业/ }).locator('..').getByRole('combobox'), '合成验收子行业');
+    assert.equal(await page.locator('#industry, #sub_industry').count(), 0);
+    await page.locator('#lease_start_month').fill('2027-03');
     await select(page.getByPlaceholder('搜索楼宇名称…'), building);
     const demandType = page.locator('#demand_type');
     const newLeaseDefinition = page.getByRole('button', { name: '新租定义', exact: true });
@@ -102,8 +102,10 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     await page.getByRole('button', { name: '提交记录', exact: true }).click();
     await page.getByRole('button', { name: '仍要继续提交', exact: true }).click();
     await verifyReceiptAndReturn('成交已提交');
-    const records = (await db.query('select id,lease_term_months,fit_out_months,rent_free_months from public.lease_transactions_active_v1 where company=$1', [company])).rows;
+    const records = (await db.query('select id,industry,sub_industry,lease_start_month::text,is_lease_start_unknown,lease_term_months,fit_out_months,rent_free_months from public.lease_transactions_active_v1 where company=$1', [company])).rows;
     assert.equal(records.length, 1); recordId = records[0].id;
+    assert.equal(records[0].industry, null); assert.equal(records[0].sub_industry, null);
+    assert.equal(records[0].lease_start_month, '2027-03-01'); assert.equal(records[0].is_lease_start_unknown, false);
     assert.equal(Number(records[0].lease_term_months), 3);
     assert.equal(records[0].fit_out_months, null); assert.equal(records[0].rent_free_months, null);
     const candidate = () => page.getByRole('row').filter({ has: page.getByText(company, { exact: true }) });
@@ -111,6 +113,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     const interval = await candidate().innerText();
     await page.goto(app + '/lease-submission');
     await personalRecord.getByRole('button', { name: '编辑', exact: true }).click();
+    assert.equal(await page.locator('#lease_start_month').inputValue(), '2027-03');
     await page.locator('#lease_term_months').fill('4');
     await page.getByRole('button', { name: '更新记录', exact: true }).click();
     await page.getByRole('button', { name: '仍要继续提交', exact: true }).click();
