@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReport, evaluate, finite, formatRate, futureRows, gradeOf, latestRows, previousPeriod, type MetricRow, type ReportInput } from './model';
+import { buildReport, evaluate, finite, formatRate, futureRows, futureSummaryRows, gradeOf, latestRows, previousPeriod, type MetricRow, type ReportInput } from './model';
 
 export function submission(overrides: Partial<MetricRow> = {}): MetricRow {
   return { id: 's-1', building_id: 'one', record_year: 2026, record_quarter: 3, created_at: '2026-10-10T01:00:00.123456Z', total_area: 100, net_effective_rent: 100, vacant_area: 10, vacancy_rate: 10, user_id: 'u-1', user_name: '提交人', ...overrides };
@@ -123,6 +123,25 @@ describe('source-specific historical vacancy units', () => {
     expect(report.markets[0].rows[0].previous.vacancy).toBe(0.005);
     expect(evaluate(current, 'ratio').issues).toContain('填报空置率与面积不一致');
   });
+
+  it.each([[2025, 4, false], [2026, 3, false], [2026, 4, true], [2027, 1, true]] as const)(
+    'deduplicates confirmed stock links for %i Q%i only from 2026 Q4', (year, quarter, enabled) => {
+      const period = { year, quarter };
+      const report = buildReport(fixture({ period, submissions: [] }));
+      const project = { name: '计划入市', grade: 'A', submarket: 'CBD', launch_year: year,
+        launch_quarter: 'Q' + quarter, is_entered_market: true, buildingId: 'one' };
+      const rows = futureRows(period, [
+        { ...project, id: 'transferred' },
+        { ...project, id: 'planned', is_entered_market: false },
+        { ...project, id: 'unlinked', buildingId: null },
+        { ...project, id: 'outside', buildingId: 'other' },
+      ], [], [], []);
+      const expected = ['outside', 'planned', 'unlinked'];
+      if (!enabled) expected.push('transferred');
+      expect(futureSummaryRows(report, rows).map(r => r.id).sort()).toEqual(expected.sort());
+      expect(rows).toHaveLength(4);
+    },
+  );
 
   it('excludes exempt future supplies unless they already have a submission in the period', () => {
     const rows = futureRows(

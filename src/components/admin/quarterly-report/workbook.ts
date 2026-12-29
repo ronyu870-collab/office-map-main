@@ -15,6 +15,7 @@ import { baselineGrade, gradeGroups, gradeLabels } from '@/src/lib/buildings/bas
 import {
   difference,
   finite,
+  futureSummaryRows,
   METHOD_NOTE,
   periodLabel,
   rateChange,
@@ -100,6 +101,7 @@ export interface FutureSupplyReport {
   period: Period;
   capturedAt: string;
   rows: SupplyRow[];
+  summaryRows?: SupplyRow[];
   submissions?: SupplySubmission[];
 }
 
@@ -1266,12 +1268,11 @@ function buildMarketSummarySheet(
 
 function buildFutureSupplySheet(
   workbook: ReturnType<typeof createWorkbook>,
-  futureSupply: FutureSupplyReport | undefined,
+  supplyRows: SupplyRow[],
   period: Period,
   subtitle: string,
 ) {
   const currentLabel = periodLabel(period);
-  const supplyRows = futureSupply?.rows ?? [];
   // Grade A -> Grade B -> Business Park -> Total at BOTTOM (matching Sheet 2)
   const summaryGroups = [...gradeGroups, null] as const;
 
@@ -1732,6 +1733,7 @@ function buildRawAuditSheet(
     ];
   });
 
+  // Keep transferred projects in the lookup for every original submission version.
   const futureById = new Map((scope === 'all' ? futureSupply?.rows ?? [] : []).map(p => [p.id, p]));
   const futureOrder = new Map((scope === 'all' ? futureSupply?.rows ?? [] : []).map((p, i) => [p.id, i]));
   const sortedFutureSubs = scope === 'all'
@@ -1942,7 +1944,8 @@ export function buildUnifiedWorkbook(
     scope,
   );
   if (scope === 'all') {
-    buildFutureSupplySheet(workbook, futureSupply, scopedReport.period, subtitle);
+    const rows = futureSupply?.summaryRows ?? futureSummaryRows(scopedReport, futureSupply?.rows ?? []);
+    buildFutureSupplySheet(workbook, rows, scopedReport.period, subtitle);
   }
   buildRawAuditSheet(workbook, scopedReport, scope === 'all' ? futureSupply : undefined, currentLabel, subtitle, scope);
   buildBaselineSheet(workbook, scopedReport, previousLabel, yoyLabel, scope);

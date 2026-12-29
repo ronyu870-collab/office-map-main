@@ -8,6 +8,7 @@ import { buildReport, futureRows, type MetricRow } from './model';
 import { QuarterlyReportPanel } from './QuarterlyReportPanel';
 import { loadReport, loadFutureSupply } from './data';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
+import { logAction } from '@/src/utils/audit';
 import saveAs from 'file-saver';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -134,13 +135,20 @@ describe('quarterly review workflow',()=>{
     const rows=futureRows(period,[...buildings,{...buildings[0],id:'two',is_entered_market:true,launch_year:'2026',launch_quarter:'Q4'},
       {...buildings[0],id:'three',is_entered_market:true,launch_year:'2025'}],[],[],[]);
     expect(rows.map(p=>p.id)).toEqual(['one','two']);
-    vi.mocked(loadFutureSupply).mockResolvedValue({period,capturedAt:stamp,rows,submissions:[]});
+    const transferred = { ...rows[1], id: 'linked', buildingId: 'one' };
+    vi.mocked(loadFutureSupply).mockResolvedValue({period,capturedAt:stamp,rows:[...rows, transferred],
+      submissions:[{ id: 'original', future_supply_id: transferred.id, created_at: stamp,
+        record_year: period.year, record_quarter: period.quarter, owner_user_name: '原负责人',
+        actual_operator_name: '管理员甲', user_name: '原负责人' }]});
     show();
     await screen.findByText('甲级写字楼');
     fireEvent.click(screen.getByRole('button',{name:/导出总表/}));
     fireEvent.click(screen.getByRole('menuitem',{name:/导出全部楼宇总表/}));
     await waitFor(()=>expect(saveAs).toHaveBeenCalledTimes(1),{timeout:4000});
     expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','quarterly_submissions',3);
+    expect(logAction).toHaveBeenCalledWith(undefined, 'EXPORT_DATA', expect.objectContaining({
+      future_supply_count: 2, stock_building_count: 1, record_count: 3, raw_submission_count: 2,
+    }));
     expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q4.xlsx');
   });
 });
