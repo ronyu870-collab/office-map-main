@@ -123,6 +123,16 @@
     ]
   },
   {
+    "id": "audit-health-retention-focus",
+    "roots": [
+      "src/components/admin/AuditHealthPanel.tsx"
+    ],
+    "file": "src/components/admin/AuditLogPage.focus.test.tsx",
+    "cases": [
+      "在系统健康编辑保留天数时保持焦点，切回访问轨迹搜索后保留焦点和光标"
+    ]
+  },
+  {
     "id": "audit-object-filter",
     "roots": [
       "src/components/admin/AuditLogPage.tsx"

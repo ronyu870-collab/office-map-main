@@ -1,13 +1,13 @@
 'use client';
 
 import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
-import { forgetTourDraft, localTourExpiry, readTourDraft, rememberTourAttempt, storeTourDraft, tourAttemptKey, TOUR_DRAFT_LIFETIME, tourFields } from './localTourDraft';
+import { forgetTourDraft, localTourExpiry, readTourDraft, rememberTourAttempt, storeTourDraft, TOUR_DRAFT_LIFETIME, tourFields } from './localTourDraft';
 import { formDraft } from '@/src/lib/drafts/registry';
 import { useFormDraft } from '@/src/hooks/useFormDraft';
 import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { calculateClientTrial, contiguousClientFloors, trialLimits, type ClientFloors, type CostInteraction } from '@/src/lib/pitch-v2/client-interactions';
-import { tourRequestSchema, tourSlotLabels, tourSlots } from '@/src/lib/pitch-v2/client-share';
+import { tourAttemptKey, tourRequestSchema, tourSlotLabels, tourSlots } from '@/src/lib/pitch-v2/client-share';
 import { chartNumber, layoutChartGraphic, signedChartNumber } from '@/src/lib/pitch-v2/commercial-graphics';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';

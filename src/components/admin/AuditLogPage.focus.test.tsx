@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { AuditLogPage } from './AuditLogPage';
 import { AdminEditProtection } from './AdminEditProtection';
 
@@ -409,6 +410,34 @@ test('业务日志翻页失败后清空旧计数、更新时间和游标，重�
   fixture.failPage = false;
   fireEvent.click(screen.getByRole('button', { name: '重试读取' }));
   expect(await screen.findByText('第 1 页')).toBeInTheDocument();
+});
+
+test('在系统健康编辑保留天数时保持焦点，切回访问轨迹搜索后保留焦点和光标', async () => {
+  const user = userEvent.setup();
+  render(<AdminEditProtection><AuditLogPage initialView="health" /></AdminEditProtection>);
+  const days = await screen.findByRole('spinbutton', { name: '普通事件建议保留天数' });
+  await user.clear(days);
+  await user.keyboard('9');
+  expect(days).toBeInvalid();
+  expect(days).toHaveFocus();
+  await user.keyboard('0');
+  expect(days).toHaveValue(90);
+  expect(days).toBeValid();
+  expect(days).toHaveFocus();
+
+  await user.click(screen.getByRole('button', { name: '访问轨迹' }));
+  await screen.findByText('Alpha 西楼');
+  const input = screen.getByRole<HTMLInputElement>('searchbox', { name: '关键词' });
+  await user.type(input, 'Alpa 东');
+  await screen.findByText('没有符合条件的日志');
+  expect(input).toHaveFocus();
+  input.setSelectionRange(3, 3);
+  await user.keyboard('h');
+  await screen.findByText('Alpha 东楼');
+  expect(screen.queryByText('Alpha 西楼')).not.toBeInTheDocument();
+  expect(input).toHaveValue('Alpha 东');
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(4);
 });
 
 test('保留策略验证整数天数，只在真的修改后拦截审计页签切换', async () => {

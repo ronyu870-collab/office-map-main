@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { installImpersonationChecks, installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
+import { installLeaseEditors } from '../../supabase/tests/workspace-audit/auth-fixture.mjs';
 import { leaseServiceBrowserBundle } from './lease-service-browser.mjs';
 import { verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -113,6 +114,7 @@ try{
  await db.query(searchSql.slice(0,boundary)+'commit;');
  await db.query(await migration('20261215213000'));
  await installImpersonationChecks(db);
+ await installLeaseEditors(db);
  await db.query("notify pgrst,'reload schema'");await pause(1500);
  const admin=await freshPerson('admin','admin-a'),other=await freshPerson('admin','admin-b'),editor=await freshPerson('editor','editor'),viewer=await freshPerson('viewer','viewer');
  pass('真实 Auth 登录与会话落库',{roles:['admin A','admin B','editor','viewer'],database:version});
@@ -208,6 +210,8 @@ try{
   // Compatibility API still preserves prior notes; there is no write form in the new timeline.
   assert.equal((await reviewInBrowser({source_kind:'live',source_id:liveId,expected_revision:0,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'合成日常成交的补充记录',evidence_reference:''})).status,200);
   live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
+  const deniedVersions=await viewer.client.rpc('admin_lease_versions_v1',{p_source_id:liveId});
+  assert.equal(deniedVersions.error?.code,'42501','Viewers must not read the admin revision history');
   const modified=await page.evaluate(async p=>window.F6ActualSubmission.updateTransaction(p.id,{lease_term_months:4},p.user,p.updatedAt),{id:liveId,user:browserUser.id,updatedAt:submitted.data.updated_at});assert.equal(modified.success,true,modified.error);
   const revisedId=modified.data.id;liveSources.push(revisedId);
   assert.equal(modified.data.lease_start_month,null);assert.equal(modified.data.is_lease_start_unknown,true);

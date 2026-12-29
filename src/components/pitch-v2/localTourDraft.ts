@@ -10,17 +10,6 @@ export const tourFields = ['name', 'contact', 'company', 'slot'] as const;
 
 export const TOUR_ATTEMPT_LIMIT = 8;
 
-// The retry cache holds only opaque keys and random operation IDs. Include the
-// link in the digest, and use the same field order for restore and submit.
-export async function tourAttemptKey(share: string, fields: {
-  buildings: string[]; slot: FormDataEntryValue | null; name: string; company?: string; contact: string;
-}) {
-  const value = JSON.stringify([share, [...fields.buildings].sort(), fields.slot,
-    fields.company?.trim() || '', fields.name.trim(), fields.contact.trim()]);
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
-}
-
 export function rememberTourAttempt(cache: Map<string, string>, digest: string, requestId: string) {
   cache.delete(digest);
   if (cache.size >= TOUR_ATTEMPT_LIMIT) cache.delete(cache.keys().next().value!);
