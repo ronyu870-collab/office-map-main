@@ -1,5 +1,6 @@
 'use client';
 
+import { formatLeaseStartMonth } from './leaseEntryModel';
 import { LeaseExpiryLink } from '@/src/components/lease/LeaseExpiryLink';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import * as React from 'react';
@@ -135,7 +136,7 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
         <div ref={scrollRef} className="overflow-x-auto overflow-y-visible min-[1150px]:overflow-x-clip">
           <table className="w-full min-w-[900px] text-[13px]">
             <thead className="sticky top-[calc(var(--simulation-height,0px)+var(--cd-header-height)+1px)] z-10 bg-slate-50 text-xs text-slate-500">
-              <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
+              <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','起租时间','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
               <tr key={item.id ?? index} className="border-b border-slate-100 last:border-0 transition-colors hover:bg-slate-50/70">
@@ -145,6 +146,7 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
                 <td className="px-3 py-2.5 text-right tabular-nums font-medium text-[#003e7e]">{formatLeaseRent(item.effective_rent)}</td>
                 <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '—'}</td>
                 <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '—'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-600">{formatLeaseStartMonth(item.lease_start_month, item.is_lease_start_unknown)}</td>
                 <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '—'}</td>
                 <td className="px-3 py-2.5 text-center">
                   {canWrite ? (

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 import { useLeaseTableScroll } from './useLeaseTableScroll';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
@@ -77,11 +78,12 @@ const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; compact: number; alig
   // ── 时间/提交人 ──
   { key: 'year', width: 90, compact: 64 },
   { key: 'quarter', width: 80, compact: 56 },
+  { key: 'leaseStart', width: 112, compact: 88 },
   { key: 'submitter', width: 104, compact: 58 },
 ];
 
 // Leave room for all three actions even at the narrowest fitted width.
-const actionWeight = { wide: 116, compact: 110 };
+const actionWeight = { wide: 120, compact: 110 };
 const fullWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.width, 40);
 const compactWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.compact, 36);
 const desktopWrap = 'whitespace-normal [overflow-wrap:anywhere]';
@@ -204,6 +206,8 @@ const renderCell = (key: string, row: LeaseTransaction): React.ReactNode => {
     // ── 时间/提交人 ──
     case 'year':
       return <span className="tabular-nums text-zinc-600 text-[13px]">{row.transaction_year > 0 ? row.transaction_year : '—'}</span>;
+    case 'leaseStart':
+      return <span className="text-zinc-600 text-[13px]">{formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown)}</span>;
     case 'quarter':
       return <span className="text-zinc-600 text-[13px]">{fmt(row.transaction_quarter)}</span>;
     case 'submitter': {

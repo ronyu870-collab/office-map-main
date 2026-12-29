@@ -87,6 +87,19 @@ try{
  if(!(await db.query("select to_regclass('public.lease_transactions_active_v1') r")).rows[0].r){
   await installLeasePrerequisites(db);
   await installLeaseFamily();
+  // This fixture has a reduced read view and no impersonation snapshot.
+  // Install the form columns and the real revision guard as a unit, keeping
+  // the existing fingerprint logic paired with its original read view.
+  await db.query(await migration('20261225091000'));
+  const startSql=await migration('20261228021000');
+  const readView=startSql.indexOf('create or replace view public.lease_transactions_read_v1');
+  const guardStart=startSql.indexOf('  revision:=replace(revision,anchor,');
+  const guardEnd=startSql.indexOf('  execute replace(snapshot,');
+  assert.ok(readView>0 && guardStart>readView && guardEnd>guardStart);
+  const revision=startSql.slice(startSql.indexOf('  revision text:='),startSql.indexOf('  old_hash constant'));
+  const fields=startSql.slice(startSql.indexOf('  merge_step constant'),startSql.indexOf('  if cardinality(string_to_array(snapshot'));
+  await db.query(startSql.slice(0,readView)+'do $fixture$ declare\n'+revision+fields+
+    startSql.slice(guardStart,guardEnd)+'  execute revision; end $fixture$; commit;');
  }
  const authPrivileges=(await db.query(`select
    has_table_privilege('authenticated','auth.sessions','select') as sessions,
@@ -168,9 +181,10 @@ try{
   const serviceBundle=await leaseServiceBrowserBundle(root,settings);
   await page.addScriptTag({content:serviceBundle});
   const submitted=await page.evaluate(async userId=>{
-    const now=new Date();return window.F6ActualSubmission.submitTransaction({company:'合成日常填报接入',new_building:'合成日常楼宇',transaction_year:now.getUTCFullYear(),transaction_quarter:'Q'+(Math.floor(now.getUTCMonth()/3)+1),lease_term_months:3,area_sqm:100,face_rent:100,effective_rent:90,is_manual_building:true,submitter_id:userId,submitter_name:'合成联调 browser'});
+    const now=new Date();return window.F6ActualSubmission.submitTransaction({company:'合成日常填报接入',new_building:'合成日常楼宇',transaction_year:now.getUTCFullYear(),transaction_quarter:'Q'+(Math.floor(now.getUTCMonth()/3)+1),lease_start_month:null,is_lease_start_unknown:true,lease_term_months:3,area_sqm:100,face_rent:100,effective_rent:90,is_manual_building:true,submitter_id:userId,submitter_name:'合成联调 browser'});
   },browserUser.id);
   assert.equal(submitted.success,true,submitted.error);const liveId=submitted.data.id;liveSources.push(liveId);
+  assert.equal(submitted.data.lease_start_month,null);assert.equal(submitted.data.is_lease_start_unknown,true);
   assert.equal(submitted.data.transaction_date,null);assert.equal(submitted.data.lease_term_months,3);
   // The interactive login replaces the setup login. Keep the earlier
   // session out of live reviews and prove that it can no longer read.
@@ -196,6 +210,7 @@ try{
   live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
   const modified=await page.evaluate(async p=>window.F6ActualSubmission.updateTransaction(p.id,{lease_term_months:4},p.user,p.updatedAt),{id:liveId,user:browserUser.id,updatedAt:submitted.data.updated_at});assert.equal(modified.success,true,modified.error);
   const revisedId=modified.data.id;liveSources.push(revisedId);
+  assert.equal(modified.data.lease_start_month,null);assert.equal(modified.data.is_lease_start_unknown,true);
   assert.notEqual(revisedId,liveId);assert.equal(modified.data.supersedes_id,liveId);
   const afterRevision=(await readLive()).body.items.filter(item=>item.source_kind==='live'&&[liveId,revisedId].includes(item.source.id));
   assert.equal(afterRevision.length,1);

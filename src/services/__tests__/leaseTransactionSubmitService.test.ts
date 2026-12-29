@@ -106,6 +106,21 @@ describe('leaseTransactionSubmitService', () => {
   // 4.3 submitTransaction 函数测试
   // ========================================
   describe('submitTransaction', () => {
+    it.each([
+      {}, {lease_start_month:null, is_lease_start_unknown:false},
+      {lease_start_month:'2027-01-01'}, {is_lease_start_unknown:true},
+      {lease_start_month:'2027-01-01', is_lease_start_unknown:true},
+      {lease_start_month:'2027-01-02', is_lease_start_unknown:false},
+    ])('拒绝缺失或矛盾的新增起租信息 %o', async fields => {
+      const input: LeaseTransaction = {
+        company:'示例公司', new_building:'示例楼宇',transaction_date:null,transaction_year:2024,transaction_quarter:'Q1',
+        submitter_id:'user-123',submitter_name:'测试用户', ...fields,
+      };
+      expect(await submitTransaction(input)).toMatchObject({success:false,error:'请选择起租年月，或勾选未知'});
+      expect(mockedSupabase.from).not.toHaveBeenCalled();
+    });
+
+
     /**
      * 测试成功提交有效数据
      * Validates: Requirements 3.1, 3.2, 3.3
@@ -144,6 +159,7 @@ describe('leaseTransactionSubmitService', () => {
         transaction_date: null,
         is_manual_building:true, is_manual_old_building:true, is_face_rent_estimated:true, is_effective_rent_estimated:true,
         transaction_year: year,
+        industry:"旧行业", sub_industry:"旧子行业", lease_start_month:"2027-01-01", is_lease_start_unknown:false,
         transaction_quarter: quarter,
         submitter_id: 'user-123',
         submitter_name: '测试用户',
@@ -151,7 +167,7 @@ describe('leaseTransactionSubmitService', () => {
 
       const result = await submitTransaction(transaction);
 
-      expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({is_manual_building:true,is_manual_old_building:true,is_face_rent_estimated:true,is_effective_rent_estimated:true,transaction_year: year, transaction_quarter: quarter.slice(-2)}));
+      expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({industry:null,sub_industry:null,lease_start_month:"2027-01-01",is_lease_start_unknown:false,is_manual_building:true,is_manual_old_building:true,is_face_rent_estimated:true,is_effective_rent_estimated:true,transaction_year: year, transaction_quarter: quarter.slice(-2)}));
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
       expect(result.data?.id).toBe('uuid-new');
@@ -164,6 +180,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when company is missing', async () => {
       const transaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -185,6 +202,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when new_building is missing', async () => {
       const transaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -216,6 +234,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const transaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -251,6 +270,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const result = await submitTransaction({
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2026,
@@ -272,6 +292,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when submitter_id is missing', async () => {
       const transaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -293,6 +314,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when area_sqm is NaN', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -315,6 +337,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when face_rent is invalid type', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -333,6 +356,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -351,6 +375,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject a face rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -369,6 +394,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above the face rent', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -392,6 +418,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should reject an invalid quarter format', async () => {
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -436,6 +463,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -469,6 +497,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -516,6 +545,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -569,6 +599,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -600,12 +631,13 @@ describe('leaseTransactionSubmitService', () => {
     mockedSupabase.from=vi.fn().mockReturnValueOnce(query({role:'admin'})).mockReturnValueOnce(query(stored));
     adminRequest.mockResolvedValueOnce({...stored,id:'v2',version_no:2,modified_by:'manager'});
     const result=await updateTransaction(stored.id,{
+      industry:'', sub_industry:'', lease_start_month:null, is_lease_start_unknown:true,
       transaction_date:'2026-10-15',area_sqm:456,is_manual_building:true,modification_reason:'面积复核',
       submitter_id:'manager',
     },'manager',stored.updated_at);
     expect(adminRequest).toHaveBeenCalledWith('lease-submission/revise',{
       p_source_id:'v1',p_expected_updated_at:stored.updated_at,p_reason:'面积复核',
-      p_patch:{area_sqm:456,transaction_date:'2026-10-15',is_manual_building:true},p_request_id:expect.any(String),
+      p_patch:{area_sqm:456,lease_start_month:null,is_lease_start_unknown:true,transaction_date:'2026-10-15',is_manual_building:true},p_request_id:expect.any(String),
     },'manager');
     expect(result).toMatchObject({success:true,data:{id:'v2',version_no:2,submitter_id:'reporter',modified_by:'manager'}});
   });
@@ -639,6 +671,30 @@ describe('leaseTransactionSubmitService', () => {
   });
 
   describe('updateTransaction date preservation', () => {
+    const known = {lease_start_month:'2027-01-01', is_lease_start_unknown:false};
+    const unknown = {lease_start_month:null, is_lease_start_unknown:true};
+    const blank = {lease_start_month:null, is_lease_start_unknown:false};
+    it.each([
+      [blank, {lease_start_month:known.lease_start_month}, false],
+      [blank, {is_lease_start_unknown:true}, false],
+      [blank, {...known, is_lease_start_unknown:true}, false],
+      [known, blank, false], [unknown, blank, false], [blank, blank, true],
+      [known, unknown, true], [unknown, known, true], [known, {}, true],
+    ] as const)('修订起租信息 %o → %o，允许 %s', async (prior, fields, allowed) => {
+      const stored = {id:'lease-1',submitter_id:'user-123',updated_at:'2026-12-15T01:00:00Z', ...prior};
+      vi.mocked(supabase.auth.getSession).mockResolvedValue({
+        data:{session:{user:{id:stored.submitter_id}}}, error:null,
+      } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const query = (data:unknown) => ({select:()=>({eq:()=>({single:async()=>({data,error:null})})})});
+      mockedSupabase.from=vi.fn().mockReturnValueOnce(query({role:'editor'})).mockReturnValueOnce(query(stored));
+      mockedSupabase.rpc=vi.fn().mockResolvedValue({data:stored,error:null});
+      const patch = {remarks:'更新备注', ...fields};
+      const result = await updateTransaction(stored.id, patch, stored.submitter_id, stored.updated_at);
+      expect(result.success).toBe(allowed);
+      if (allowed) expect(mockedSupabase.rpc).toHaveBeenCalledWith('revise_lease_transaction_v1',expect.objectContaining({p_patch:patch}));
+      else expect(mockedSupabase.rpc).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, null, '2024-03-17'])('handles an edit date of %s without losing the stored date', async (date) => {
       const stored = {
         id: 'lease-1', submitter_id: 'user-123', transaction_date: '2024-03-15',

@@ -27,7 +27,9 @@ it('enforces live scope for simulated viewers and carries paging and filters int
   for (const scope of ['all','history']) expect((await search(request('q=甲&scope='+scope))).status).toBe(403);
   expect(transport).not.toHaveBeenCalled();
   transport.mockResolvedValueOnce(Response.json([{read_id:'live:'+id}],{headers:{'content-range':'50-50/51'}}));
-  const result=await search(request('company=星河&building=别名&area_min=100&year_to=2026&offset=50'));
+  const req=request('company=星河&building=别名&area_min=100&year_to=2026&offset=50',undefined,{'X-Colliers-Impersonate-User':id});
+  const result=await search(req);
+  expect(deps.client.mock.calls.at(-1)?.[1]).toBe(req.headers);
   expect(await result.json()).toMatchObject({count:51,access:{effectiveSource:'live',impersonating:true}});
   const [url,init]=transport.mock.calls[0];
   expect(String(url)).toContain('rpc/search_lease_transactions_fuzzy_v1');

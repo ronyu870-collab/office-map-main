@@ -32,6 +32,7 @@ const EXPECTED_DB_FIELDS = [
   'transaction_date',
   'transaction_year',
   'transaction_quarter',
+  'lease_start_month',
   'remarks',
   'data_source',
   'submitter_id',
@@ -48,15 +49,22 @@ const EXPECTED_DB_FIELDS = [
 ];
 
 describe('管理员租赁成交全量导出', () => {
-  it('保留 lease_transactions 的 37 个业务导出字段且导出表头全部中文化', () => {
+  it('保留 lease_transactions 的 38 个业务导出字段且导出表头全部中文化', () => {
     const exportKeys = LEASE_EXPORT_COLUMNS.map((column) => column.key);
-    expect(exportKeys).toHaveLength(37);
-    expect(new Set(exportKeys).size).toBe(37);
+    expect(exportKeys).toHaveLength(38);
+    expect(new Set(exportKeys).size).toBe(38);
     expect([...exportKeys].sort()).toEqual([...EXPECTED_DB_FIELDS].sort());
 
     for (const column of LEASE_EXPORT_COLUMNS) {
       expect(column.label).not.toMatch(/^[a-z_]+$/i);
     }
+  });
+
+  it('起租年月、明确未知、未采集导出为一列', () => {
+    const [header, ...records] = buildLeaseExportRows([
+      { lease_start_month: '2027-01-01' }, { is_lease_start_unknown: true }, {},
+    ]);
+    expect(records.map(row => row[header.indexOf('起租时间')])).toEqual(['2027年1月', '未知', '—']);
   });
 
   it('按填报业务顺序排列，系统审计字段放在最后', () => {

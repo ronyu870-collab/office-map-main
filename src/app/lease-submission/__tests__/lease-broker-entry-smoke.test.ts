@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { getAvailableLeasePeriods } from '../leaseEntryModel';
-import { leaseTransactionSchema } from '../schemas/leaseTransactionSchema';
+import { formatLeaseStartMonth, leaseMonthToDate, getAvailableLeasePeriods } from '../leaseEntryModel';
+import { createLeaseTransactionSchema, leaseTransactionSchema } from '../schemas/leaseTransactionSchema';
 
 const validBrokerEntry = {
   company: '测试企业',
@@ -14,8 +14,7 @@ const validBrokerEntry = {
   effective_rent: 135,
   face_rent: 150,
   enterprise_type: '外企',
-  industry: '专业服务',
-  sub_industry: '咨询服务',
+  lease_start_month: '2027-01',
   demand_type: '新租',
   sub_market: 'CBD',
   district: '朝阳区',
@@ -74,6 +73,20 @@ describe('Lease broker entry smoke contract', () => {
     expect(paths).toContain('company');
     expect(paths).toContain('new_building');
   });
+});
+
+it('起租时间按月存储，未采集与明确未知分开显示', () => {
+  expect(leaseMonthToDate('2027-01')).toBe('2027-01-01');
+  expect(formatLeaseStartMonth('2027-01-01')).toBe('2027年1月');
+  expect(formatLeaseStartMonth(null,true)).toBe('未知');
+  expect(formatLeaseStartMonth(null,false)).toBe('—');
+  const blank = {...validBrokerEntry, lease_start_month:''};
+  expect(leaseTransactionSchema.safeParse(blank).success).toBe(false);
+  expect(createLeaseTransactionSchema(true).safeParse(blank).success).toBe(true);
+  expect(leaseTransactionSchema.safeParse({...blank,is_lease_start_unknown:true}).success).toBe(true);
+  for (const month of ['2027-', '2027-13', '2027-1', '2027-01-01']) {
+    expect(leaseTransactionSchema.safeParse({...blank,lease_start_month:month}).success).toBe(false);
+  }
 });
 
 it.each(['新租', '续租', '扩租', '未知'])('切换到%s后，隐藏的搬迁字段不再阻断保存或随表单提交', demand_type => {

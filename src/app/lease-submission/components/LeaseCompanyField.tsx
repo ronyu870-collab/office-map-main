@@ -24,7 +24,7 @@ function formatPeriod(deal: LeaseCompanyDeal) {
   return deal.transaction_date || [deal.transaction_year, deal.transaction_quarter].filter(Boolean).join(' ') || '时间未填';
 }
 
-type SuggestedField = 'industry' | 'sub_market';
+type SuggestedField = 'sub_market';
 type SuggestionAction = (field: SuggestedField, value: string) => void;
 function RecentDeals({ company, id, applySuggestion, canApplySuggestion }: {
   company: string; id: string; applySuggestion?: SuggestionAction; canApplySuggestion?: (field: SuggestedField, value: string) => boolean;
@@ -51,11 +51,11 @@ function RecentDeals({ company, id, applySuggestion, canApplySuggestion }: {
         <>
           <p className="mt-1 text-[var(--cd-color-text-secondary)]">按成交时间从新到旧，最多 {LEASE_COMPANY_RECENT_LIMIT} 笔</p>
           {suggested && applySuggestion && <div className="mt-2 flex flex-wrap gap-x-3">
-            {(['industry', 'sub_market'] as const).map(field => {
+            {(['sub_market'] as const).map(field => {
               const item = suggested[field];
               return item && canApplySuggestion?.(field, item.value) ? <button type="button" key={field} className={linkClass}
                 onClick={() => applySuggestion(field, item.value)}>
-                采用{field === 'industry' ? '行业' : '子市场'}：{item.value}（{item.records} 笔同名已提交记录一致）
+                采用子市场：{item.value}（{item.records} 笔同名已提交记录一致）
               </button> : null;
             })}
           </div>}

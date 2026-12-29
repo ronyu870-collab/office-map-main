@@ -22,7 +22,7 @@ describe('租赁成交云端草稿闭环', () => {
 
     expect(form).toContain('getLeaseTransactionDraft(userId)');
     expect(form).toContain('createInitializedRef.current');
-    expect(form).toContain('reset({ ...DEFAULTS, ...(record.draft.values as Partial<LeaseTransactionFormData>) });');
+    expect(form).toContain('reset({ ...DEFAULTS, ...cleanDraft(record.draft.values as Partial<LeaseTransactionFormData>) });');
     expect(form).toContain("record === local ? 'localCopy' : 'cloudCopy'");
   });
 

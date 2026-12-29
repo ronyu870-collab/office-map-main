@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { buildLeaseTransactionChanges } from '../leaseTransactionChangeHistory';
+import { buildLeaseTransactionChanges, buildLeaseTransactionEditChanges } from '../leaseTransactionChangeHistory';
 
 function source(relativePath: string) {
   return fs.readFileSync(path.join(process.cwd(), relativePath), 'utf8');
@@ -36,11 +36,29 @@ describe('lease transaction change history', () => {
     expect(changes[1]?.afterText).toBe('360 元/㎡/月');
   });
 
+  it('preserves industry on omitted edit fields, but shows actual historical changes', () => {
+    const before = { industry: '金融', sub_industry: '银行' };
+    expect(buildLeaseTransactionEditChanges(before, {})).toEqual([]);
+    expect(buildLeaseTransactionChanges(before, { industry: null, sub_industry: null }).map(c => c.key))
+      .toEqual(['industry', 'sub_industry']);
+  });
+
+  it('shows a single change for each transition between uncollected, known and unknown', () => {
+    const known = { lease_start_month: '2027-01-01', is_lease_start_unknown: false };
+    const unknown = { lease_start_month: null, is_lease_start_unknown: true };
+    for (const [before, after, beforeText, afterText] of [
+      [{}, unknown, '—', '未知'], [unknown, known, '未知', '2027年1月'], [known, unknown, '2027年1月', '未知'],
+    ] as const) {
+      expect(buildLeaseTransactionChanges(before, after)).toMatchObject([{ label: '起租时间', beforeText, afterText }]);
+    }
+    expect(buildLeaseTransactionChanges({}, { lease_start_month: null, is_lease_start_unknown: false })).toEqual([]);
+  });
+
   it('keeps the edit diff and optimistic-lock timestamp', () => {
     const form = source('src/app/lease-submission/components/LeaseTransactionWorkspaceForm.tsx');
     const service = source('src/services/leaseTransactionSubmitService.ts');
 
-    expect(form).toContain('buildLeaseTransactionChanges(initialData, payload)');
+    expect(form).toContain('buildLeaseTransactionEditChanges(initialData, payload)');
     expect(form).toContain('initialData.updated_at');
     expect(service).toContain('expectedUpdatedAt?: string');
     expect(service).toContain("rpc('revise_lease_transaction_v1'");

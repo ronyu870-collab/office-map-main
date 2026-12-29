@@ -1,4 +1,5 @@
 'use client'
+import { leaseRevisionPatch } from './recordModel'
 import { useState, useRef, useCallback } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
 import { logAction } from '@/src/utils/audit'
@@ -494,7 +495,7 @@ export function useXlsxImport(
           if (isLease) {
             const { data, error } = await supabase.rpc('revise_lease_transaction_v1', {
               p_source_id: existing.id, p_expected_updated_at: existing.updated_at,
-              p_patch: row, p_request_id: crypto.randomUUID(),
+              p_patch: leaseRevisionPatch(row), p_request_id: crypto.randomUUID(),
             })
             if (error || !data?.id) matchErrors.push(`第 ${rowNum} 行修改失败，请核对最新成交`)
             else updatedCount++

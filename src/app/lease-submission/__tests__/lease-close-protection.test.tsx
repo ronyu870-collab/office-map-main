@@ -83,15 +83,36 @@ describe('lease close protection', () => {
     expect(state.close).not.toHaveBeenCalled();
   });
 
-  it('selects a canonical sub-industry by its active alias', async () => {
+  it('不再显示行业，起租时间默认为空且可以切换未知', async () => {
     openForm(); await ready();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('combobox', { name: /所属行业/ }));
-    await user.keyboard('专业服务{Enter}');
-    const sub = screen.getByRole('combobox', { name: /所属子行业/ });
-    await user.click(sub);
-    await user.keyboard('顾问服务{Enter}');
-    expect(sub).toHaveValue('咨询');
+    expect(screen.queryByLabelText(/所属行业|所属子行业/)).toBeNull();
+    const month = () => document.getElementById('lease_start_month')!;
+    expect(month()).toHaveValue('');
+    fireEvent.change(month(), {target: {value: '2027-01'}});
+    fireEvent.click(screen.getByLabelText('起租时间未知'));
+    expect(month()).toBeDisabled();
+    expect(month()).toHaveValue('未知');
+    fireEvent.click(screen.getByLabelText('起租时间未知'));
+    expect(month()).toBeEnabled();
+    expect(month()).toHaveValue('');
+  });
+
+  it('不支持原生年月时使用两个下拉，选择结果可保存为草稿', async () => {
+    const type = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type')!.get!;
+    const probe = vi.spyOn(HTMLInputElement.prototype, 'type', 'get').mockImplementation(function (this: HTMLInputElement) {
+      const value = type.call(this);
+      return value === 'month' ? 'text' : value;
+    });
+    try {
+      openForm(); await ready();
+      fireEvent.change(screen.getByLabelText('起租年份'), {target:{value:'2027'}});
+      fireEvent.change(screen.getByLabelText('起租月份'), {target:{value:'01'}});
+      fireEvent.click(screen.getByRole('button', {name:'保存草稿'}));
+      await waitFor(() => expect(state.save).toHaveBeenCalled());
+      expect(state.save.mock.calls[0][2].values).toMatchObject({lease_start_month:'2027-01',is_lease_start_unknown:false});
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it('keeps the demand type keyboard-operable with the new-lease definition open', async () => {
@@ -412,11 +433,28 @@ describe('existing lease edit payload', () => {
       expect(state.update.mock.calls[0][1]).toMatchObject({transaction_year:2026,transaction_quarter:'Q2',transaction_date:'2026-06-30'});
     } finally { vi.useRealTimers(); }
   });
+  it.each([
+    {lease_start_month:'2027-01-01',is_lease_start_unknown:false},
+    {lease_start_month:null,is_lease_start_unknown:true},
+  ])('编辑时防止清空已采集的起租时间 %o', async start => {
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={{...record,...start}} />);
+    if (start.is_lease_start_unknown) fireEvent.click(screen.getByLabelText('起租时间未知'));
+    else {
+      expect(document.getElementById('lease_start_month')).toHaveValue('2027-01');
+      fireEvent.change(document.getElementById('lease_start_month')!, {target:{value:''}});
+    }
+    fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
+    expect(await screen.findByText('请选择起租年月，或勾选未知')).toBeVisible();
+    expect(state.update).not.toHaveBeenCalled();
+  });
+
   it('keeps the exact date when only remarks are edited', async () => {
     const initialData = { ...record, building_grade: '甲级', transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', updated_at: '2024-03-16T00:00:00Z' };
     render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
 
     await saveRemarks(initialData);
+    expect(state.update.mock.calls[0][1]).not.toHaveProperty('industry');
+    expect(state.update.mock.calls[0][1]).not.toHaveProperty('sub_industry');
 
     expect(state.update).toHaveBeenCalledWith(initialData.id, expect.objectContaining({
       transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', remarks: 'Updated note',
@@ -633,7 +671,7 @@ describe('新增成交的企业联想与近期成交', () => {
 it('starts a clean transaction after submitting daily rents and an unknown floor', async () => {
   const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
   state.restore.mockResolvedValueOnce({ updatedAt: '2026-10-25', draft: {
-    values: mapLeaseRecordToFormDefaults({ ...record, floor: '未知', face_rent: 5, effective_rent: 4 }),
+    values: { ...mapLeaseRecordToFormDefaults({ ...record, floor: '未知', face_rent: 5, effective_rent: 4 }), industry: '旧行业', sub_industry: '旧分类' },
     ui: {
       faceRentUnit: 'daily', effectiveRentUnit: 'daily', floorUnknown: true, floorInfoUnknown: false,
       oldAddressUnknown: false, oldSubmarketUnknown: false, oldDistrictUnknown: false, oldGradeUnknown: false,
@@ -649,11 +687,15 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   expect(document.getElementById('floor')).toBeDisabled();
   fireEvent.change(company(), { target: { value: '提交后清理' } });
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  expect(await screen.findByText('请选择起租年月，或勾选未知')).toBeVisible();
+  fireEvent.change(document.getElementById('lease_start_month')!, {target: {value: '2027-01'}});
+  fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
   expect(await screen.findByText('正在检查重复记录')).toBeVisible();
   expect(screen.queryByText('正在保存云端草稿')).toBeNull();
   await act(async () => check.resolve({hasDuplicate:false, duplicates:[]}));
   expect(await screen.findByText('正在提交…')).toBeVisible();
   expect(screen.queryByText('正在检查重复记录')).toBeNull();
+  expect(state.submit.mock.calls[0][0]).toMatchObject({industry: null, sub_industry: null, lease_start_month: '2027-01-01', is_lease_start_unknown: false});
   await act(async () => submit.resolve({success:true, data:record}));
   expect(await screen.findByRole('heading', { name: '成交已提交' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));

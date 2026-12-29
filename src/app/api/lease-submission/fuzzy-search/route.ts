@@ -12,7 +12,7 @@ const schema = z.object({
   limit:z.coerce.number().int().min(1).max(200).default(50), offset:z.coerce.number().int().min(0).default(0),
   mine:z.literal('1').optional(), count_only:z.literal('1').optional(), include_count:z.enum(['0','1']).optional(),
 });
-const displayFields = 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,remarks,agency_company,agency_person,quality_status';
+const displayFields = 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,lease_start_month,is_lease_start_unknown,remarks,agency_company,agency_person,quality_status';
 const headers = {'Cache-Control':'private, no-store'};
 
 export async function GET(request: Request) {

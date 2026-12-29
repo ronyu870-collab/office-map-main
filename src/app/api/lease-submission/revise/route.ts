@@ -6,7 +6,8 @@ import { mutationResult, unavailable } from '@/src/app/api/lease-submission/admi
 const text = z.string().nullable()
 const numeric = z.number().nonnegative().nullable()
 const patch = z.strictObject({
-  company:text, suspected_company_fullname:text, enterprise_type:text, industry:text, sub_industry:text,
+  company:text, suspected_company_fullname:text, enterprise_type:text,
+  lease_start_month:z.iso.date().endsWith('-01').nullable(), is_lease_start_unknown:z.boolean(),
   demand_type:text, new_building:text, sub_market:text, district:text, building_grade:text, floor_info:text,
   old_address:text, old_sub_market:text, old_building_grade:text, relocation_area_change:text, floor:text,
   old_district:text, remarks:text, area_sqm:numeric, face_rent:numeric, lease_term_months:numeric,
@@ -16,6 +17,8 @@ const patch = z.strictObject({
   is_manual_building:z.boolean(), is_manual_old_building:z.boolean(),
   is_face_rent_estimated:z.boolean().nullable(), is_effective_rent_estimated:z.boolean().nullable(),
 }).partial().refine(value=>Object.keys(value).length>0)
+  .refine(value => ('lease_start_month' in value) === ('is_lease_start_unknown' in value))
+  .refine(value => !(value.is_lease_start_unknown && value.lease_start_month))
 
 const schema = z.strictObject({
   p_request_id:z.string().trim().min(1).max(256), p_reason:z.string().trim().min(1).max(2000).nullish(),

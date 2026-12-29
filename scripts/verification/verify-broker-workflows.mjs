@@ -79,7 +79,7 @@ async function checkWorkspaceLayout(page, width) {
       // The full journey left a local draft before visiting the map.
       const restored = page.getByPlaceholder('请输入企业名称');
       await restored.waitFor();
-      await page.waitForFunction(expected => document.querySelector('#industry')?.value === expected, industry);
+      await page.waitForFunction(expected => document.querySelector('#lease_start_month')?.value === expected, '2027-03');
       assert.equal(await restored.inputValue(), company, 'the previous entry must be restored');
       await page.getByRole('button', { name: '取消', exact: true }).click();
       await page.getByRole('button', { name: '放弃修改并关闭', exact: true }).click();
@@ -262,8 +262,8 @@ try {
           assert.equal(authorizations.length, 1, 'filtered Excel requires explicit export authorization');
           const path = await download.path();
           const book = XLSX.readFile(path);
-          assert.equal(book.Sheets['筛选成交'].O2.v, 123.456789);
-          assert.equal(book.Sheets['筛选成交'].O3.v, 0);
+          assert.equal(book.Sheets['筛选成交'].P2.v, 123.456789);
+          assert.equal(book.Sheets['筛选成交'].P3.v, 0);
           assert.equal(book.Sheets['导出范围'].B2.v, 2);
           if (process.env.BROKER_EVIDENCE_DIR) await download.saveAs(join(process.env.BROKER_EVIDENCE_DIR, 'filtered-deals.xlsx'));
         } else {
@@ -302,19 +302,20 @@ try {
           const allBook = XLSX.readFile(await download.path(), { cellStyles: true });
           assert.equal(allBook.Sheets['租赁成交'].X2.v, 123.456789);
           assert.equal(allBook.Sheets['租赁成交'].X3.v, 0);
-          assert.equal(allBook.Sheets['租赁成交']['!ref'], 'A1:AK4');
-          assert.equal(allBook.Sheets['租赁成交']['!cols'].length, 37);
+          assert.equal(allBook.Sheets['租赁成交']['!ref'], 'A1:AL4');
+          assert.equal(allBook.Sheets['租赁成交']['!cols'].length, 38);
           if (process.env.BROKER_EVIDENCE_DIR) await download.saveAs(join(process.env.BROKER_EVIDENCE_DIR, 'all-deals.xlsx'));
         }
         await page.getByRole('button', { name: '新增成交' }).click();
         await page.getByPlaceholder('请输入企业名称').fill(company);
         await page.getByRole('button', { name: '查看近期成交' }).click();
-        const suggestion = page.getByRole('button', { name: new RegExp('采用行业：' + industry) });
+        const suggestion = page.getByRole('button', { name: /采用子市场：CBD/ });
         await suggestion.waitFor();
-        const industryInput = page.locator('#industry');
-        assert.equal(await industryInput.inputValue(), '');
+        assert.equal(await page.getByRole('button', { name: /采用行业/ }).count(), 0);
+        assert.equal(await page.locator('#industry, #sub_industry').count(), 0);
         await suggestion.click();
-        assert.equal(await industryInput.inputValue(), industry);
+        await suggestion.waitFor({ state: 'hidden' });
+        await page.locator('#lease_start_month').fill('2027-03');
         const towerInput = page.locator('#new_building');
         await towerInput.fill('合成旧楼');
         const match = page.getByRole('option', { name: tower.name });

@@ -1,4 +1,5 @@
 'use client';
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
@@ -51,6 +52,8 @@ type LeaseReadRecord = {
   lease_term_months: number | null;
   transaction_year: number | null;
   transaction_quarter: string | null;
+  lease_start_month: string | null;
+  is_lease_start_unknown: boolean;
   transaction_period: string | null;
   transaction_time_precision: string | null;
   remarks: string | null;
@@ -703,6 +706,7 @@ export default function LeaseHistoryPage() {
                           <span>{periodLabel(row)}</span>
                           {!effectiveSource && <span className="text-[var(--cd-color-text-secondary)]">{sourceLabel(row.record_source)}</span>}
                         </div>
+                        <div className="text-[var(--cd-color-text-secondary)]">起租 {formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown)}</div>
                       </td>
                       <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] font-semibold text-[var(--cd-color-text-primary)]">{row.company || '—'}</div>
@@ -804,6 +808,7 @@ export default function LeaseHistoryPage() {
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-x-4 border-t border-[var(--cd-color-border)]">
                   <DetailItem label="成交面积" value={`${fmtNumber(selectedRecord.area_sqm, 0)} ㎡`} numeric />
+                  <DetailItem label="起租时间" value={formatLeaseStartMonth(selectedRecord.lease_start_month, selectedRecord.is_lease_start_unknown)} />
                   <DetailItem label="租期" value={selectedRecord.lease_term_months == null ? '—' : `${fmtNumber(selectedRecord.lease_term_months, 0)} 个月`} numeric />
                   <DetailItem label="表面租金" value={formatLeaseRent(selectedRecord.face_rent)} numeric />
                   <DetailItem label="有效租金" value={formatLeaseRent(selectedRecord.effective_rent)} numeric />

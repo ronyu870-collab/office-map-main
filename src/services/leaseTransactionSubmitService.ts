@@ -4,7 +4,7 @@
  * @description 提供租赁成交数据的填报、查询和进度追踪功能
  */
 
-import { matchesLeasePeriod, isLeaseYear } from "@/src/app/lease-submission/leaseEntryModel";
+import { matchesLeasePeriod, isLeaseYear, leaseMonthPattern } from "@/src/app/lease-submission/leaseEntryModel";
 import { adminSubmission } from "./adminSubmission";
 import { logAction } from "@/src/utils/audit";
 import { withImpersonationHeaders } from "@/src/services/impersonationHeaders";
@@ -140,6 +140,12 @@ export async function checkFuzzyDuplicate(
   }
 }
 
+function validLeaseStart(month: unknown, unknownFlag: unknown) {
+  if (unknownFlag === true) return month === null;
+  return unknownFlag === false && typeof month === 'string' &&
+    month.endsWith('-01') && leaseMonthPattern.test(month.slice(0, -3));
+}
+
 /**
  * 提交租赁成交记录
  * @param transaction 成交记录数据
@@ -181,6 +187,10 @@ export async function submitTransaction(
 
     if (!isLeaseYear(transaction.transaction_year)) {
       return { success: false, error: "成交年份须为 2000–2050 年" };
+    }
+
+    if (!validLeaseStart(transaction.lease_start_month, transaction.is_lease_start_unknown)) {
+      return { success: false, error: "请选择起租年月，或勾选未知" };
     }
 
     // ========== 数据清洗 ==========
@@ -314,8 +324,10 @@ export async function submitTransaction(
       suspected_company_fullname:
         transaction.suspected_company_fullname || null,
       enterprise_type: transaction.enterprise_type || null,
-      industry: transaction.industry || null,
-      sub_industry: transaction.sub_industry || null,
+      industry: null,
+      sub_industry: null,
+      lease_start_month: transaction.lease_start_month || null,
+      is_lease_start_unknown: transaction.is_lease_start_unknown ?? false,
       demand_type: transaction.demand_type || null,
       relocation_area_change: transaction.relocation_area_change || null,
       new_building: cleanedBuildingName,
@@ -650,7 +662,7 @@ export async function updateTransaction(
 
     const { data: existing, error: fetchError } = await supabase
       .from("lease_transactions_active_v1")
-      .select("submitter_id, face_rent, effective_rent, new_building, updated_at")
+      .select("submitter_id, face_rent, effective_rent, new_building, updated_at, lease_start_month, is_lease_start_unknown")
       .eq("id", id.trim())
       .single();
 
@@ -683,6 +695,21 @@ export async function updateTransaction(
     }
 
     // ========== 数据清洗 ==========
+    const month = transaction.lease_start_month;
+    const unknownFlag = transaction.is_lease_start_unknown;
+    if (month !== undefined || unknownFlag !== undefined) {
+      if (month === undefined || unknownFlag === undefined) {
+        return { success: false, error: "起租月份和未知标记须同时提交" };
+      }
+      const uncollected = month === null && unknownFlag === false;
+      if (uncollected && (existing.lease_start_month != null || existing.is_lease_start_unknown)) {
+        return { success: false, error: "已采集的起租时间不能清空，请选择年月或勾选未知" };
+      }
+      if (!uncollected && !validLeaseStart(month, unknownFlag)) {
+        return { success: false, error: "请选择起租年月，或勾选未知" };
+      }
+    }
+
     const cleanedData: Partial<LeaseTransaction> = {};
 
     // 清洗数值字段
@@ -768,8 +795,8 @@ export async function updateTransaction(
       "company",
       "suspected_company_fullname",
       "enterprise_type",
-      "industry",
-      "sub_industry",
+      "lease_start_month",
+      "is_lease_start_unknown",
       "demand_type",
       "relocation_area_change",
       "sub_market",

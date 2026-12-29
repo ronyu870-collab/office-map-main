@@ -1,4 +1,5 @@
 'use client';
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 
 import * as React from 'react';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
@@ -188,6 +189,11 @@ const COLUMNS: ColDef[] = [
     label: '成交季度',
     width: 'min-w-[80px]',
     render: (r) => <span className="text-zinc-600">{fmt(r.transaction_quarter)}</span>,
+  },
+  {
+    label: '起租时间',
+    width: 'min-w-[108px]',
+    render: (r) => <span className="text-zinc-600">{formatLeaseStartMonth(r.lease_start_month, r.is_lease_start_unknown)}</span>,
   },
   {
     label: '备注',
