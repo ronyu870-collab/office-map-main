@@ -276,6 +276,7 @@ export function QuarterlyUpdateWorkspace() {
   const [draftUserId, setDraftUserId] = React.useState('');
   const isPreview = isImpersonating || previewAsUserId !== null;
   const [previewUserName, setPreviewUserName] = React.useState('');
+  const [marketSelection, setMarketSelection] = React.useState<{scope: string; name: string} | null>(null);
   const [tabSelection, setTabSelection] = React.useState<{ tab: DraftTab; targetKey: string }>();
   const [mobileSelection, setMobileSelection] = React.useState<Record<string, string>>({});
   const mobileScrollRef = React.useRef<HTMLDivElement>(null);
@@ -889,6 +890,7 @@ export function QuarterlyUpdateWorkspace() {
       if (safeToSaveOnSwitch && (outgoingDraft.dirty || outgoingDraft.saving) && !await manualSave()) return;
       if (canSave && formalWriteBlocked && outgoingDraft.dirty) queuedDraftSaves.current.set(draftStore, 'verify');
       setValidationScope('');
+      setMarketSelection(null);
       setTabSelection({ tab: nextTab, targetKey });
       setCompletionNotice(null);
       setSubmitError(null);
@@ -978,6 +980,11 @@ export function QuarterlyUpdateWorkspace() {
 
   const filteredBuildings = myBuildings.filter((building: any) => building._category === currentTab);
   const mobileScope = `${draftUserId}:${submitYear}:${submitQuarter}:${currentTab}`;
+  const marketName = (building: { submarket?: unknown }) => String(building.submarket ?? '').trim() || '未分类';
+  const markets = [...new Set<string>(filteredBuildings.map(marketName))];
+  const selectedMarket = marketSelection?.scope === mobileScope && markets.includes(marketSelection.name) ? marketSelection.name : '';
+  // Only the visible grid and its paste coordinates are narrowed. Submission stays category-wide.
+  const visibleBuildings = selectedMarket ? filteredBuildings.filter(b => marketName(b) === selectedMarket) : filteredBuildings;
   const categoryProjects = new Map(filteredBuildings.map(building => [
     `${building._isFutureSupply ? 'future' : 'regular'}:${building.id}`, building,
   ]));
@@ -996,13 +1003,13 @@ export function QuarterlyUpdateWorkspace() {
     return [{ building, row }];
   }) : [];
   const mobileSelectionScope = JSON.stringify([mobileScope, targetKey]);
-  const selectedIndex = filteredBuildings.findIndex((building) => projectKey(building) === (mobileSelection[mobileSelectionScope] ?? targetRow));
+  const selectedIndex = visibleBuildings.findIndex((building) => projectKey(building) === (mobileSelection[mobileSelectionScope] ?? targetRow));
   const mobileIndex = Math.max(0, selectedIndex);
-  const mobileBuilding = filteredBuildings[mobileIndex];
+  const mobileBuilding = visibleBuildings[mobileIndex];
   const mobileKey = mobileBuilding ? projectKey(mobileBuilding) : '';
-  const notedBuilding = note?.scope === mobileScope ? filteredBuildings.find(building => projectKey(building) === note.project) : undefined;
+  const notedBuilding = note?.scope === mobileScope ? visibleBuildings.find(building => projectKey(building) === note.project) : undefined;
   const selectMobileProject = (index: number) => {
-    const building = filteredBuildings[index];
+    const building = visibleBuildings[index];
     if (building) setMobileSelection((selection) => ({ ...selection, [mobileSelectionScope]: projectKey(building) }));
   };
   React.useEffect(() => {
@@ -1053,13 +1060,13 @@ export function QuarterlyUpdateWorkspace() {
   };
   const applyBatch = (changes: ReturnType<typeof planQuarterlyBatch>) => {
     if (readOnly || submissionLock.current || batch?.scope !== mobileScope) return '当前范围不可写，请重新打开批量填写。';
-    if (batch.projectKeys.length !== filteredBuildings.length || filteredBuildings.some((building, index) => batch.projectKeys[index] !== projectKey(building))) {
+    if (batch.projectKeys.length !== visibleBuildings.length || visibleBuildings.some((building, index) => batch.projectKeys[index] !== projectKey(building))) {
       return '项目分配或顺序已变化，请重新打开批量填写。';
     }
     const candidates = new Map<number, Record<string, unknown>>();
     const changed = new Map<number, Set<string>>();
     for (const cell of changes) {
-      const building = filteredBuildings[cell.row];
+      const building = visibleBuildings[cell.row];
       if (!building) return '项目范围已变化，请重新打开批量填写。';
       candidates.set(cell.row, { ...(candidates.get(cell.row) ?? rowState(building)), [cell.field]: cell.value });
       const fields = changed.get(cell.row) ?? new Set<string>();
@@ -1067,13 +1074,13 @@ export function QuarterlyUpdateWorkspace() {
       changed.set(cell.row, fields);
     }
     for (const [index, values] of candidates) {
-      const building = filteredBuildings[index];
+      const building = visibleBuildings[index];
       const problem = getQuarterlyRowIssues(values as ReturnType<typeof rowState>, totalAreaFor(building))
         .find(issue => issue.severity === 'error' && issue.field && changed.get(index)?.has(issue.field));
       if (problem) return `${projectLabel(building)}：${problem.message}`;
     }
     const cells = changes.map(cell => {
-      const building = filteredBuildings[cell.row];
+      const building = visibleBuildings[cell.row];
       return { kind: building._isFutureSupply ? 'future' as const : 'regular' as const, id: building.id, legacyId: building._assignmentId, field: cell.field, value: cell.value, before: rowState(building)[cell.field] };
     });
     draftStore.editCells(cells);
@@ -1099,7 +1106,7 @@ export function QuarterlyUpdateWorkspace() {
     const column = BATCH_COLUMNS.findIndex(item => item.field === target.dataset.quarterlyField);
     if (!/[\t\r\n]/.test(text) || !Number.isInteger(row) || column < 0) return;
     event.preventDefault();
-    setBatch({ scope: mobileScope, row, column, text, projectKeys: filteredBuildings.map(projectKey) });
+    setBatch({ scope: mobileScope, row, column, text, projectKeys: visibleBuildings.map(projectKey) });
   };
 
   const attemptState = React.useMemo(() => {
@@ -1122,7 +1129,8 @@ export function QuarterlyUpdateWorkspace() {
     return true;
   };
   const focusIssue = (index: number, field: string) => {
-    selectMobileProject(index);
+    setMarketSelection(null);
+    setMobileSelection(previous => ({ ...previous, [mobileSelectionScope]: projectKey(filteredBuildings[index]) }));
     window.requestAnimationFrame(() => {
       const root = window.innerWidth < 768 ? mobileScrollRef.current : document.querySelector(`tr[data-batch-row="${index}"]`);
       const input = root?.querySelector<HTMLElement>(`[data-quarterly-field="${field}"]`);
@@ -1451,14 +1459,14 @@ export function QuarterlyUpdateWorkspace() {
         {submitError && <p role="alert">{submitError}</p>}
       </Dialog>
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
-        initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
+        initial={batch} rows={visibleBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
         onClose={() => setBatch(null)} onApply={applyBatch} />}
       {note && notedBuilding && <Dialog open onOpenChange={open => { if (!open) setNote(null); }} title="单元格备注"
         description={readOnly ? '当前为只读模式。' : '备注随季度草稿保存，并在正式提交时一同记录。'}
         footer={<Button onClick={() => setNote(null)}>完成</Button>}>
         <div className="grid gap-3 text-sm">
           <label>项目<select className="mt-1 block min-h-11 w-full rounded-md border px-2" value={note.project} onChange={event => setNote({ ...note, project: event.target.value })}>
-            {filteredBuildings.map((building) => <option key={projectKey(building)} value={projectKey(building)}>{projectLabel(building)}</option>)}
+            {visibleBuildings.map((building) => <option key={projectKey(building)} value={projectKey(building)}>{projectLabel(building)}</option>)}
           </select></label>
           <label>字段<select className="mt-1 block min-h-11 w-full rounded-md border px-2" value={note.field} onChange={event => setNote({ ...note, field: event.target.value })}>
             {BATCH_COLUMNS.slice(0, -1).map(({ label, field }) => <option key={field} value={field}>{label}</option>)}
@@ -1487,6 +1495,13 @@ export function QuarterlyUpdateWorkspace() {
             </button>
           ))}
         </div>
+        {markets.length > 0 && <select aria-label="按子市场筛选" value={selectedMarket}
+          onChange={event => setMarketSelection({ scope: mobileScope, name: event.target.value })}
+          className="min-h-9 max-w-44 rounded-md border border-slate-300 bg-white px-2 text-[13px] text-slate-700">
+          <option value="">全部子市场</option>
+          {markets.map(name => <option key={name} value={name}>{name}</option>)}
+        </select>}
+        {selectedMarket && <span className="text-xs text-slate-600">显示 {visibleBuildings.length} 栋 · 提交范围为本等级全部项目</span>}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {exceptionCount > 0 && <span className="mr-2 hidden whitespace-nowrap text-[13px] tabular-nums text-zinc-600 md:inline">待检查 {exceptionCount}</span>}
           {canCompareHistory && (
@@ -1520,12 +1535,12 @@ export function QuarterlyUpdateWorkspace() {
               )}
             </>
           )}
-          {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
+          {visibleBuildings.length > 0 && (!readOnly || visibleBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
             onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
             <summary className="min-h-9 cursor-pointer rounded px-1.5 py-2 text-[13px] font-medium text-zinc-700 sm:px-2">填写工具</summary>
             <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-30 flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
-              {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
+              {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: visibleBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
               <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
             </div>
           </details>}
@@ -1687,9 +1702,9 @@ export function QuarterlyUpdateWorkspace() {
                 </tr>
               </thead>
               <tbody>
-                {filteredBuildings.length === 0 ? (
+                {visibleBuildings.length === 0 ? (
                   <tr><td colSpan={desktopColCount} className="p-10 text-center text-sm text-zinc-400">当前分类没有需要填报的项目。</td></tr>
-                ) : filteredBuildings.map((building: any, index: number) => {
+                ) : visibleBuildings.map((building: any, index: number) => {
                   const draft = rowState(building);
                   const totalArea = totalAreaFor(building);
                   const issues = rowIssuesFor(building);
@@ -1744,21 +1759,21 @@ export function QuarterlyUpdateWorkspace() {
               <div className="relative">
                 <label htmlFor="mobile-project-picker" className="sr-only">选择项目</label>
                 <select id="mobile-project-picker" value={mobileKey} onChange={(event) => {
-                  const index = filteredBuildings.findIndex((building) => projectKey(building) === event.target.value);
+                  const index = visibleBuildings.findIndex((building) => projectKey(building) === event.target.value);
                   selectMobileProject(index);
                 }} className="min-h-11 w-full min-w-0 appearance-none truncate rounded-md border border-slate-200 bg-white py-2 pl-3 pr-9 text-base font-semibold text-[#003e7e] outline-none focus:border-[#003e7e] focus:ring-2 focus:ring-[#003e7e]/10">
-                  {filteredBuildings.map((building: any) => <option key={projectKey(building)} value={projectKey(building)}>{String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '-')}</option>)}
+                  {visibleBuildings.map((building: any) => <option key={projectKey(building)} value={projectKey(building)}>{String(building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '-')}</option>)}
                 </select>
                 <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
               </div>
               <div className="flex items-center justify-between">
                 <button type="button" onClick={() => selectMobileProject(mobileIndex - 1)} disabled={mobileIndex === 0} className="inline-flex min-h-11 items-center gap-1 pr-3 text-[13px] font-medium text-[#003e7e] disabled:text-slate-300"><ChevronLeft size={14} aria-hidden="true" />上一个</button>
-                <span className="text-[13px] tabular-nums text-slate-500" aria-label="项目序号">{mobileIndex + 1} / {filteredBuildings.length}</span>
-                <button type="button" onClick={() => selectMobileProject(mobileIndex + 1)} disabled={mobileIndex === filteredBuildings.length - 1} className="inline-flex min-h-11 items-center gap-1 pl-3 text-[13px] font-medium text-[#003e7e] disabled:text-slate-300">下一个<ChevronRight size={14} aria-hidden="true" /></button>
+                <span className="text-[13px] tabular-nums text-slate-500" aria-label="项目序号">{mobileIndex + 1} / {visibleBuildings.length}</span>
+                <button type="button" onClick={() => selectMobileProject(mobileIndex + 1)} disabled={mobileIndex === visibleBuildings.length - 1} className="inline-flex min-h-11 items-center gap-1 pl-3 text-[13px] font-medium text-[#003e7e] disabled:text-slate-300">下一个<ChevronRight size={14} aria-hidden="true" /></button>
               </div>
             </nav>}
             <div ref={mobileScrollRef} className="min-h-0 flex-1 overflow-y-auto" aria-label="手机项目填写区">
-            {filteredBuildings.length === 0 && <p className="p-10 text-center text-sm text-zinc-400">当前分类没有需要填报的项目。</p>}
+            {visibleBuildings.length === 0 && <p className="p-10 text-center text-sm text-zinc-400">当前分类没有需要填报的项目。</p>}
             {mobileBuilding && [mobileBuilding].map((building: any) => {
               const draft = rowState(building);
               const totalArea = totalAreaFor(building);

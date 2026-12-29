@@ -2,13 +2,14 @@
 
 import * as React from 'react'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, ChevronRight, History, User } from 'lucide-react'
+import { SubmarketSummaryDialog } from './SubmarketSummaryDialog'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { masterConfirmation, stockMasterColumns, type MasterSource } from '@/src/components/admin/quarterly-report/quarterlyMasterPatch'
 import { adminSubmission } from '@/src/services/adminSubmission'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
-import { baselineComparator } from '@/src/lib/buildings/baselineSort'
+import { baselineComparator, baselineGrade } from '@/src/lib/buildings/baselineSort'
 import { draftEntries } from '@/src/components/admin/submissionReliability'
 import { exportUnifiedQuarterlyWorkbook } from '@/src/components/admin/quarterly-report/exportQuarterlyWorkbook'
 import { QuarterlyExcelActions } from '@/src/components/admin/quarterly-report/QuarterlyExcelActions'
@@ -43,6 +44,12 @@ const TAB_KEYS: readonly Tab[] = ['GradeA', 'GradeB', 'BP']
 export function categoryForGrade(grade: unknown): Tab {
   const value = String(grade ?? '').trim().toUpperCase()
   return value.includes('BP') || value === 'BUSINESS PARK' ? 'BP' : value.startsWith('B') ? 'GradeB' : 'GradeA'
+}
+
+// Match report navigation without changing the server's historical submission categories.
+function displayTab(grade: string): Tab {
+  const group = baselineGrade(grade)
+  return group === 'B' ? 'GradeB' : group === 'BP' ? 'BP' : categoryForGrade(grade)
 }
 
 export const draftFields = [...BATCH_COLUMNS, { field: 'qOwner', label: '业主' }, { field: 'qPropMan', label: '物业公司' }]
@@ -447,7 +454,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         priorMetric,
         priorMetricsByPeriod,
         future,
-        tab: categoryForGrade(project.grade),
+        tab: displayTab(project.grade),
         key,
         assigned,
         assignedIds,
@@ -519,6 +526,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [people, setPeople] = React.useState<{ id: string; name: string }[]>([])
   const [tab, setTab] = React.useState<Tab>('GradeA')
   const [query, setQuery] = React.useState('')
+  const [summaryOpen, setSummaryOpen] = React.useState(false)
   const [submarketFilter, setSubmarketFilter] = React.useState('')
   const [ownerFilter, setOwnerFilter] = React.useState('')
   const [statusFilter, setStatusFilter] = React.useState('')
@@ -729,6 +737,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     const latest = String(row.baseline[field] ?? '')
     return edit && !sameField(field, edit.original, latest) ? [{ row, field, label, latest, edit }] : []
   }))
+  const conflictedStock = new Set(conflicts.filter(({ row }) => !row.future).map(({ row }) => row.key))
   const hasFilters = Boolean(query.trim() || submarketFilter || ownerFilter || statusFilter || anomalyOnly || editedOnly)
   const resetFilters = () => {
     setQuery('')
@@ -879,10 +888,10 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     let activeTab: Tab | undefined
     try {
       // Group changed rows by tab so cross-tab edits obey the RPC's per-tab check cleanly.
-      const tabsToSubmit = TAB_KEYS.filter(t => changed.some(r => r.tab === t))
+      const tabsToSubmit = TAB_KEYS.filter(t => changed.some(r => categoryForGrade(r.grade) === t))
       for (const targetTab of tabsToSubmit) {
         activeTab = targetTab
-        const subset = changed.filter(r => r.tab === targetTab)
+        const subset = changed.filter(r => categoryForGrade(r.grade) === targetTab)
         const regularRows = subset.filter(r => !r.future).map(patch)
         const futureRows = subset.filter(r => r.future).map(patch)
         const args = {
@@ -1400,6 +1409,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             className="min-h-9 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-700 outline-none focus:border-[#003e7e]"
           >
             <option value="">全部子市场</option>
+            {submarketFilter && !submarkets.includes(submarketFilter) && (
+              <option value={submarketFilter}>{submarketFilter}（本季无项目）</option>
+            )}
             {submarkets.map(m => (
               <option key={m} value={m}>
                 {m}
@@ -1502,17 +1514,34 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             </button>
           ) : null}
 
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex flex-wrap items-center gap-3">
             <span className="whitespace-nowrap text-xs tabular-nums text-slate-500">
               共 {visible.length} 栋
               {visibleFuture.length > 0 ? `（含未来供应 ${visibleFuture.length}）` : ''}
             </span>
+            <Button variant="secondary" disabled={!rows || busy || refreshing || refreshFailed} onClick={() => setSummaryOpen(true)}>子市场汇总</Button>
             <Button disabled={!dirty || busy || refreshing || refreshFailed || conflicts.length > 0} onClick={review}>
               {label}
             </Button>
           </div>
         </div>
       </div>
+
+      {rows && <SubmarketSummaryDialog key={reload} open={summaryOpen} onClose={() => setSummaryOpen(false)}
+        year={year} quarter={quarter} mobile={isMobile} config={config} initialTab={tab} selected={submarketFilter}
+        conflictCount={conflictedStock.size}
+        futureCount={changed.filter(r => r.future).length}
+        getPatches={() => changed.filter(r => !r.future && !conflictedStock.has(r.key)).map(r => {
+          if (evaluateRow(r).hasError) throw new Error('请先修正填报错误后再预览。')
+          return { id: r.id, expected: r.expected, fields: patch(r) }
+        })}
+        onSelect={(next, name) => {
+          resetFilters()
+          setTab(next)
+          setExpandedMetaKey(null)
+          setSubmarketFilter(name)
+          setSummaryOpen(false)
+        }} />}
 
       {saved > 0 ? (
         <div

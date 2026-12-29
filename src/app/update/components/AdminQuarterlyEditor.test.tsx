@@ -1,3 +1,5 @@
+import * as reportData from '@/src/components/admin/quarterly-report/data';
+import { buildReport } from '@/src/components/admin/quarterly-report/model';
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -129,6 +131,96 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AdminQuarterlyEditor workbench', () => {
+  function mockSummary() {
+    return vi.spyOn(reportData, 'loadReport').mockImplementation(async (period, config, _, capture) => {
+      const input = { period, capturedAt: '2026-12-10T03:00:00Z', users: [], previousMetrics: [],
+        buildings: [{ id: 'stock-a1', name: '国贸一期', grade: 'A', submarket: 'CBD' },
+          { id: 'stock-b1', name: '乙级大楼', grade: '乙级', submarket: '金融街' }],
+        submissions: [{ id: String(mockState.stockFormal[0].id), building_id: 'stock-a1', record_year: 2026, record_quarter: 4,
+          created_at: '2026-12-10T02:00:00Z', total_area: 10000, vacant_area: Number(mockState.stockFormal[0].vacant_area), net_effective_rent: 320 }] };
+      capture?.(input);
+      return buildReport(input, config);
+    });
+  }
+
+  it('同楼多个冲突按一栋跳过，其他楼宇正常预览', async () => {
+    const load = mockSummary();
+    try {
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      fireEvent.change(await screen.findByLabelText('国贸一期 空置面积'), { target: { value: '1500' } });
+      fireEvent.change(screen.getByLabelText('国贸一期 报价'), { target: { value: '450' } });
+      Object.assign(mockState.stockFormal[0], { id: 'new', asking_rent: 500, vacant_area: 3000, vacancy_rate: 30 });
+      fireEvent.click(screen.getByText('模拟导入完成'));
+      await screen.findByText('保留本地值（450）');
+      fireEvent.click(screen.getByText('子市场汇总'));
+      expect(await screen.findByText(/已跳过 1 栋冲突草稿/)).toBeVisible();
+      expect(await screen.findByText(/按本季最新正式提交统计/)).toBeVisible();
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('CBD').closest('tr')).toHaveTextContent('30.0%');
+      expect(dialog.queryByText(/含 .* 栋未提交修改/)).toBeNull();
+      fireEvent.click(dialog.getByText('乙级'));
+      fireEvent.click(dialog.getByText('金融街'));
+      fireEvent.change(screen.getByLabelText('乙级大楼 空置面积'), { target: { value: '800' } });
+      fireEvent.click(screen.getByText('子市场汇总'));
+      expect(await screen.findByText(/含 1 栋未提交修改/)).toBeVisible();
+      expect(screen.getByText(/已跳过 1 栋冲突草稿/)).toBeVisible();
+      expect(within(screen.getByRole('dialog')).getByText('金融街').closest('tr')).toHaveTextContent('10.0%');
+    } finally { load.mockRestore(); }
+  });
+
+  it('清空不回填，改回原值后仅提示未来供应，刷新绕过缓存', async () => {
+    const load = mockSummary();
+    try {
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      const vacancy = await screen.findByLabelText('国贸一期 空置面积');
+      fireEvent.change(vacancy, { target: { value: '' } });
+      fireEvent.change(screen.getByLabelText('CBD未来地块 报价'), { target: { value: '300' } });
+      fireEvent.click(screen.getByText('子市场汇总'));
+      await screen.findByText(/含 1 栋未提交修改/);
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('已交/计入')).toBeVisible();
+      expect(dialog.getByText('CBD').closest('tr')!.cells[4]).toHaveTextContent('—');
+      fireEvent.click(dialog.getByText('CBD'));
+      fireEvent.change(vacancy, { target: { value: '2000' } });
+      fireEvent.click(screen.getByText('子市场汇总'));
+      await screen.findByText(/按本季最新正式提交统计/);
+      const reopened = within(screen.getByRole('dialog'));
+      expect(reopened.getByText(/1 栋未来供应修改未计入/)).toBeVisible();
+      expect(reopened.getByText('CBD').closest('tr')).toHaveTextContent('20.0%');
+      expect(reopened.getByText(/数据更新于/)).toBeVisible();
+      expect(load).toHaveBeenCalledOnce();
+      mockState.stockFormal[0].vacant_area = 2500;
+      fireEvent.click(reopened.getByText('刷新'));
+      expect((await reopened.findByText('CBD')).closest('tr')).toHaveTextContent('25.0%');
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally { load.mockRestore(); }
+  });
+
+  it('按正式补丁预览空置与租金，跨等级返回筛选并复用数据', async () => {
+    mockState.buildings[1].grade = '乙级';
+    const load = mockSummary();
+    try {
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      fireEvent.change(await screen.findByLabelText('国贸一期 空置面积'), { target: { value: '1500' } });
+      fireEvent.click(screen.getByText('子市场汇总'));
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(await dialog.findByText(/含 1 栋未提交修改/)).toBeVisible();
+      const row = dialog.getByText('CBD').closest('tr')!;
+      expect(row).toHaveTextContent('15.0%');
+      expect(row).toHaveTextContent('320.0');
+      fireEvent.click(dialog.getByText('展开环同比'));
+      expect(dialog.getByText('租金同比')).toBeVisible();
+      fireEvent.click(dialog.getByText('乙级'));
+      fireEvent.click(dialog.getByText('金融街'));
+      expect(screen.getByLabelText('子市场')).toHaveValue('金融街');
+      expect(screen.getByLabelText('乙级大楼 报价')).toBeVisible();
+      fireEvent.click(screen.getByText('子市场汇总'));
+      await screen.findByText(/含 1 栋未提交修改/);
+      expect(load).toHaveBeenCalledOnce();
+      expect(mockState.submitMock).not.toHaveBeenCalled();
+    } finally { load.mockRestore(); }
+  });
+
   it.each([false, true])('仅纠正选中楼宇的面积并同步提交重算空置率，手机模式 %s', async mobile => {
     vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     try {
