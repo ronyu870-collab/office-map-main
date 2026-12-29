@@ -18,7 +18,7 @@ export type ResolveModelRouteInput = Readonly<{
   attempt?: 'primary' | 'fallback';
   budget?: ModelBudgetInput;
   reasoningEffort?: 'low' | 'high';
-  workload?: 'pitch-writing';
+  workload?: 'pitch-writing' | 'lease-extraction';
   deepMode?: boolean;
 }>;
 
@@ -47,7 +47,8 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
     const deepChat = role === 'chat.agent' && !!input.reasoningEffort && provider === 'deepseek';
     const pitchWriting = role === 'chat.agent' && input.workload === 'pitch-writing';
     const deepWriting = roleProfile.mode === 'deep' || (role === 'chat.agent' && !!input.deepMode && provider === 'deepseek');
-    const outputLimit = deepWriting || deepChat || pitchWriting ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
+    const outputLimit = deepWriting || deepChat || pitchWriting ? SLOW_CHAT_OUTPUT_TOKENS
+      : role === 'chat.agent' && input.workload === 'lease-extraction' ? 6144 : roleProfile.defaultMaxOutputTokens;
     const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
     const timeoutMs = role === 'pitch.slide' ? Math.min(deploymentTimeoutMs, 45_000)
       : deepWriting ? deepDeploymentTimeout(env, { timeoutMs: deploymentTimeoutMs })
