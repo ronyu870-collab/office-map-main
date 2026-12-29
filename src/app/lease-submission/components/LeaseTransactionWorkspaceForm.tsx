@@ -651,6 +651,10 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
           && Array.isArray(review.review?.notes) && review.review.notes.every(note => typeof note === 'string')
           && Array.isArray(review.review.values) && review.review.values.every(item => item && typeof item.field === 'string'
             && typeof item.display === 'string' && typeof item.sourceSnippet === 'string'
+            && (item.candidates === undefined || (Array.isArray(item.candidates) && item.candidates.length <= 10
+              && item.candidates.every(candidate => candidate && typeof candidate.id === 'string' && candidate.id.trim()
+                && typeof candidate.name === 'string' && candidate.name.trim())
+              && new Set(item.candidates.map(candidate => candidate.id)).size === item.candidates.length))
             && (item.uncertainReason == null || typeof item.uncertainReason === 'string')
             && ['string', 'number', 'boolean'].includes(typeof item.value)) ? review : null,
       };
@@ -1206,11 +1210,10 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 const {field,value}=item;
                 if(field==='old_address'||field==='new_building'){
                   const old=field==='old_address';
+                  if (!item.buildingId && String(value).trim() === getValues(field)?.trim()) continue;
                   if(old){setOldAddressUnknown(false);setOldSubmarketUnknown(false);setOldDistrictUnknown(false);setOldGradeUnknown(false);}
                   if(item.buildingId){ selectBuilding(item.buildingId,old);continue; }
-                  if(old){setManualOldBuilding(true);setOldBuildingLocked(false);}
-                  else {setManualBuilding(true);setBuildingLocked(false);}
-                  setValue(old?'is_manual_old_building':'is_manual_building',true,{shouldDirty:true});
+                  enableManual(old);
                 }
                 if(field==='lease_start_month')setValue('is_lease_start_unknown',false,{shouldDirty:true});
                 if(field==='face_rent'&&item.unit)setFaceRentUnit(item.unit);

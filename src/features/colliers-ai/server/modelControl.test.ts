@@ -593,3 +593,22 @@ it('grants deep chat the 110s deep deployment timeout and disables thinking clea
   expect(bodies[0].thinking).toEqual({ type: 'disabled' });
   expect(bodies[0].reasoning_effort).toBeUndefined();
 });
+
+it('成交识别独立默认 Pro，禁用思考并发送原生 JSON，普通查询仍走快速档', async () => {
+  const db = fixture(), actor = identity();
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL_PROFESSIONAL', undefined);
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, control, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined };
+  const provider = vi.fn<typeof fetch>(async () => modelResponse());
+  vi.stubGlobal('fetch', provider);
+  const runtime = controlledSdkModel({ ...args, workload: 'lease-extraction', nativeJson: true });
+  expect(runtime.timeout).toBeGreaterThanOrEqual(20000);
+  expect(controlledSdkModel(args).destination.modelId).toBe('deepseek-flash');
+  const response = streamText({ model: runtime.model, prompt: 'json', temperature: 0, maxRetries: 0 });
+  await response.text;
+  expect(JSON.parse(String(provider.mock.calls[0][1]?.body))).toMatchObject({
+    model: 'deepseek-v4-pro', thinking: { type: 'disabled' }, response_format: { type: 'json_object' }, temperature: 0,
+  });
+  await runtime.settle({ inputTokens: 20, outputTokens: 2 });
+});

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, it, expect, vi } from 'vitest';
 import { recognizeDeal } from '@/src/app/lease-submission/recognizeDeal';
-import { POST } from './route';
+import { POST, maxDuration } from './route';
 import { adminPermissions } from '@/src/lib/permissions/testing';
 const mocks = vi.hoisted(() => ({
   verify: vi.fn(),
@@ -202,3 +202,148 @@ it('omits industry queries and prompt entries', async () => {
   expect(prompt).not.toHaveProperty('industries');
   expect(prompt).not.toHaveProperty('industryCandidates');
 });
+
+it('prefers the final supported correction and retains prose after a contact', async () => {
+  const text = '联系人张三 面积1200平，不对，是1500平';
+  mocks.generate.mockResolvedValueOnce(output(JSON.stringify({ values: [
+    ...values, { ...values[0], value: 1500, sourceSnippet: '1500平' },
+  ] })));
+  const result = await (await send({ text })).json();
+  expect(result.values).toMatchObject([{value:1500}]);
+  expect(mocks.generate.mock.calls[0][0]).toMatchObject({temperature:0});
+  expect(mocks.generate.mock.calls[0][0].prompt).toContain('面积1200平');
+  expect(mocks.generate.mock.calls[0][0].prompt).not.toContain('张三');
+});
+it('returns explicit scope even if the model supplied unsafe mixed values', async () => {
+  mocks.generate.mockResolvedValueOnce(output(JSON.stringify({ deal_scope:'multiple_deals', values })));
+  expect(await (await send()).json()).toMatchObject({deal_scope:'multiple_deals',values:[]});
+});
+
+it('removes the contact and phone without consuming unpunctuated deal facts', async () => {
+  const text = '联系人王总 13800138000，签了国贸中心1200平租金260';
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  expect((await send({text})).status).toBe(200);
+  const prompt = mocks.generate.mock.calls[0][0].prompt;
+  expect(prompt).not.toMatch(/王总|13800138000/);
+  expect(prompt).toContain('签了国贸中心1200平租金260');
+});
+
+it.each(['联系人：张三, 李四，','微信：成交小王，','微信：成交小王','微信：租金小王，','联系人张三，','联系人张三负责对接，','联系人：Alice，','微信：小王，','联系人张三负责对接','微信小王','联系人：Alice Wang'])('模型载荷完整脱敏 %s',async prefix=>{
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  const facts = '面积800平租金260';
+  await send({text:prefix+facts});
+  const text = JSON.parse(mocks.generate.mock.calls[0][0].prompt).text;
+  expect(text).not.toMatch(/张三|李四|Alice|Wang|小王|负责对接|成交|租金小王/);
+  expect(text).toContain(facts);
+});
+it('给鉴权、模型和结算预留时间',()=>expect(maxDuration).toBe(45));
+
+it.each([
+  ['张三，李四','面积800平'], ['张三、李四','面积800平'], ['张三, 李四','面积800平'],
+  ['张三， 李四、王总, 赵经理','租金260，面积800平'],
+  ['张三，李四','楼宇国贸中心，企业星河，租期三年'],
+  ['张三，李四','装修两月，起租明年，新租，免租两月'],
+])('联系人列表脱敏并保留成交字段 %s %s',async (names,facts)=>{
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({text:'联系人：'+names+'，'+facts});
+  const text = JSON.parse(mocks.generate.mock.calls[0][0].prompt).text;
+  expect(text).not.toMatch(/张三|李四|王总|赵经理/);
+  expect(text).toContain(facts);
+});
+
+it.each(['联系人：张三，李四面积800平','联系人：张三，成交小王，面积800平','联系人：张三、王总，李四，面积800平'])('多联系人与紧邻正文分开处理 %s',async raw=>{
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({text:raw});
+  const text = JSON.parse(mocks.generate.mock.calls[0][0].prompt).text;
+  expect(text).not.toMatch(/张三|李四|王总|成交小王/);
+  expect(text).toContain('面积800平');
+});
+
+it.each([
+  ['联系人：张三，李四（乙方）', '面积800平'],
+  ['联系人：张三，李四（物业）', '面积800平'],
+  ['联系人：张三，李四（租户）', '面积800平'],
+  ['联系人：张三，王平', '面积800平'],
+  ['联系人：张三，王一平', '面积800平'],
+  ['联系人：张三，李一平（物业）', '面积800平'],
+  ['联系人：张三，王二平、陈三平经理', '面积800平'],
+  ['联系人：张三，李一平（物业） [已隐去]', '八百平，租金260'],
+  ['联系人：王一平', '一千平，面租每月260'],
+  ['联系人：张三，王一平', '八百平米，租金260'],
+  ['联系人：张三，王平  手机：13800138000、李四 邮箱：li@example.org', '面积800平'],
+  ['联系人：张三，13800138000，王平', '面积800平'],
+  ['联系人：张三，王平（租户）经理', '星河科技，国贸中心，面积800平'],
+  ['联系人：张三，李四 13800138000', '面积800平'],
+  ['联系人：张三，王平经理（物业） 13800138000', '面积800平'],
+  ['联系人：张三，李四(租户)先生 li@example.org', '面积800平'],
+  ['联系人：张三，李四 微信号：wx_abc123', '面积800平'],
+  ['联系人：张三，李四 [已隐去]、王平（物业）', '面积800平'],
+  ['联系人：张三，王平（物业/租户）', '面积800平'],
+  ['联系人：张三，王平（面积800平）', '面积800平'],
+  ['联系人：张三，王平', '未签约，面积800平'],
+  ['联系人：张三', '星河银行，面积800平'],
+  ['联系人：张三', '远洋资本，面积800平'],
+  ['联系人：张三', 'SOHO，面积800平'],
+  ['联系人：张三', '星河科技（租户），面积800平'],
+  ['联系人：张三', '国贸国际，面积800平'],
+  ['联系人：张三', '日租，面积800平'],
+  ['联系人：张三', '18F，面积800平'],
+  ['对接人：张三(甲方)/李四先生和王女士', '面积800平'],
+  ['微信号：张三，Alice Wang、wx_123-x', '面积800平'],
+  ['联系人：张三，李四经理(甲方)', '星河科技，国贸中心，面积800平'],
+  ['联系人：张三', '星河科技，国贸中心，面积800平'],
+  ['联系人：张三', '未成交，面积800平'],
+  ['联系人：张三', '国贸中心，面积800平'],
+  ['联系人：张三', '意向，面积800平'],
+  ['联系人：张三', '还在谈，面积800平'],
+  ['联系人：张三', 'Q4，面积800平'],
+  ['联系人：张三', '已取消，面积800平'],
+  ['联系人：张三', '星河集团，面积800平'],
+  ['联系人：张三', '搬迁，面积800平'],
+  ['联系人：张三', '续租，面积800平'],
+  ['联系人：张三', '成交，面积800平'],
+  ['对接人：张三（乙方）负责对接', '国贸广场，面积800平'],
+])('首位与并列联系人独立判断 %s 后保留 %s',async (contacts,facts)=>{
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({text:contacts+'，'+facts});
+  const text = JSON.parse(mocks.generate.mock.calls[0][0].prompt).text;
+  expect(text).toBe('[已隐去]，'+facts);
+});
+
+it('姓名末尾的中文数字不会拼入后面的阿拉伯数字面积',async ()=>{
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({text:'联系人张三800平租金260'});
+  expect(JSON.parse(mocks.generate.mock.calls[0][0].prompt).text).toBe('[已隐去]800平租金260');
+});
+
+it.each(['800平', '八百平', '一千二百平', '一万平', '面积800平'])('姓名中的一平不截断紧跟的面积 %s', async area => {
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({ text: '联系人：张三，王一平' + area + '租金260' });
+  expect(JSON.parse(mocks.generate.mock.calls[0][0].prompt).text).toBe('[已隐去]' + area + '租金260');
+});
+
+it.each([
+  ['王一平', '八十平租金260'],
+  ['张三', '八百平租金260'],
+  ['李四', '一千二百平租金260'],
+  ['王一平', '八百平租金260'],
+  ['李四', '十平方米租金260'],
+  ['张三', '八十平方租金260'],
+  ['张三', '十平租金260'],
+  ['张三', '面积待核实租金260'],
+  ['王一平', '租金待定'],
+  ['李四（物业）', '未成交'],
+  ['张三', '签约日期待确认'],
+])('联系人 %s 与口述正文 %s 紧连时仅保留正文', async (name, facts) => {
+  mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+  await send({ text: '联系人：赵总，' + name + facts });
+  expect(JSON.parse(mocks.generate.mock.calls[0][0].prompt).text).toBe('[已隐去]' + facts);
+});
+
+it.each(['星河科技八百平', '国贸中心八十平', '未成交', '面积800平', '八十平租金260'])(
+  '无并列姓名时保留完整业务片段 %s', async facts => {
+    mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
+    await send({ text: '联系人：赵总，' + facts });
+    expect(JSON.parse(mocks.generate.mock.calls[0][0].prompt).text).toBe('[已隐去]，' + facts);
+  },
+);

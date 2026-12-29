@@ -69,7 +69,9 @@ function visionRouteInput(control: Control, actorId: string, dataClassification:
 }
 
 function routeInput(control: Control, actorId: string, dataClassification: DataClassification,
-  complexity?: ReturnType<typeof routeComplexity>, pitchWriting = false) {
+  complexity?: ReturnType<typeof routeComplexity>, workload?: 'pitch-writing' | 'lease-extraction') {
+  const pitchWriting = workload === 'pitch-writing';
+  const leaseExtraction = workload === 'lease-extraction';
   const role = 'chat.agent' as const;
   const base = { actor: { id: actorId }, role, dataClassification };
   const { professional, deep, quick } = control.config?.modes ?? {};
@@ -100,10 +102,12 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
     }
   }
   const professionalModel = control.models?.find(model => model.id === professional?.model);
-  const quickLookup = !pitchWriting && (!complexity || complexity.mode === 'fast');
+  const quickLookup = !leaseExtraction && !pitchWriting && (!complexity || complexity.mode === 'fast');
   const chosen = quickLookup && quick ? control.models?.find(model => model.id === quick.model) : professionalModel;
   if (control.version && (!chosen || !professional)) throw new ColliersError('SERVICE_UNAVAILABLE');
   const primary = chosen ? { provider: chosen.provider, modelId: chosen.model }
+    : leaseExtraction && environment?.provider === 'deepseek' && !environment.modelId
+      ? { provider: 'deepseek' as const, modelId: process.env.DEEPSEEK_CHAT_MODEL_PROFESSIONAL?.trim() || DEEPSEEK_PRO_MODEL }
     : quickLookup && environment?.provider === 'deepseek' && !environment.modelId
       ? { provider: 'deepseek' as const, modelId: deepSeekModelForMode('quick').model } : undefined;
   const reasoningEffort = complexity?.mode === 'deep' ? 'low' : complexity?.mode === 'slow' ? complexity.reasoningEffort : undefined;
@@ -213,7 +217,7 @@ export function controlledSdkModel(input: {
   checkKnowledgeDisclosure?: (signal: AbortSignal, destination: { provider: 'deepseek' | 'openai'; modelId: string }) => Promise<void>;
   control: Control; signal: AbortSignal; checkAuthority: (signal: AbortSignal) => Promise<unknown>;
   complexity?: ReturnType<typeof routeComplexity>;
-  workload?: 'pitch-writing';
+  workload?: 'pitch-writing' | 'lease-extraction';
   pitchPermissionRevision?: string;
   visionOnly?: boolean;
   nativeJson?: boolean;
@@ -229,7 +233,7 @@ export function controlledSdkModel(input: {
   };
   assertModelPermission(control);
   const prepared = input.visionOnly ? visionRouteInput(control, identity.actorId, input.classification)
-    : routeInput(control, identity.actorId, input.classification, input.complexity, input.workload === 'pitch-writing');
+    : routeInput(control, identity.actorId, input.classification, input.complexity, input.workload);
   const { route, policy } = prepared;
   const maxSteps = input.visionOnly ? 1 : Math.min(policy?.attempts ?? 10, 10);
   const budget = 'budget' in prepared ? prepared.budget : { inputTokens: 0, limits: policy && requestBudgetLimits(policy, maxSteps) };
@@ -255,7 +259,7 @@ export function controlledSdkModel(input: {
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
     const currentRoute = input.visionOnly ? visionRouteInput(live, identity.actorId, input.classification).route
-      : routeInput(live, identity.actorId, input.classification, input.complexity, workload === 'pitch-writing').route;
+      : routeInput(live, identity.actorId, input.classification, input.complexity, workload).route;
     const body = input.nativeJson
       ? JSON.stringify({ ...JSON.parse(init.body), response_format: nativeJsonFormat(sdk.route.provider) })
       : init.body;

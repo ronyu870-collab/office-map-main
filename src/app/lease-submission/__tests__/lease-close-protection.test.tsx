@@ -1051,6 +1051,47 @@ describe('独立成交草稿', () => {
     expect(state.submit).not.toHaveBeenCalled();
   });
 
+  it.each([true,false])('采用手录楼宇，同名保留属性、异名清空并提醒 same=%s',async same=>{
+    const original = { ...record, new_building:'远山大厦', is_manual_building:true };
+    open(original);
+    await waitFor(()=>expect(company()).toHaveValue(original.company));
+    const name = same ? original.new_building : '天海大厦';
+    const group = await recognizePaste('楼宇：'+name);
+    expect(Boolean(group.queryByText(/清空原子市场/))).toBe(!same);
+    fireEvent.click(group.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button',{name:'填入所选 1 项'}));
+    expect(document.getElementById('new_building')).toHaveValue(name);
+    expect(document.getElementById('district')).toHaveValue(same?'朝阳区':'');
+    for (const value of ['CBD','甲级']) expect(Boolean(screen.queryByDisplayValue(value))).toBe(same);
+  });
+
+  it.each(['正常','非数组','空元素','名称异常'])('恢复楼宇候选草稿 %s',async scenario=>{
+    const original = {...record,updated_at:'2026-12-18T12:00:00Z'};
+    const first = open(original);
+    await waitFor(()=>expect(company()).toHaveValue(original.company));
+    const text = '楼宇：远山大厦';
+    await recognizePaste(text);
+    await saved();
+    first.unmount();
+    const form = workspace.first().data.form as {review:{review:{values:{candidates?:unknown}[]}}};
+    form.review.review.values[0].candidates = scenario==='正常' ? buildings.map(({id,name})=>({id,name}))
+      : scenario==='非数组' ? '坏数据' : scenario==='空元素' ? [null,null] : [{id:'a',name:{}},{id:'b',name:3}];
+    const { formDraft } = await import('@/src/lib/drafts/registry');
+    workspace.seed(formDraft('leaseEdit','restored-test'), form);
+    open({...original,id:'restored-test'});
+    fireEvent.click(await screen.findByRole('button',{name:'继续编辑'}));
+    if (scenario==='正常') {
+      const group = within(await screen.findByRole('group',{name:'核对后填入'}));
+      fireEvent.click(group.getByRole('button',{name:'Remote Plaza'}));
+      fireEvent.click(group.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button',{name:'填入所选 1 项'}));
+      expect(document.getElementById('district')).toHaveValue('西城区');
+    } else {
+      expect(await screen.findByDisplayValue(text)).toBeVisible();
+      expect(screen.queryByRole('group',{name:'核对后填入'})).toBeNull();
+    }
+  });
+
   it('编辑自动保存工商查询、原始粘贴和基准，恢复时只覆盖改过的字段并拦截过期提交', async () => {
     const original = { ...record, id: 'deal-a', updated_at: '2026-12-18T12:00:00Z' };
     const first = open(original);
@@ -1080,4 +1121,52 @@ describe('独立成交草稿', () => {
     expect(state.update).not.toHaveBeenCalled();
     expect(state.submit).not.toHaveBeenCalled();
   });
+});
+
+it('模板只填空白输入，原文与引导同时保留，洽谈阶段禁止预选', async () => {
+  openForm();
+  await ready();
+  fireEvent.click(screen.getByText('AI 成交识别'));
+  const area = screen.getByLabelText<HTMLTextAreaElement>('粘贴一条消息或一行成交数据，可附表头');
+  const template = screen.getByRole('button', { name: '按项填写模板' });
+  fireEvent.click(template);
+  expect(area.value).toContain('楼层：');
+  const text = '企业：星河科技，面积1500平，还在谈';
+  fireEvent.change(area, {target:{value:text}});
+  fireEvent.click(template);
+  expect(area).toHaveValue(text);
+  expect(screen.getByText('每次限 1 笔成交。')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
+  const review = await screen.findByRole('group', {name:'核对后填入'});
+  expect(screen.getByText(/疑似尚未成交/)).toBeVisible();
+  for (const row of within(review).getAllByRole('checkbox')) expect(row).not.toBeChecked();
+  expect(screen.getByRole('button', { name: /填入所选/ })).toBeDisabled();
+});
+
+async function recognizePaste(text:string) {
+  fireEvent.click(screen.getByText('AI 成交识别'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'),{target:{value:text}});
+  fireEvent.click(screen.getByRole('button',{name:'开始识别'}));
+  return within(await screen.findByRole('group',{name:'核对后填入'}));
+}
+
+it('本地多笔阻断正确标注来源',async()=>{
+  openForm(); await ready();
+  fireEvent.click(screen.getByText('AI 成交识别'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'),{target:{value:'星河新租800平，远洋续租900平'}});
+  fireEvent.click(screen.getByRole('button',{name:'开始识别'}));
+  expect(await screen.findByText(/本地规则 · 0 项/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:/填入所选/})).toBeNull();
+});
+
+it('编辑楼名后不再显示旧候选',async()=>{
+  buildings.push({...buildings[0],id:'third',name:'Synthetic Plaza'});
+  try {
+    openForm(); await ready();
+    const group = await recognizePaste('楼宇：Synthetic');
+    expect(group.getByRole('button',{name:'Synthetic Plaza'})).toBeVisible();
+    fireEvent.click(group.getByText('修改'));
+    fireEvent.change(group.getByRole('textbox'),{target:{value:'长河大厦'}});
+    expect(group.queryByRole('button',{name:'Synthetic Plaza'})).toBeNull();
+  } finally { buildings.pop(); }
 });

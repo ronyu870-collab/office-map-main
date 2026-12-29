@@ -1,13 +1,14 @@
 import { buildingChoices, matchesBuildingChoice } from '@/src/lib/broker/buildingChoices';
 import { rankMapSearchCandidates } from '@/src/app/map/model/mapSearchCandidates';
 import { expect, it, vi } from 'vitest';
-import { extractDeal, fields, type Field } from '../dealExtraction';
+import { extractDeal, verifiedSuggestion, fields, type Field } from '../dealExtraction';
 import { recognizeDeal } from '../recognizeDeal';
 vi.mock('@/src/services/Auth', () => ({
   getSessionFast: async () => ({ session: { access_token: 'synthetic' } }),
 }));
+const lookup = vi.hoisted(() => vi.fn(async () => ({ suggestions: [] })));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({
-  searchLeaseCompanies: async () => ({ suggestions: [] }),
+  searchLeaseCompanies: lookup,
 }));
 const buildings = [
   { id: 'a', name: '平安中心C座', former_names: ['远洋锐中心', '丽泽远洋锐中心', '锐中心'] },
@@ -315,7 +316,7 @@ it.each([
     { field, value, confidence: 'high', sourceSnippet, unit },
   ]);
   const item = result.values.find((i) => i.field === field);
-  expect(item).toMatchObject({ field, value, sourceSnippet, confidence: 'high' });
+  expect(item).toMatchObject({ field, value, sourceSnippet, confidence: unit ? 'medium' : 'high' });
   expect(item?.unit).toBe(unit);
   if (field === 'new_building') expect(item?.buildingId).toBe('phase3');
 });
@@ -352,7 +353,7 @@ it('keeps the original confidence and reason, marks whitespace differences and d
     ]),
   );
 });
-it('allows a verified model correction to replace an ambiguous local price and surfaces the alternative', () => {
+it('keeps the stated daily unit but requests confirmation of rent basis', () => {
   const text = '租金8.5，按天算';
   const result = extractDeal(text, ctx, [
     { field: 'face_rent', value: 8.5, unit: 'daily', confidence: 'high', sourceSnippet: text },
@@ -360,8 +361,8 @@ it('allows a verified model correction to replace an ambiguous local price and s
   expect(result.values.find((i) => i.field === 'face_rent')).toMatchObject({
     value: 8.5,
     unit: 'daily',
-    confidence: 'high',
-    uncertainReason: expect.stringContaining('元/㎡/月'),
+    confidence: 'medium',
+    uncertainReason: expect.stringContaining('表面或有效'),
   });
 });
 it('requires review for uncertain building matches even when the model returns a canonical name', () => {
@@ -414,4 +415,88 @@ it('相邻的成交日和起租日各自保留', () => {
   expect(Object.fromEntries(result.values.map(row => [row.field, row.value]))).toEqual({
     transaction_date: '2026-12-01', transaction_year: 2026, transaction_quarter: 'Q4', lease_start_month: '2027-03',
   });
+});
+
+it.each([
+  ['一万二',12000],['两万五',25000],['一千二',1200],['三千五',3500],['三百五',350],['两百六',260],
+  ['1.2万',12000],['1.2k',1200],['1.5w',15000],['1,200',1200],
+] as const)('核验面积 %s', (n,expected) => {
+  const sourceSnippet = '面积' + n + '平';
+  const row = extractDeal(sourceSnippet,ctx,[{ field:'area_sqm', value:expected, sourceSnippet, confidence:'high' }]);
+  expect(row.values[0]).toMatchObject({ field:'area_sqm', value:expected, confidence:'high' });
+});
+it.each(['两千出头','三四百平','大概八百','1,000左右','10764平方英尺','10764sqft','10764尺'])('待确认面积 %s', n => {
+  expect(extractDeal('面积'+n,ctx).values[0]).toMatchObject({ field:'area_sqm', confidence:'medium' });
+});
+it.each(['甲科技新租500平，乙科技续租800平','客户甲签约500平\n客户乙签约600平','1. 星河新租500平 2. 远洋扩租600平'])('阻断多笔 %s', text => {
+  expect(extractDeal(text,ctx)).toMatchObject({scope:'multiple_deals',values:[]});
+});
+it.each(['还在谈','没签','未签约','意向阶段','刚带看','预计下月签','黄了','取消了'])('待签 %s', status => {
+  const text = '企业：辰光科技，面积1200平，' + status;
+  expect(extractDeal(text,ctx).values.every(v => v.confidence !== 'high')).toBe(true);
+  expect(extractDeal(text+'，刚签完',ctx).scope).toBe('single_deal');
+});
+it('纠正跨句改口和原计划期限，忽略转发及无关日期', () => {
+  const text = '老王 2026-01-03 12:30：面积1200平，不对不对，1500平。原来谈3年最后签5年。合同到期日2029-01-02，看房日2025-11-12';
+  expect(Object.fromEntries(extractDeal(text,ctx).values.map(v=>[v.field,v.value]))).toEqual({area_sqm:1500,lease_term_months:60});
+});
+it('未写单位时保留警告，识别实签与倒挂', () => {
+  const text = '报价十块，实签面租七块八，有效租金每天八块五，含税';
+  const result = extractDeal(text,ctx,[{field:'face_rent',unit:'daily',value:7.8,sourceSnippet:'面租七块八',confidence:'high'}]);
+  expect(result.values.find(v=>v.field==='face_rent')).toMatchObject({value:7.8,unit:'daily',confidence:'medium',uncertainReason:expect.stringContaining('日/月租')});
+  expect(result.values.find(v=>v.field==='effective_rent')?.uncertainReason).toContain('高于');
+});
+it('同音候选不预选，后端判定多笔时清空本地结果', () => {
+  const buildings = [{id:'1',name:'嘉城广场'},{id:'2',name:'佳程广场'}];
+  const text = '楼宇：家成广场，面积1200平';
+  const item = extractDeal(text,{buildings}).values[0];
+  expect(item.candidates).toHaveLength(2);
+  expect(item.buildingId).toBeUndefined();
+  expect(extractDeal(text,{buildings},[],'multiple_deals').values).toEqual([]);
+});
+
+it('拦截分行客户记录，单笔迁址、报价和日期不误判', () => {
+  expect(extractDeal('企业：青山\n面积：800平\n企业：白云\n面积：900平',ctx).scope).toBe('multiple_deals');
+  expect(extractDeal('昨天 18:20\n从锐中心搬到国贸三期，报价8.5，实签7.8，已经签了',ctx).scope).toBe('single_deal');
+  expect(extractDeal('2026-12-19 19:10',ctx).values).toEqual([]);
+});
+it.each([
+  ['面积不是1200是1500','area_sqm',1500],
+  ['面积1200平，说错了，1500平','area_sqm',1500],
+  ['面积1200平，前面那个作废，刚问了一下其实是1500平','area_sqm',1500],
+  ['租期3年，说错了，5年','lease_term_months',60],
+  ['原址等级：未知','old_building_grade','未知'],
+] as const)('接受最终值 %s',(text, field, value) => {
+  expect(extractDeal(text,ctx).values.find(item => item.field === field)?.value).toBe(value);
+});
+
+it.each([
+  ['area_sqm', 1900, '面积1200平', undefined],
+  ['face_rent', 8, '面租每月8元', 'daily'],
+  ['face_rent', 250, '有效租金250元/月', 'monthly'],
+  ['effective_rent', 180, '折后价200元/月', 'monthly'],
+  ['lease_term_months', 24, '租期3年', undefined],
+  ['rent_free_months', 3, '免租期两个月', undefined],
+  ['fit_out_months', 2, '装修期45天', undefined],
+] as const)('拒绝真实片段中的虚构数字 %s %s', (field,value,sourceSnippet,unit) => {
+  expect(verifiedSuggestion(sourceSnippet,{field,value,sourceSnippet,unit,confidence:'high'},ctx)).toBeUndefined();
+});
+it('租金日转月只换算一次', () => {
+  const sourceSnippet = '面租每天八块五';
+  expect(verifiedSuggestion(sourceSnippet, {field:'face_rent',value:258.54,unit:'monthly',sourceSnippet,confidence:'high'},ctx))
+    .toMatchObject({value:258.54,unit:'monthly'});
+});
+it('传递模糊楼宇候选，预算不足仍保留本地结果，企业库异常不预选', async () => {
+  const buildings = [{id:'1',name:'嘉城广场'},{id:'2',name:'佳程广场'}];
+  const request = vi.fn().mockResolvedValue(Response.json({code:'budget'},{status:503}));
+  vi.stubGlobal('fetch', request);
+  lookup.mockRejectedValueOnce(new Error('unavailable'));
+  try {
+    const result = await recognizeDeal('企业：星澜科技，楼宇：家成广场，面积1200平',{buildings},new AbortController().signal);
+    expect(JSON.parse(request.mock.calls[0][1].body).buildingIds).toEqual(['1','2']);
+    expect(result.notes.join('')).toContain('预算');
+    expect(result.values.find(v=>v.field==='company')).toMatchObject({confidence:'medium',uncertainReason:expect.stringContaining('企业库')});
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

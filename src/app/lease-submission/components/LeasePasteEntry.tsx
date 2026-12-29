@@ -45,6 +45,9 @@ const dependencies: Partial<Record<Field, Field[]>> = {
   is_face_rent_estimated: ['face_rent'],
   is_effective_rent_estimated: ['effective_rent'],
 };
+const example = '星澜科技是民企，刚从云桥大厦搬到晴川中心 A 座 16 层，扩到一千二百平。面租每天八块五，签了三年，免租两个月，2026 年 12 月 8 日成交，2027 年 2 月起租。';
+const template = ['企业：', '企业类型：', '楼宇：', '楼座：', '楼层：', '面积：', '面租：', '有效租金：',
+  '需求类型：', '原址：', '搬迁面积变化：', '成交日期：', '起租月：', '租期：', '免租期：', '装修期：', '备注：'].join('\n');
 const control =
   'min-h-9 rounded-md px-2 text-sm font-medium text-[#003e7e] hover:bg-blue-50 max-sm:min-h-11 pointer-coarse:min-h-11';
 const input =
@@ -105,9 +108,10 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
         if (
           related.some((f) => !f.startsWith('is_manual') && f !== 'demand_type' && current(f)) &&
           ['new_building', 'old_address'].includes(row.field) &&
-          current(row.field) !== row.display
+          current(row.field).trim() !== row.display.trim()
         )
-          row.uncertainReason = '采用后将同步更新子市场、区域和等级，请核对';
+          row.uncertainReason = row.buildingId ? '采用后将同步更新子市场、区域和等级，请核对'
+            : '改用手录楼宇后将清空原子市场、区域和等级，请核对';
       }
       setSelected(
         next.values.filter((i) => !needs(i) && !current(i.field) && !invalidItem(i, context)).map((i) => i.field),
@@ -158,8 +162,11 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
     };
     if (row.field === 'new_building' || row.field === 'old_address') {
       const match = matchBuilding(String(value), buildings);
+      updated.candidates = undefined;
       updated.buildingId = match.building?.name === value ? match.building.id : undefined;
-      if (!updated.buildingId) updated.uncertainReason = '将按手录楼宇填入';
+      if (!updated.buildingId) updated.uncertainReason = current(row.field).trim() !== String(value).trim() &&
+        dependencies[row.field]?.some(f => !f.startsWith('is_manual') && f !== 'demand_type' && current(f))
+        ? '改用手录楼宇后将清空原子市场、区域和等级，请核对' : '将按手录楼宇填入';
     }
     setReview((prev) => prev && { ...prev, values: prev.values.map((i) => (i === row ? updated : i)) });
     toggle(row.field, false);
@@ -193,15 +200,36 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
               <ChevronDown size={15} className={'inline transition-transform ' + (original ? 'rotate-180' : '')} />
             </button>
           )}
+          {(!review || original) && (
+            <div className="space-y-1 leading-relaxed text-slate-700">
+              <p><strong className="font-medium text-slate-900">每次限 1 笔成交。</strong> 写明企业和性质（国企、外企、民企）、楼宇、楼座楼层、面积，以及面租或有效租金，注明日租或月租。</p>
+              <p>说明新租、续租、扩租或搬迁，补充成交时间和起租月。搬迁请加上原址和面积变化。</p>
+              <p className="text-slate-600">选填租期、免租期、装修期和备注。</p>
+              <div className="flex flex-wrap items-start gap-x-2">
+                <button type="button" className={control} onClick={() => {
+                  if (text.trim()) return setMessage('已有内容，已保留原文。清空后可插入模板。');
+                  setText(template);
+                  setMessage('');
+                  area.current?.focus();
+                  requestAnimationFrame(() => area.current?.setSelectionRange(3, 3));
+                }}>按项填写模板</button>
+                <details className="min-w-0 flex-1">
+                  <summary className={control + ' flex cursor-pointer items-center gap-1'}>口语示例参考 <ChevronDown size={14} /></summary>
+                  <p className="py-1">新租 · 外企云帆商贸在星河中心新租 800 平，合同租金每月 210 元，签了三年。</p>
+                  <p className="py-1">搬迁 · {example}</p>
+                </details>
+              </div>
+            </div>
+          )}
           <textarea
             ref={area}
             hidden={!!review && !original}
-            rows={3}
+            rows={text.includes('\n') ? 9 : 6}
             maxLength={12000}
             value={text}
             aria-label="粘贴一条消息或一行成交数据，可附表头"
             className={input}
-            placeholder="企业：远景科技；楼宇：国贸中心；面积：1,200㎡"
+            placeholder={'可粘贴微信聊天、单行表格，或用微信输入法语音转文字。\n例如，' + example}
             onChange={(e) => {
               cancel();
               setReview(null);
@@ -233,11 +261,8 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
               <p role="status" className="font-medium">
                 {review.fallback ? '本地规则' : 'AI 识别'} · {rows.length} 项　待核对 {waiting.length} 项
               </p>
-              {review.fallback && (
-                <p className="text-sm text-slate-600">AI 识别暂不可用，已切换本地规则解析，也可继续手动填报。</p>
-              )}
               {review.notes.map((note) => (
-                <p key={note} className="text-amber-900">
+                <p key={note} role={review.scope === 'not_closed' || review.scope === 'multiple_deals' ? 'alert' : undefined} className="font-medium text-amber-900">
                   {note}
                 </p>
               ))}
@@ -301,6 +326,18 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
                                 {editing === field ? '收起' : '修改'}
                               </button>
                             </div>
+                            {row.candidates && row.candidates.length > 1 && (
+                              <div className="flex flex-wrap gap-1">
+                                {row.candidates.map(b => (
+                                  <button type="button" className={control} key={b.id}
+                                    onClick={() => {
+                                      setReview(prev => prev && { ...prev, values: prev.values.map(i => i === row
+                                        ? { ...i, value: b.name, display: b.name, buildingId: b.id, uncertainReason: '已选楼宇，请确认采用' } : i) });
+                                      toggle(field, false);
+                                    }}>{b.name}</button>
+                                ))}
+                              </div>
+                            )}
                             {editing === field && (
                               <div className="flex gap-2">
                                 {typeof row.value === 'boolean' ? (
