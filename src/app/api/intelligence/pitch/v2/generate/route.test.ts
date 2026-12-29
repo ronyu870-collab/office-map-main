@@ -354,5 +354,9 @@ it('重生成从签名回执复核实景授权，原稿内嵌的过期图片不�
   expect(readBuildingPhotos).toHaveBeenCalledWith([building.id]);
   const current = pitchDeckSchema.parse(await result.json());
   expect(current.slides[0]).toMatchObject({ kind: 'spotlight', variant: 'data-only' });
-  expect(JSON.stringify(current)).not.toContain('YWJj');
+  // A short base64 fragment can occur by chance inside an unrelated signed
+  // receipt. Check the actual data URI everywhere and the raw bytes on canvas.
+  expect(JSON.stringify(current)).not.toContain(submitted.slides[0].image.src);
+  expect(JSON.stringify(current.slides)).not.toContain('YWJj');
+  expect(JSON.stringify(current)).not.toContain('已撤销的实景');
 });

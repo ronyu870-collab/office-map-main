@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -125,4 +127,32 @@ describe('F6 administrator review workspace', () => {
     expect(state.save).not.toHaveBeenCalled();
     state.impersonating=false; state.role='viewer'; view.rerender(<LeaseExpiryWorkspace />); expect(screen.queryByLabelText('企业或楼宇')).toBeNull();
   });
+});
+
+it.each(['source', 'revision'])('过期线索草稿在 %s 变化后保留备注，核对前不会写回', async changed => {
+  const workspace = formHarness();
+  const { LeaseExpiryReviewPanel } = await import('./LeaseExpiryWorkspace');
+  try {
+    workspace.seed(formDraft('expiryReview', item.source_kind, item.source.id), {
+      status: 'missing_info', notes: '未发送的补充', evidence_reference: '原始凭据页码',
+      base: { expected_revision: changed === 'revision' ? 0 : 1,
+        source_fingerprint: changed === 'source' ? 'b'.repeat(32) : item.source_fingerprint },
+    });
+    state.list.mockResolvedValue({ ...page, items: [{ ...item, review: saved }] });
+    const panel = render(<LeaseExpiryReviewPanel token="synthetic-session" />);
+    fireEvent.click(await screen.findByRole('button', { name: /合成核实企业/ }));
+    expect(workspace.actions).toHaveLength(0);
+    fireEvent.click(screen.getByText('补充资料或标记问题（可选）'));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    const save = screen.getByRole('button', { name: '保存补充记录' });
+    expect(save).toBeDisabled();
+    expect(screen.getByLabelText('补充备注')).toHaveValue('未发送的补充');
+    expect(screen.getByText(/最新备注：缺起租日/)).toBeInTheDocument();
+    fireEvent.click(save);
+    expect(state.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('已核对，保留我的修改'));
+    expect(save).toBeEnabled();
+    expect(state.save).not.toHaveBeenCalled();
+    panel.unmount();
+  } finally { workspace.restore(); }
 });

@@ -1,4 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { auditedResponse } from './routeOutcome';
+import { AuditBudget, auditUnavailable, deliveryBudget } from './protectedDelivery';
+export { auditUnavailable } from './protectedDelivery';
+import { after } from 'next/server';
+import { auditDefinition } from '@/src/utils/auditRegistry';
 import { sanitizeAuditText } from '@/src/utils/auditSanitizer';
 
 type Outcome = 'success' | 'failed' | 'denied';
@@ -29,11 +34,11 @@ function titleSummary(value?: string) {
 }
 
 /** Raw request bodies, notes, sharing URLs, capabilities and config never belong in this event. */
-export async function writeCoreAudit(client: SupabaseClient, event: CoreAuditEvent, outcome: Outcome, status: number): Promise<boolean> {
-  const targetId = outcome === 'success' ? identifier(event.targetId) : undefined;
-  const title = outcome === 'success' ? titleSummary(event.title) : undefined;
+export async function writeCoreAudit(client: SupabaseClient, event: CoreAuditEvent, outcome: Outcome, status: number, signal?: AbortSignal): Promise<boolean> {
   try {
-    const { error } = await client.from('audit_logs').insert({
+    const targetId = outcome === 'success' ? identifier(event.targetId) : undefined;
+    const title = outcome === 'success' ? titleSummary(event.title) : undefined;
+    const write = client.from('audit_logs').insert({
       user_id: event.actorId,
       auth_session_id: event.sessionId && UUID.test(event.sessionId) ? event.sessionId : undefined,
       action_type: event.action,
@@ -44,27 +49,55 @@ export async function writeCoreAudit(client: SupabaseClient, event: CoreAuditEve
       target_name: title ?? event.target,
       event_id: crypto.randomUUID(),
       details: {
-        outcome, http_status: status, evidence: 'server_confirmed',
+        outcome, http_status: status, evidence: 'server_authoritative',
+        // A service-only BEFORE INSERT on audit_logs atomically queues these minimal receipts.
+        ...(auditDefinition(event.action).tier === 'A' && { _delivery: 'audit_outbox' }),
         target_name: title, operation: identifier(event.operation), format: identifier(event.format),
         page_count: count(event.pageCount), building_count: count(event.buildingCount),
         correlation_id: identifier(event.attemptId),
       },
     });
+    const { error } = await (signal && typeof write.abortSignal === 'function' ? write.abortSignal(signal) : write);
     return !error;
   } catch {
     return false;
   }
 }
 
-export async function auditCoreResponse(client: SupabaseClient, event: CoreAuditEvent, response: Response): Promise<Response> {
-  const outcome = response.ok ? 'success' : response.status === 401 || response.status === 403 ? 'denied' : 'failed';
-  if (await writeCoreAudit(client, event, outcome, response.status) || !response.ok) return response;
-  await response.body?.cancel().catch(() => undefined);
-  return auditUnavailable();
+export function scheduleCoreAudit(client: SupabaseClient, event: CoreAuditEvent, outcome: Outcome, status: number) {
+  let receipt: CoreAuditEvent;
+  try { receipt = { ...event }; } catch { return; }
+  const deliver = async () => {
+    const ok = await new AuditBudget().wait(signal => {
+      return writeCoreAudit(client, receipt, outcome, status, signal);
+    }).catch(() => false);
+    if (!ok) console.error('[audit] delivery failed', { action: receipt.action, status });
+  };
+  try {
+    after(deliver);
+  } catch {
+    // Node adapters without a request lifecycle still return the original response immediately.
+    void deliver().catch(() => undefined);
+  }
 }
 
-export function auditUnavailable() {
-  return Response.json({ error: '暂时无法确认操作记录，请稍后重试。' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
+export async function auditCoreResponse(client: SupabaseClient, event: CoreAuditEvent, response: Response): Promise<Response> {
+  const outcome = response.ok ? 'success' : response.status === 401 || response.status === 403 ? 'denied' : 'failed';
+  const tier = auditDefinition(event.action).tier;
+  if (tier === 'C') return response;
+  if (tier !== 'A' || !response.ok) {
+    scheduleCoreAudit(client, event, outcome, response.status);
+    return response.ok ? response : auditedResponse(response);
+  }
+  // Successful protected deliveries still require a durable receipt before releasing bytes.
+  // Abort the insert and bound the wait even if the transport ignores cancellation.
+  const budget = deliveryBudget(response);
+  const confirmed = await budget.wait(signal => {
+    return writeCoreAudit(client, event, 'success', response.status, signal);
+  }).catch(() => false);
+  if (confirmed) return response;
+  await budget.release(response);
+  return auditUnavailable();
 }
 
 const formats: Record<string, string> = {

@@ -70,9 +70,10 @@ describe('Product language continuity', () => {
 
     expect(page).toContain("import('./components/LeaseTransactionForm').then((module) => module.LeaseTransactionForm)");
     expect(wrapper).toContain("export { LeaseTransactionForm } from './LeaseTransactionWorkspaceForm';");
-    expect(form).toContain('onSubmit={handleSubmit(submitValidated, invalidSubmit)}');
+    expect(form).toContain('onSubmit={event => void handleSubmit(submitValidated, invalidSubmit)(event)}');
     expect(form).toContain('transaction_quarter: data.transaction_quarter');
-    expect(form).toContain('await submitTransaction(payload)');
+    expect(form).toContain('await submitTransaction(payload, revision)');
+    expect(form).toContain('await submitTransaction(payload, undefined, { draft_id: task.id, owner_id: userId })');
     expect(form.replace(/\s+/g, ' ')).toContain(
       "await updateTransaction(initialData.id, initialData.transaction_date && !payload.transaction_date ? {...payload, transaction_date:''} : payload, userId, initialData.updated_at)",
     );

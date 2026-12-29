@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -108,6 +110,7 @@ describe('quarterly review workflow',()=>{
     const rollback=screen.getByRole('button',{name:'确认回滚'});
     expect(rollback).toBeDisabled();
     fireEvent.change(screen.getByLabelText('回滚原因'),{target:{value:'核对原值'}});
+    expect(api).toHaveBeenCalledTimes(3);
     fireEvent.click(rollback);
     await screen.findByText('2026 Q4 未发布');
     expect(screen.getByText('已回滚')).toBeTruthy();
@@ -140,4 +143,22 @@ describe('quarterly review workflow',()=>{
     expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','quarterly_submissions',3);
     expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q4.xlsx');
   });
+});
+
+it('只有打开整季回滚才读取对应快照的说明，找回后仍需主动确认', async () => {
+  const ws = formHarness();
+  try {
+    const reason = '与备查底稿逐栋核对后修订';
+    ws.seed(formDraft('quarterlyRollback', period.year, period.quarter, published.snapshotId),
+      { reason, operationId: crypto.randomUUID() });
+    api.mockImplementationOnce(async () => Response.json(published));
+    const view = show();
+    const button = await screen.findByRole('button', { name: '回滚至发布前快照' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText(/回滚原因/)).toHaveValue(reason);
+    expect(api.mock.calls.some(([, request]) => request?.method === 'POST')).toBe(false);
+    view.unmount();
+  } finally { ws.restore(); }
 });

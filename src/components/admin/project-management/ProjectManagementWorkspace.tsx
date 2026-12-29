@@ -1,5 +1,6 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
 import Link from 'next/link';
@@ -145,6 +146,14 @@ function ProjectRoadmapBoard({ data: { stations, projects, planCounts }, onSave 
   data: ProjectRoadmapPayload; onSave?: SaveOverride;
 }) {
   const [selection, setSelection] = useState<Selection | null>(null);
+  useDraftEntry('roadmap', target => {
+    const id = stations.flatMap(station => station.projects).find(project => project === target.parts[0]);
+    if (!onSave || !id || !projects[id] || selection) return false;
+    const opener = document.getElementById('pm-title-' + id)?.closest('button');
+    if (!opener) return false;
+    setSelection({ id, opener });
+    return true;
+  });
   const [hovered, setHovered] = useState<ProjectId | null>(null);
   const [keyboardFocus, setKeyboardFocus] = useState<ProjectId | null>(null);
   const active = selection ? null : hovered ?? keyboardFocus;

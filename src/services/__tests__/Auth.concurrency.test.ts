@@ -7,6 +7,9 @@ vi.mock('../supabaseClient', () => ({ getAuthStorageKey: () => 'sb-test-auth-tok
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.profile }) }) }),
 } }));
 import { clearSessionCache, getSessionFast, prewarmSessionCache } from '../Auth';
+import { getImpersonationTargetUserId } from '../impersonationHeaders';
+import { clearBrowserSessionResidue } from '../browserSessionResidue';
+import { bindImpersonationView } from '../impersonationState';
 import type { Session } from '@supabase/supabase-js';
 import type { AuthSessionResult } from '../Auth';
 
@@ -28,6 +31,85 @@ beforeEach(() => {
 afterEach(() => { clearSessionCache(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 describe('browser session request coalescing', () => {
+  it('falls back to a valid browser session when storage read, write and eviction are all denied', async () => {
+    const denied = () => { throw new DOMException('denied', 'SecurityError'); };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied);
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(denied);
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(denied);
+    try {
+      const result = await getSessionFast();
+      expect([result?.user.id, result?.displayName, result?.role]).toEqual(['user-a', 'Synthetic', 'editor']);
+      expect(mocks.profile).toHaveBeenCalledTimes(1);
+      expect(() => clearSessionCache()).not.toThrow();
+    } finally { read.mockRestore(); write.mockRestore(); remove.mockRestore(); warn.mockRestore(); }
+  });
+
+  it.each(['role', 'displayName', 'sessionId', 'sessionOwner', 'future'])(
+    'reloads the authenticated profile instead of exposing malformed cached %s', async field => {
+      await getSessionFast();
+      const cache = JSON.parse(sessionStorage.getItem('__auth_session_cache')!);
+      if (field === 'sessionOwner') cache.data.session.user.id = 'other';
+      else if (field === 'future') cache.timestamp += 60_000;
+      else cache.data[field] = { unexpected: true };
+      sessionStorage.setItem('__auth_session_cache', JSON.stringify(cache));
+      mocks.profile.mockResolvedValue({ data: { role: 'viewer', full_name: 'Updated', session_id: 'device-b' }, error: null });
+      const current = await getSessionFast();
+      expect([current?.user.id, current?.session.user.id, current?.displayName, current?.role, current?.sessionId])
+        .toEqual(['user-a', 'user-a', 'Updated', 'viewer', 'device-b']);
+      expect(mocks.profile).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('never logs the content of an unreadable application cache', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      sessionStorage.setItem('__auth_session_cache', 'bad synthetic profile');
+      expect((await getSessionFast())?.user.id).toBe('user-a');
+      expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain('synthetic profile');
+    } finally { warn.mockRestore(); }
+  });
+
+  it('keeps the simulated target read-only when optional profile labels in an old cache are not strings', async () => {
+    mocks.profile.mockResolvedValue({ data: { role: 'admin' }, error: null });
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({
+      targetUserId: 'target', targetEmail: 'target@example.invalid', targetDisplayName: {}, targetRole: ['admin'],
+      adminUserId: 'user-a', adminEmail: 'user-a@example.invalid',
+    }));
+    const result = await getSessionFast();
+    expect([result?.user.id, result?.session.user.id, result?.displayName, result?.role])
+      .toEqual(['target', 'user-a', 'target', 'viewer']);
+  });
+
+  it.each([null, ''])('ignores stale snapshots with an explicitly empty target email (%s)', async targetEmail => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'target', targetEmail }));
+    expect(getImpersonationTargetUserId()).toBeNull();
+    expect((await getSessionFast())?.user.id).toBe('user-a');
+  });
+
+  it.each(['logout', 'switch', 'leave'])('keeps an active simulated view read-only during storage denial and releases it on %s', async mode => {
+    mocks.profile.mockResolvedValue({ data: { role: 'admin' }, error: null });
+    const view = {
+      targetUserId: 'target', targetEmail: 'target@example.invalid', targetRole: 'viewer', targetDisplayName: 'Target',
+      adminUserId: 'user-a', adminEmail: 'user-a@example.invalid', startedAt: 42,
+    };
+    const release = bindImpersonationView(view);
+    const denied = () => { throw new DOMException('denied', 'SecurityError'); };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied);
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(denied);
+    try {
+      const result = await getSessionFast();
+      expect([getImpersonationTargetUserId(), result?.user.id, result?.role]).toEqual(['target', 'target', 'viewer']);
+      if (mode === 'switch') {
+        mocks.getSession.mockResolvedValue(response('user-b'));
+        expect((await getSessionFast())?.user.id).toBe('user-b');
+      } else if (mode === 'logout') clearBrowserSessionResidue();
+      else release();
+      expect(getImpersonationTargetUserId()).toBeNull();
+    } finally { release(); read.mockRestore(); remove.mockRestore(); warn.mockRestore(); }
+  });
+
   it('shares one cold session/profile lookup and serves later reads from cache', async () => {
     const reads = await Promise.all([getSessionFast(), getSessionFast(), getSessionFast()]);
     expect(reads.map((read) => read?.user.id)).toEqual(['user-a', 'user-a', 'user-a']);

@@ -1,12 +1,31 @@
 'use client'
 import React from 'react'
-import type { CustomCellRendererProps } from 'ag-grid-react'
+import type { GridRecord } from '../recordModel'
+import type { DictBundle, SpecialAction, TableConfig } from '../../types'
+
+// The mobile list supplies the same row actions without fabricating an AG Grid API.
+export interface GridActionContext {
+  config: TableConfig
+  dicts: DictBundle
+  editingId: string | null
+  actionLoading: string | null
+  isDemo: boolean
+  saving: boolean
+  rowKey: (row: GridRecord) => string
+  startEdit: (row: GridRecord) => void
+  saveEdit: () => void
+  cancelEdit: () => void
+  requestUnlock?: (row: GridRecord) => void
+  deleteRow: (id: GridRecord['id'], name: string | undefined, row: GridRecord) => void
+  handleSpecialAction: (action: SpecialAction, row: GridRecord) => void
+  fetchHistory: (row: GridRecord) => void
+}
 
 /**
  * 操作列渲染器 — 编辑/删除/历史/特殊操作按钮
  * 通过 params.context 获取回调函数和配置
  */
-export function ActionCellRenderer(params: CustomCellRendererProps) {
+export function ActionCellRenderer(params: { data?: GridRecord; context: GridActionContext }) {
   const ctx = params.context
   if (!ctx) return null
 
@@ -18,7 +37,7 @@ export function ActionCellRenderer(params: CustomCellRendererProps) {
   const isLoading = (key: string) => actionLoading === `${key}-${row.id}`
 
   // 所有列都是只读 → 不允许编辑
-  const isAllReadOnly = config.cols?.every((c: any) => c.readOnly) ?? false
+  const isAllReadOnly = config.cols?.every(c => c.readOnly) ?? false
 
   // 编辑中：显示保存/取消
   if (isEditing) {
@@ -79,7 +98,7 @@ export function ActionCellRenderer(params: CustomCellRendererProps) {
               startEdit(row)
             }
           }}
-          title={row.is_locked ? '此行已锁定，需先解锁才能编辑' : '编辑此行'}
+          title={row.is_locked ? '核对版本并保持锁定' : '编辑此行'}
         >
           {row.is_locked ? (
             <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -95,7 +114,7 @@ export function ActionCellRenderer(params: CustomCellRendererProps) {
       )}
 
       {/* 特殊操作按钮 */}
-      {config.specialActions?.map((action: any) => {
+      {config.specialActions?.map(action => {
         if (action.condition && !action.condition(row)) return null
         return (
           <button
@@ -118,12 +137,12 @@ export function ActionCellRenderer(params: CustomCellRendererProps) {
         <button
           className="grid-action-btn grid-action-btn-danger"
           onClick={() => {
-            const nameCol = config.cols?.find((c: any) =>
+            const nameCol = config.cols?.find(c =>
               ['name', 'title', 'label', 'company', 'chinese_name', 'full_name', 'email', 'building_id'].includes(c.key)
             )
             let name: string | undefined
             if (nameCol) {
-              const raw = row[nameCol.key]
+              const raw = String(row[nameCol.key] ?? '')
               if (nameCol.foreignKey && ctx.dicts?.[nameCol.foreignKey]) {
                 name = ctx.dicts[nameCol.foreignKey][raw] || raw
               } else {

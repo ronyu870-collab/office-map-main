@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { ArrowDown, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -64,6 +68,18 @@ function BookingRow({ booking, advisors, canAssign, selected, pending, feedback,
   const summary = useRef<HTMLElement>(null);
   const noteEditor = useRef<HTMLDetailsElement>(null);
   const [note, setNote] = useState(booking.followUpNote ?? '');
+  const [editing, setEditing] = useState(false);
+  useDraftEntry('pitchFollowUp', target => {
+    if (!selected || !noteEditor.current || target.parts[0] !== booking.id) return false;
+    noteEditor.current.open = true;
+    setEditing(true);
+    return true;
+  });
+  const [noteError, setNoteError] = useState('');
+  const draft = useFormDraft({
+    form: formDraft('pitchFollowUp', booking.id), enabled: editing, value: { note },
+    dirty: note !== (booking.followUpNote ?? ''), paused: pending, onRecover: data => setNote(data.note),
+  });
   const titleId = useId();
   const name = booking.name ?? '客户预约';
   const update = (patch: Partial<Pick<Extract<ShareManagementMutation, { action: 'update_booking' }>,
@@ -106,20 +122,26 @@ function BookingRow({ booking, advisors, canAssign, selected, pending, feedback,
         </label> : <dl className={styles.assignee}><div><dt>负责顾问</dt><dd>{booking.assigneeName ?? '未分派'}</dd></div></dl>}
       </div>
     </div>
-    <details className={styles.note} ref={noteEditor}>
+    <details className={styles.note} ref={noteEditor} onToggle={e => { if (e.currentTarget.open) setEditing(true); }}>
       <summary ref={summary}><ChevronDown size={16} aria-hidden="true" />跟进备注</summary>
-      <form onSubmit={event => {
+      <FormDraftPanel draft={draft} />
+      {noteError && <p role="alert">{noteError}</p>}
+      <form onSubmit={async event => {
         event.preventDefault();
-        void update({ followUpNote: note }, '跟进备注已保存').then(saved => {
-          if (saved && noteEditor.current) {
-            noteEditor.current.open = false;
+        if (draft.offered || draft.busy || pending) return;
+        setNoteError('');
+        try {
+          const revision = await draft.prepare({ note });
+          if (await update({ followUpNote: note }, '跟进备注已保存')) {
+            await draft.complete(revision);
+            if (noteEditor.current) noteEditor.current.open = false;
             summary.current?.focus();
           }
-        });
+        } catch { setNoteError('未能确认跟进备注，请核对草稿后重试。'); }
       }}>
         <textarea aria-label={`跟进备注 · ${name}`} rows={3} maxLength={2000} value={note}
-          disabled={pending} onChange={event => setNote(event.currentTarget.value)} />
-        <button className={styles.confirm} disabled={pending || note.trim() === (booking.followUpNote ?? '')} type="submit">保存备注</button>
+          disabled={pending} onChange={event => { setEditing(true); setNote(event.currentTarget.value); }} />
+        <button className={styles.confirm} disabled={pending || draft.offered || draft.busy || note.trim() === (booking.followUpNote ?? '')} type="submit">保存备注</button>
       </form>
     </details>
     {booking.followUpNote && <p className={styles.notePreview}>{booking.followUpNote}</p>}
@@ -154,6 +176,10 @@ function Manager({ requestId }: { requestId?: string }) {
   const sharesHeading = useId();
   const bookingsHeading = useId();
   const revokeForm = useId();
+  const revokeDraft = useFormDraft({
+    form: formDraft('pitchRevoke', revoke?.id ?? 'none'), enabled: !!revoke, value: { reason },
+    dirty: !!reason, paused: pending, onRecover: data => setReason(data.reason),
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -165,6 +191,13 @@ function Manager({ requestId }: { requestId?: string }) {
     return () => controller.abort();
   }, [attempt]);
 
+  useDraftEntry('pitchRevoke', target => {
+    const share = snapshot?.shares.find(row => row.status === 'active' && row.id === target.parts[0]);
+    if (!share || pending) return false;
+    setRevoke(share);
+    setReason('');
+    return true;
+  });
   const hasTarget = !!requestId && !!snapshot?.bookings.some(item => item.id === requestId);
   useEffect(() => {
     if (!requestId) {
@@ -249,11 +282,18 @@ function Manager({ requestId }: { requestId?: string }) {
       size="sm" title="撤销分享链接" description="撤销后，客户将无法通过原链接打开演示。"
       footer={<>
         <button className={styles.secondary} type="button" disabled={pending} onClick={() => setRevoke(undefined)}>取消</button>
-        <button className={styles.danger} type="submit" form={revokeForm} disabled={pending}>{pending ? '正在撤销…' : '确认撤销'}</button>
+        <button className={styles.danger} type="submit" form={revokeForm} disabled={pending || revokeDraft.offered || revokeDraft.busy}>{pending ? '正在撤销…' : '确认撤销'}</button>
       </>}>
-      <form id={revokeForm} className={styles.revokeForm} onSubmit={event => {
+      <FormDraftPanel draft={revokeDraft} />
+      <form id={revokeForm} className={styles.revokeForm} onSubmit={async event => {
         event.preventDefault();
-        if (revoke) void save({ action: 'revoke', shareId: revoke.id, reason }, '分享链接已撤销');
+        if (!revoke || pending || revokeDraft.offered || revokeDraft.busy) return;
+        try {
+          const revision = reason || revokeDraft.cloud.cloud ? await revokeDraft.prepare({ reason }) : null;
+          if (await save({ action: 'revoke', shareId: revoke.id, reason }, '分享链接已撤销')) {
+            await revokeDraft.complete(revision);
+          }
+        } catch { setRevokeError('未能确认撤销原因，请核对草稿后重试。'); }
       }}>
         <p>{revoke?.title}</p>
         <label className={styles.field}><span>撤销原因（选填）</span>

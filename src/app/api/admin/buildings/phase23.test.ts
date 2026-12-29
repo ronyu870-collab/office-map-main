@@ -171,3 +171,27 @@ it('returns the saved identity from the admin RPC and preserves its specific con
   expect(denied.status).toBe(409)
   expect(await denied.json()).toEqual({ error: message })
 })
+
+it('独立 Markdown 丢回执后以同一主键核对，既不二次写入也不覆盖不同正文', async () => {
+  const input = { action: 'standalone', building_id: building, operation_id: id, filename: '资料.md', content: '文档摘要' }
+  const writes: string[] = []
+  mock.upload.mockResolvedValue({ error: null })
+  mock.rpc.mockImplementation((name, args) => {
+    if (name === 'unified_permission_context') return { data: permissionFixture() }
+    if (name === 'admin_ledger_read_v1') return { data: { items: writes.length ? [{
+      id, building_id: building, original_name: input.filename, storage_path: building + '/' + id + '/original.md',
+      markdown_inline_content: input.content,
+    }] : [] } }
+    if (name === 'admin_ledger_write_v1') {
+      writes.push(args.p_id)
+      return { error: { code: 'PGRST_TIMEOUT' } }
+    }
+    throw new Error('unexpected write')
+  })
+  expect((await ledger.POST(request(input))).status).toBe(200)
+  expect((await ledger.POST(request(input))).status).toBe(200)
+  expect((await ledger.POST(request({ ...input, content: '新正文' }))).status).toBe(409)
+  expect(writes).toEqual([id])
+  expect(mock.upload).toHaveBeenCalledTimes(1)
+  expect(mock.remove).not.toHaveBeenCalled()
+})

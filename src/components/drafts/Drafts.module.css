@@ -1,0 +1,84 @@
+.status, .actions, .filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.status, .meta, .description {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--cd-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.status svg { flex: 0 0 auto; }
+.status[data-alert=true], .error { color: var(--cd-color-danger, #a22c21); }
+.actions { justify-content: flex-end; }
+.surface { min-width: 0; color: var(--cd-color-text-primary); }
+.surface h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.surface p { margin: 6px 0 12px; }
+.filters { margin: 12px 0; }
+.module {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--cd-color-text-secondary);
+  font-size: 14px;
+}
+.module select {
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface);
+  color: var(--cd-color-text-primary);
+  border-radius: var(--cd-radius-md);
+  padding: 6px 10px;
+  min-height: 40px;
+  max-width: 68%;
+}
+.moduleName { display: block; color: var(--cd-color-brand); font-size: 13px; margin-bottom: 4px; }
+.management { display: grid; gap: 16px; }
+.management > .actions { justify-content: space-between; }
+.management > .actions button { min-height: 44px; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.row {
+  padding: 14px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--cd-color-border);
+}
+.row > div:first-child { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
+.row strong { display: block; font-size: 15px; margin-bottom: 4px; font-weight: 600; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 8px 0; }
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--cd-color-surface-alt);
+}
+.choice pre {
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 32vh;
+  font: inherit;
+  line-height: 1.6;
+  flex: 1;
+}
+.choice button { align-self: flex-start; }
+.meta { display: block; }
+.error { margin-top: 10px; font-size: 14px; }
+@media (max-width: 560px) {
+  .choices { grid-template-columns: minmax(0, 1fr); }
+  .choice pre { max-height: 22vh; }
+  .row > div:first-child { flex-basis: 100%; }
+  .actions { justify-content: flex-start; }
+  .actions button, .row button, .filters button { min-height: 44px; }
+}

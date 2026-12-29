@@ -66,6 +66,10 @@ it.each([
   api.mockResolvedValue({...createPitchPreset('law-firm').plan,scenario: coreScenario(to)});
   render(<PitchWorkbench userId={account} />);
   fireEvent.click(await screen.findByRole('button', { name: '继续编辑 '+input.title }));
+  // P1 resumes at the saved question. Check the unfinished answer before
+  // returning to the requirement screen to switch scenarios.
+  expect(await screen.findByDisplayValue('旧楼带看组')).toBeVisible();
+  click('需求');
   await screen.findByDisplayValue(prompt);
   expect(screen.getByText('已带入 Colliers AI 查询结果')).toBeVisible();
   click(scenarioNames[coreScenario(to)]);

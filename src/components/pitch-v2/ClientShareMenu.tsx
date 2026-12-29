@@ -1,5 +1,9 @@
 'use client';
 
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { useDraftTarget } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry'
 import { ExternalLink, Link2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { canShareProject, clientEligibilitySchema, clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
@@ -41,6 +45,9 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const menu = useRef<HTMLDetailsElement>(null);
+  // React portals preserve event ancestry even when document.contains() does
+  // not. A draft dialog is part of this menu, not an outside click.
+  const inside = useRef<PointerEvent | null>(null);
   const link = useRef<HTMLInputElement>(null);
   const readSequence = useRef(0);
   const readController = useRef<AbortController>(null);
@@ -52,7 +59,38 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
   }, []);
   const projectId = sourceProject?.projectId;
   const revision = sourceProject?.revision;
+  const [open, setOpen] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const target = useDraftTarget();
+  useEffect(() => {
+    if (target?.form === 'pitchShare' && projectId && revision && !disabled && !historyOnly && menu.current &&
+        target.draft_id === formDraft('pitchShare', projectId, revision).draftId) menu.current.open = true;
+  }, [target, projectId, revision, disabled, historyOnly]);
   const request = useRef<{ key: string; id: string }>(undefined);
+  const options = { days, allowPdf, allowTourBooking };
+  const share = useFormDraft({
+    form: formDraft('pitchShare', projectId ?? 'none', revision ?? 0),
+    enabled: open && !!projectId && !!revision && !disabled && !historyOnly && !result,
+    value: options, dirty: changed,
+    onRecover: item => {
+      if (!clientShareDays.some(day => day === item.days) || typeof item.allowPdf !== 'boolean'
+        || typeof item.allowTourBooking !== 'boolean') throw Error('分享选项已变更，请重新设置。');
+      setDays(item.days);
+      setAllowPdf(item.allowPdf);
+      setAllowTourBooking(item.allowTourBooking);
+      setPassword('');
+      setApproved(false);
+      setChanged(true);
+      drafting.current = true;
+      request.current = undefined;
+    },
+  });
+
+  function changeOptions() {
+    drafting.current = true;
+    setChanged(true);
+    request.current = undefined;
+  }
 
   const refresh = useCallback(async (nextOffset = 0) => {
     if (!projectId || !revision || publishing.current) return;
@@ -108,6 +146,7 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
 
   useEffect(() => {
     function close(event: PointerEvent) {
+      if (inside.current === event) return;
       if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) menu.current.open = false;
     }
     function focus() { if (menu.current?.open) void refresh(); }
@@ -174,12 +213,13 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
     drafting.current = true;
     cancelRead();
     setFetching(false);
-    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days, allowTourBooking, allowPdf, password]);
+    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days, allowTourBooking, allowPdf]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
     const requestId = request.current.id;
     publishing.current = true;
     setBusy(true);
     try {
+      const savedDraft = share.cloud.identity && (changed || share.offered) ? await share.prepare(options) : null;
       const shared = await withRequestTimeout(60_000, undefined, async signal => {
         const headers = await pitchHeaders().catch(() => null);
         signal.throwIfAborted();
@@ -209,7 +249,10 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
       if (!saved) { setError('链接已失效，请重新生成。'); return; }
       drafting.current = false;
       setPassword('');
+      setApproved(false);
+      setChanged(false);
       setResult(saved);
+      if (savedDraft) void share.complete(savedDraft);
       await copy(saved);
     } catch {
       setError(defaultFailure);
@@ -221,7 +264,9 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
   }
 
   const stats = result && insights?.activeLink?.id === result.id ? insights.activeLink : undefined;
-  return <details ref={menu} onToggle={event => { if (event.currentTarget.open) void refresh(); }}
+  return <details ref={menu} onPointerDownCapture={event => { inside.current = event.nativeEvent; }} onToggle={event => { setOpen(event.currentTarget.open);
+    if (event.currentTarget.open) void refresh();
+    else { setApproved(false); setPassword(''); request.current = undefined; } }}
     name={historyOnly ? undefined : 'pitch-studio-toolbar'} data-pitch-layer data-share-history={historyOnly || undefined}
     className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
     <summary className={styles.button}><Link2 size={17} aria-hidden="true" />{historyOnly ? '分享记录' : label ?? '分享链接'}</summary>
@@ -260,20 +305,21 @@ export function ClientShareMenu({ label, sourceProject: approvedSource, projectI
         </div>
         {message && <p role="status">{message}</p>}
       </> : sourceProject && !historyOnly && <>
+        <FormDraftPanel draft={share} />
         <p>仅分享已审核页面，隐藏内部讲稿。生成前会再次检查保密信息。</p>
         <label className={styles.shareExpiry}>有效期
-          <select value={days} disabled={busy} onChange={event => setDays(Number(event.target.value))}>
+          <select value={days} disabled={busy} onChange={event => { changeOptions(); setDays(Number(event.target.value)); }}>
             {clientShareDays.map(day => <option key={day} value={day}>{day} 天</option>)}
           </select>
         </label>
         <label className={styles.shareExpiry}>访问密码
           <input type="password" autoComplete="new-password" placeholder="选填，至少 8 个字符" maxLength={128}
-            value={password} disabled={busy} onChange={event => setPassword(event.target.value)} />
+            value={password} disabled={busy} onChange={event => { request.current = undefined; setApproved(false); setPassword(event.target.value); }} />
         </label>
         <label className={styles.shareApproval}><input type="checkbox" checked={allowPdf} disabled={busy}
-          onChange={event => setAllowPdf(event.target.checked)} />允许客户下载 PDF</label>
+          onChange={event => { changeOptions(); setAllowPdf(event.target.checked); }} />允许客户下载 PDF</label>
         <label className={styles.shareApproval}><input type="checkbox" checked={allowTourBooking} disabled={busy}
-          onChange={event => setAllowTourBooking(event.target.checked)} />允许客户在封底预约带看</label>
+          onChange={event => { changeOptions(); setAllowTourBooking(event.target.checked); }} />允许客户在封底预约带看</label>
         <label className={styles.shareApproval}><input type="checkbox" checked={approved} disabled={busy}
           onChange={event => setApproved(event.target.checked)} />我确认稿件与图片已获准对客分享</label>
         <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy || !approved || disabled}

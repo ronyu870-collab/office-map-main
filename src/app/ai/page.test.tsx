@@ -1,3 +1,9 @@
+import { draftStore } from '@/src/lib/drafts/localStore';
+import * as draftTransfers from '@/src/lib/drafts/attachments';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { rememberDraft } from '@/src/lib/drafts/resume';
+import { draftDestination } from '@/src/lib/drafts/destination';
+import { aiDraftForm, selectionSlot, questionFields } from '@/src/features/colliers-ai/client/drafts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
@@ -618,6 +624,12 @@ describe('/ai', () => {
     const first = await enter(map);
     expect(first.input).toHaveValue('介绍选中的楼宇');
     fireEvent.change(first.input, { target: { value: '地图草稿' } });
+    fireEvent.click(screen.getByRole('button', { name: /租金趋势/ }));
+    fireEvent.change(first.input, { target: { value: '独立趋势问题' } });
+    fireEvent.click(screen.getByRole('button', { name: /楼宇概况/ }));
+    expect(first.input).toHaveValue('地图草稿');
+    fireEvent.click(screen.getByRole('button', { name: /租金趋势/ }));
+    expect(first.input).toHaveValue('独立趋势问题');
     first.view.unmount();
     const second = await enter('?new=1&aiBuilding=11111111-1111-4111-8111-111111111111');
     expect(second.input).toHaveValue('介绍选中的楼宇');
@@ -2322,3 +2334,150 @@ vi.mock('@/src/lib/system-config/client', async original => ({
   usePermissionContext: () => adminPermissions,
 }));
 import { adminPermissions } from '@/src/lib/permissions/testing';
+
+it.each(['chat', 'map'] as const)('从中心恢复 %s 问题，只定位原选区或会话，不生成回答', async kind => {
+  const ws = formHarness();
+  const reference = { ...conversation, title: '最近分析' };
+  const buildingSelection = kind === 'map' ? { ids: [crypto.randomUUID()], intent: 'profile' as const } : undefined;
+  const slot = buildingSelection ? selectionSlot(buildingSelection) : conversation.id;
+  const record = ws.seed(aiDraftForm(slot), questionFields({ text: '恢复原问题', buildingSelection }));
+  try {
+    mockApi({ conversations: [reference], detail: () => Response.json({ conversation: reference, messages: [], evidence: [] }) });
+    expect(rememberDraft(record)).toBe(true);
+    window.history.replaceState(null, '', draftDestination(record) + '#my-draft');
+    const page = render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    await waitFor(() => expect(input).toHaveValue('恢复原问题'));
+    expect(location.hash).toBe('');
+    expect(location.href).not.toContain('恢复原问题');
+    if (buildingSelection) expect(location.href).not.toContain(buildingSelection.ids[0]);
+    expect(fetchMock.mock.calls.some(([url, options]) => String(url).includes('/chat') && options?.method === 'POST')).toBe(false);
+    expect(ws.actions.every(item => item.action === 'get')).toBe(true);
+    page.unmount();
+  } finally { window.history.replaceState(null, '', '/ai'); ws.restore(); }
+});
+
+it('阅读会话不查草稿，只在输入位置恢复对应的长追问，不发起生成', async () => {
+  const ws = formHarness();
+  const reference = { ...conversation, title: '上次问题所在会话' };
+  try {
+    const message = '租赁分析'.repeat(2000);
+    ws.seed(aiDraftForm('new'), questionFields({ text: '另一条输入' }));
+    ws.seed(aiDraftForm(conversation.id), questionFields({ text: message }));
+    mockApi({ conversations: [reference], detail: () => Response.json({ conversation: reference, messages: [], evidence: [] }) });
+    window.history.replaceState(null, '', '/ai?conversation=' + conversation.id);
+    const page = render(<AiPage />);
+    await screen.findByRole('heading', { name: reference.title });
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    expect(ws.actions).toHaveLength(0);
+    fireEvent.focus(input);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(input).toHaveValue(message);
+    expect(ws.actions.filter(action => action.action === 'get')).toHaveLength(2);
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+    page.unmount();
+  } finally { window.history.replaceState(null, '', '/ai'); ws.restore(); }
+});
+
+
+it('同一位置连续导入文件保留全部原件，正文被改写时仍可单独续解析', async () => {
+  const ws = formHarness();
+  const local = new Map<string,File>();
+  vi.spyOn(draftStore, 'original').mockImplementation(async (_scope, slot, file) => {
+    if (file) local.set(slot, file);
+    return local.get(slot);
+  });
+  vi.spyOn(draftTransfers, 'attachmentTransfer').mockImplementation((_scope, file) => async () => ({
+    file_id: crypto.randomUUID(), name: file.name, size: file.size, media_type: file.type, object_path: 'fixture',
+  }));
+  try {
+    mockApi();
+    window.history.replaceState(null, '', '/ai?new=1');
+    const page = render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    fireEvent.focus(input);
+    for (const name of ['需求甲.txt', '需求乙.txt']) {
+      const bytes = new TextEncoder().encode('目标区域：CBD，需求面积：2300平米，租期：3年').buffer;
+      const file = Object.assign(new File([bytes], name, { type: 'text/plain' }), { arrayBuffer: async () => bytes });
+      fireEvent.change(screen.getByLabelText('导入需求文件'), { target: { files: [file] } });
+      await screen.findByRole('button', { name: '移除原件 ' + name }, { timeout: 5000 });
+    }
+    expect((input as HTMLTextAreaElement).value).toContain('需求甲.txt');
+    expect((input as HTMLTextAreaElement).value).toContain('需求乙.txt');
+    await waitFor(() => {
+      const doc = ws.saved().find(row => row.draft_id === aiDraftForm('new', undefined, true).draftId);
+      expect(doc?.data.form).toMatchObject({
+        originals: [{ name: '需求甲.txt' }, { name: '需求乙.txt' }], jobs: [{ phase: 'ready' }, { phase: 'ready' }],
+      });
+    }, { timeout: 5000 });
+    fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '新建对话' }));
+    fireEvent.focus(input);
+    expect(screen.getByRole('button', { name: '移除原件 需求甲.txt' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '移除原件 需求乙.txt' })).toBeVisible();
+    fireEvent.change(input, { target: { value: '其他问题' } });
+    expect(screen.getAllByRole('button', { name: '继续解析' })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: '继续解析' })[0]);
+    await waitFor(() => expect((input as HTMLTextAreaElement).value).toContain('需求甲.txt'));
+    expect(screen.getAllByRole('button', { name: '继续解析' })).toHaveLength(1);
+    page.unmount();
+  } finally { window.history.replaceState(null, '', '/ai'); ws.restore(); }
+}, 15000);
+
+
+it('普通重访显示上次地图上下文但不读云端。主动提问时才按选区查找', async () => {
+  const ws = formHarness();
+  const drafts = await import('@/src/features/colliers-ai/client/drafts');
+  const location = '?new=1&aiBuilding=' + conversation.id;
+  const remembered = drafts.openWorkspaceDrafts(null, location);
+  vi.spyOn(drafts, 'openWorkspaceDrafts').mockReturnValue(remembered);
+  try {
+    mockApi();
+    window.history.replaceState(null, '', '/ai');
+    const page = render(<AiPage />);
+    const field = await screen.findByRole('textbox', { name: '输入问题' });
+    expect(field).toHaveValue('介绍选中的楼宇');
+    expect(ws.actions).toEqual([]);
+    fireEvent.focus(field);
+    await waitFor(() => expect(ws.actions.filter(row => row.action === 'get')).toHaveLength(2));
+    expect(ws.actions.map(row => row.input.draft_id)).toContain(aiDraftForm(remembered.selected!).draftId);
+    page.unmount();
+  } finally { window.history.replaceState(null, '', '/ai'); ws.restore(); }
+});
+
+it('本机检查文件时关闭，仅恢复中断状态，确认前不保存文件名或原件', async () => {
+  const ws = formHarness();
+  const local = vi.spyOn(draftStore, 'original');
+  const transfer = vi.spyOn(draftTransfers, 'attachmentTransfer');
+  const arrayBuffer = vi.fn(() => new Promise<ArrayBuffer>(() => {}));
+  const file = Object.assign(new File(['test'], '未检查文件.txt', { type: 'text/plain' }), { arrayBuffer });
+  try {
+    mockApi();
+    window.history.replaceState(null, '', '/ai?new=1');
+    const page = render(<AiPage />);
+    fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '请结合附件回答' } });
+    const send = screen.getByRole('button', { name: '发送' });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.change(await screen.findByLabelText('导入需求文件'), { target: { files: [file] } });
+    await waitFor(() => expect(arrayBuffer).toHaveBeenCalled(), { timeout: 3000 });
+    expect(send).toBeDisabled();
+    await waitFor(() => {
+      const metadata = ws.saved().find(row => row.draft_id === aiDraftForm('new', undefined, true).draftId);
+      expect(metadata?.data.form).toEqual({ checking: true, jobs: [], originals: [] });
+    }, { timeout: 4000 });
+    expect(JSON.stringify(ws.actions)).not.toContain(file.name);
+    expect(local).not.toHaveBeenCalled();
+    expect(transfer).not.toHaveBeenCalled();
+    page.unmount();
+    const again = render(<AiPage />);
+    fireEvent.focus(await screen.findByRole('textbox', { name: '输入问题' }));
+    await screen.findByText('研究问题');
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(await screen.findByDisplayValue('请结合附件回答')).toBeInTheDocument();
+    await screen.findByText('需求文件解析');
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(await screen.findByText(/原件尚未保存。请重新选择文件/)).toBeVisible();
+    expect(transfer).not.toHaveBeenCalled();
+    again.unmount();
+  } finally { window.history.replaceState(null, '', '/ai'); ws.restore(); }
+}, 12000);

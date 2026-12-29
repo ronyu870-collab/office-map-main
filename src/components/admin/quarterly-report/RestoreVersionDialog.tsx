@@ -1,5 +1,9 @@
 'use client';
 
+import { useDraftTarget } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import * as React from 'react';
 import { AlertCircle, CheckCircle2, History, RotateCcw } from 'lucide-react';
 import { Button, Dialog } from '@/src/components/ui';
@@ -71,6 +75,11 @@ function RestoreVersionContent({
     return () => { mounted.current = false; };
   }, []);
 
+  const request = useDraftTarget();
+  const fromCenter = request?.form === 'quarterlyRestore' &&
+    request.draft_id === formDraft('quarterlyRestore', period.year, period.quarter, kind, entityId).draftId;
+  const [reviewed, setReviewed] = React.useState(false);
+  const [originalLatest, setOriginalLatest] = React.useState('');
   const operatorOf = React.useCallback(
     (row: VersionSubmissionRow) =>
       resolveUserName?.(row) || row.actual_operator_name || row.user_name || '未知提交人',
@@ -83,7 +92,13 @@ function RestoreVersionContent({
     setSubmitError('');
     setSyncMaster(false);
     setConfirmingMaster(false);
-    if (initialTargetRow) {
+    setOriginalLatest(String(data.versions[0]?.id ?? ''));
+    if (fromCenter) {
+      // Never prefill a reason before the user has recovered the chosen draft.
+      setSelectedTarget(null);
+      setReviewed(true);
+    } else if (initialTargetRow) {
+      setReviewed(true);
       const matched = data.versions.find(v => String(v.id) === String(initialTargetRow.id)) ?? initialTargetRow;
       setSelectedTarget(matched);
       setReason(defaultRestoreReason(matched, operatorOf(matched)));
@@ -114,6 +129,27 @@ function RestoreVersionContent({
   }, [open, kind, entityId, period.year, period.quarter, projectName]);
 
   const latest = bundle?.versions[0] ?? null;
+  const latestId = String(latest?.id ?? '');
+  const input = { reason, target: String(selectedTarget?.id ?? ''), latest: originalLatest || latestId };
+  const protection = useFormDraft({
+    enabled: open && isOpenPeriod && reviewed && !!bundle && !loading && !loadError,
+    form: formDraft('quarterlyRestore', period.year, period.quarter, kind, entityId),
+    value: selectedTarget ? input : undefined, dirty: reviewed && !!selectedTarget,
+    onRecover: value => {
+      const target = bundle?.versions.find(row => String(row.id) === value.target);
+      if (!target) throw new Error('目标版本已不可用。');
+      setSyncMaster(false); setConfirmingMaster(false);
+      setOriginalLatest(value.latest); setSelectedTarget(target); setReason(value.reason); setReviewed(true);
+      if (value.latest !== latestId) setSubmitError('最新提交已变化，请先核对差异。');
+    },
+  });
+  const changed = !!originalLatest && originalLatest !== latestId;
+  const close = () => {
+    if (submitting || protection.busy) return;
+    const done = () => { if (mounted.current) { setReviewed(false); setOriginalLatest(''); onClose(); } };
+    if (!protection.cloud.identity) done();
+    else void protection.waitLocal().then(done).catch(() => setSubmitError('本机未能保存，请先导出草稿。'));
+  };
   const isTargetAlreadyLatest = Boolean(latest && selectedTarget && String(latest.id) === String(selectedTarget.id));
   const preview = bundle && selectedTarget && !isTargetAlreadyLatest
     ? previewRestore(bundle.kind, selectedTarget, bundle.masterArea) : null;
@@ -127,12 +163,13 @@ function RestoreVersionContent({
     setSyncMaster(false);
     setConfirmingMaster(false);
     setSubmitError('');
+    setReviewed(true); setOriginalLatest(latestId);
     setSelectedTarget(row);
     setReason(defaultRestoreReason(row, operatorOf(row)));
   };
 
   const handleConfirmRestore = async () => {
-    if (!bundle || !latest || !selectedTarget || isTargetAlreadyLatest || diffs.length === 0 || submitting || !isOpenPeriod) {
+    if (!bundle || !latest || !selectedTarget || isTargetAlreadyLatest || diffs.length === 0 || submitting || changed || protection.busy || protection.offered || !isOpenPeriod) {
       return;
     }
     if (saving.current) return;
@@ -144,6 +181,8 @@ function RestoreVersionContent({
     setSubmitting(true);
     setSubmitError('');
     try {
+      const revision = await protection.prepare(input);
+      if (!mounted.current) return;
       await commitRestoreVersion({
         kind: bundle.kind,
         entityId: bundle.entityId,
@@ -157,6 +196,9 @@ function RestoreVersionContent({
         actorId,
       });
       if (!mounted.current) return;
+      await protection.complete(revision);
+      if (!mounted.current) return;
+      setReviewed(false); setOriginalLatest('');
       onRestored?.(bundle.projectName);
       onClose();
     } catch (err) {
@@ -183,11 +225,14 @@ function RestoreVersionContent({
     <Dialog
       open={open}
       dismissible={!submitting}
-      onOpenChange={next => { if (!next && !submitting) onClose(); }}
+      onOpenChange={next => { if (!next) close(); }}
       title={title}
       description={`${period.year} Q${period.quarter} · 恢复后会追加生成一条最新提交记录，原所有历史版本均完整保留`}
       size="lg"
     >
+      {!reviewed && isOpenPeriod && !!bundle && <Button variant="ghost" onClick={() => setReviewed(true)}>找回未提交的恢复原因</Button>}
+      <FormDraftPanel draft={protection} />
+      {changed && <Button variant="secondary" onClick={() => { setOriginalLatest(latestId); setSubmitError(''); }}>已核对最新差异</Button>}
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-600">
           <RotateCcw size={16} className="animate-spin text-[#003e7e]" aria-hidden="true" />
@@ -200,14 +245,14 @@ function RestoreVersionContent({
             <span>{loadError}</span>
           </div>
           <div className="flex justify-end">
-            <Button size="sm" variant="secondary" onClick={onClose}>关闭</Button>
+            <Button size="sm" variant="secondary" onClick={close}>关闭</Button>
           </div>
         </div>
       ) : !bundle || bundle.versions.length === 0 ? (
         <div className="space-y-4 py-6 text-center text-sm text-slate-600">
           <p>该楼宇在 {period.year} Q{period.quarter} 暂无提交记录。</p>
           <div className="flex justify-center">
-            <Button size="sm" variant="secondary" onClick={onClose}>关闭</Button>
+            <Button size="sm" variant="secondary" onClick={close}>关闭</Button>
           </div>
         </div>
       ) : selectedTarget ? (
@@ -338,7 +383,7 @@ function RestoreVersionContent({
                   value={reason}
                   disabled={submitting}
                   maxLength={2000}
-                  onChange={e => setReason(e.target.value)}
+                  onChange={e => { setReviewed(true); setReason(e.target.value); }}
                   placeholder="例如：误改恢复至原同事填报版本"
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#003e7e]"
                 />
@@ -354,14 +399,14 @@ function RestoreVersionContent({
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
             <Button size="sm" variant="secondary" disabled={submitting}
-              onClick={confirmingMaster ? () => setConfirmingMaster(false) : onClose}>
+              onClick={confirmingMaster ? () => setConfirmingMaster(false) : close}>
               {confirmingMaster ? '返回核对' : '取消'}
             </Button>
             {isOpenPeriod && !isTargetAlreadyLatest && diffs.length > 0 ? (
               <Button
                 size="sm"
                 variant="primary"
-                disabled={submitting}
+                disabled={submitting || protection.offered || protection.busy || changed}
                 onClick={() => void handleConfirmRestore()}
               >
                 {submitting ? '正在恢复…' : confirmingMaster ? '确认恢复并同步主档' : '确认恢复此版本'}
@@ -440,7 +485,7 @@ function RestoreVersionContent({
           </div>
 
           <div className="flex justify-end border-t border-slate-200 pt-3">
-            <Button size="sm" variant="secondary" onClick={onClose}>
+            <Button size="sm" variant="secondary" onClick={close}>
               关闭
             </Button>
           </div>

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { planRequestSchema } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
@@ -5,7 +6,7 @@ import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/plan', withPitchRequest(async context => {
   const body = await context.request.json().catch(() => null);
   if (body?.previewHandoff) {
     const handoff = planRequestSchema.shape.handoff.safeParse(body.previewHandoff).data;
@@ -32,4 +33,4 @@ export const POST = withPitchRequest(async context => {
     : evidenceDirector({ ...req, signal: AbortSignal.any([aiDeadline, ...(req.signal ? [req.signal] : [])]) });
   return pitchJson(await planPitchOutline(input.data, context.ports(), { write,
     parseBrief, directEvidence, signal: context.request.signal }));
-});
+}));

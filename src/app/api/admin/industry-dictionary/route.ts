@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { managementClient } from '../managementAccess'
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin'
@@ -34,5 +35,5 @@ async function handle(request: Request, write: boolean) {
     return Response.json({ error: '操作结果尚未确认，请刷新核对' }, { status: 503 })
   }
 }
-export const GET = (request: Request) => handle(request, false)
-export const PATCH = (request: Request) => handle(request, true)
+export const GET = withAuditOutcome('admin/industry-dictionary', (request: Request) => handle(request, false))
+export const PATCH = withAuditOutcome('admin/industry-dictionary', (request: Request) => handle(request, true))

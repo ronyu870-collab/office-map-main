@@ -1,3 +1,5 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
+import { leaseSteps } from '@/src/lib/stacking-plan/leaseSteps';
 import { NextRequest, NextResponse } from 'next/server';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import { createHash } from 'node:crypto';
@@ -152,7 +154,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function PATCH(request: NextRequest, context: RouteContext) {
+export const PATCH = withAuditOutcome('stacking-plan/item', async function (request: NextRequest, context: RouteContext) {
   try {
     const id = await getId(context);
     if (!id) return reply({ error: '无效的楼宇 ID' }, 400);
@@ -167,9 +169,12 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return reply({ error: '请选择正确的单元和版本' }, 400);
     }
     const patch = body.patch as Record<string, unknown>;
-    const allowed = ['tenant_name','occupancy_status','area_sqm','notes'];
+    const allowed = ['tenant_name','occupancy_status','area_sqm','notes','lease_steps'];
     if (!Object.keys(patch).length || Object.keys(patch).some(k => !allowed.includes(k))) {
       return reply({ error: '包含不允许修改的字段' }, 400);
+    }
+    if ('lease_steps' in patch && !leaseSteps.safeParse(patch.lease_steps).success) {
+      return reply({ error: '请核对租金阶段的起止日期、金额和面积' }, 400);
     }
     if ('tenant_name' in patch && patch.tenant_name !== null &&
         (typeof patch.tenant_name !== 'string' || patch.tenant_name.length > 200)) return reply({ error: '租户名称过长' }, 400);
@@ -201,9 +206,9 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   } catch (error) {
     return databaseUnavailable(error);
   }
-}
+});
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export const POST = withAuditOutcome('stacking-plan/item', async function (request: NextRequest, context: RouteContext) {
   try {
     const id = await getId(context);
     if (!id) return reply({ error: '无效的楼宇 ID' }, 400);
@@ -334,4 +339,4 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     return databaseUnavailable(error);
   }
-}
+});

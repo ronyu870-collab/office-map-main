@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
@@ -102,7 +103,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withAuditOutcome('communication', async function (request: NextRequest) {
   try {
     const context = await validContext(request, 'identity');
     if ('response' in context) return context.response;
@@ -159,4 +160,4 @@ export async function POST(request: NextRequest) {
     console.error('[communication] send failed', error);
     return response({ error: '发送失败，请重试' }, 503);
   }
-}
+});

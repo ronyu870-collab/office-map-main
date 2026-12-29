@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { SALES_MATERIAL_BUCKET } from '@/src/lib/sales-materials/model'
@@ -13,14 +14,14 @@ const document = {
 }
 const markdownRequired = '请先关联 Markdown 文档，再加入知识库'
 const schema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('standalone'), building_id: z.guid(), ...document }),
+  z.strictObject({ action: z.literal('standalone'), building_id: z.guid(), operation_id: z.uuid().optional(), ...document }),
   z.strictObject({ action: z.literal('markdown'), ...existing, ...document }),
   z.strictObject({ action: z.literal('index'), ...existing }),
   z.strictObject({ action: z.literal('publish'), ...existing, published: z.boolean() }),
   z.strictObject({ action: z.literal('access'), ...existing, ai_enabled: z.boolean().optional(),
     ai_visibility: z.enum(['admin_only','all']).optional() }).refine(v => v.ai_enabled !== undefined || v.ai_visibility !== undefined),
 ])
-export async function GET(request: Request) {
+export const GET = withAuditOutcome('admin/knowledge-ledger', async function (request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()
   const params = new URL(request.url).searchParams
@@ -53,7 +54,7 @@ export async function GET(request: Request) {
     catch { return fail('请将文档另存为 UTF-8 后重传', 400) }
   }
   return response(item)
-}
+});
 
 async function save(request: Request) {
   const client = await managementClient(request)
@@ -61,7 +62,7 @@ async function save(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return invalid()
   const input = parsed.data
-  const id = input.action === 'standalone' ? randomUUID() : input.id
+  const id = input.action === 'standalone' ? (input.operation_id ?? randomUUID()) : input.id
   if (input.action === 'index') {
     const { data, error } = await client.rpc('admin_ledger_read_v1', { p_id: id, p_building_id: null })
     if (error || !Array.isArray(data?.items)) return problem(error)
@@ -73,13 +74,34 @@ async function save(request: Request) {
   const write = async (action: string, fields: object) => await client.rpc('admin_ledger_write_v1',
     { p_id: id, p_action: action, p_data: fields })
   const path = input.action === 'standalone' ? input.building_id + '/' + id + '/original.md' : null
+  // The upload and the database commit can each succeed without a reply.
+  // Reuse the primary key and immutable path, and compare the actual material.
+  const receipt = async () => {
+    if (input.action !== 'standalone' || !input.operation_id) return null
+    const { data, error } = await client.rpc('admin_ledger_read_v1', { p_id: id, p_building_id: null })
+    if (error || !Array.isArray(data?.items)) return problem(error)
+    const row = data.items[0]
+    if (!row) return null
+    return row.id === id && row.storage_path === path && row.building_id === input.building_id &&
+      row.original_name === input.filename && row.markdown_inline_content === input.content
+      ? response({ id }) : fail('此记录已更新，请核对台账后继续。', 409)
+  }
   if (path && input.action === 'standalone') {
-    const upload = await configClient().storage.from(SALES_MATERIAL_BUCKET).upload(path, Buffer.from(input.content),
-      { contentType: 'text/markdown', upsert: false })
-    if (upload.error) return problem()
+    const saved = await receipt()
+    if (saved) return saved
+    const bucket = configClient().storage.from(SALES_MATERIAL_BUCKET)
+    const bytes = Buffer.from(input.content)
+    const upload = await bucket.upload(path, bytes, { contentType: 'text/markdown', upsert: false })
+    if (upload.error) {
+      if (!input.operation_id) return problem()
+      const prior = await bucket.download(path)
+      if (prior.error || !prior.data || prior.data.size !== bytes.length ||
+        !bytes.equals(Buffer.from(await prior.data.arrayBuffer()))) return fail('原件未确认，请核对原件后重试。', 409)
+    }
   }
   const { data, error } = await write(input.action, input)
   if (error || data?.id !== id) {
+    if (input.action === 'standalone' && input.operation_id) return await receipt() ?? problem(error)
     if (path && error?.code && !error.code.startsWith('PGRST')) await configClient().storage.from(SALES_MATERIAL_BUCKET).remove([path])
     return problem(error)
   }
@@ -101,5 +123,5 @@ async function save(request: Request) {
     return fail('入库未完成，请核对 Markdown 正文和 AI 读取权限后重试', 409)
   }
 }
-export async function POST(request: Request) { return save(request) }
-export async function PATCH(request: Request) { return save(request) }
+export const POST = withAuditOutcome('admin/knowledge-ledger', async function (request: Request) { return save(request) });
+export const PATCH = withAuditOutcome('admin/knowledge-ledger', async function (request: Request) { return save(request) });

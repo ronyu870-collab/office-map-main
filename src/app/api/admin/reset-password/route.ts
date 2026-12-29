@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { managementClient, temporaryPassword as generatePassword } from '../managementAccess';
@@ -7,7 +8,7 @@ import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src
 // 明确告诉 Next.js 这是完全动态的 API，不要在构建时静态渲染
 export const dynamic = 'force-dynamic';
 
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('admin/reset-password', async function (req: NextRequest) {
   try {
     // 1. 环境变量防御性检查
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -81,4 +82,4 @@ export async function POST(req: NextRequest) {
     console.error('[reset-password] 未预期的错误:', err);
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
   }
-}
+});

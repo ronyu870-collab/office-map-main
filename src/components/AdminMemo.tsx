@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import {
   getAdminMemo,
   updateAdminMemoWithConflictCheck,
@@ -16,27 +16,19 @@ import { ConflictDialog } from './admin-memo/ConflictDialog';
 import { StatusIndicator } from './admin-memo/StatusIndicator';
 import { Button, ErrorState, LoadingState } from '@/src/components/ui';
 
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { containsSensitiveText } from '@/src/lib/drafts/security';
+import { useDraftOwner } from '@/src/hooks/useCloudDraft';
 import { useAutoSave } from '@/src/hooks/useAutoSave';
 import { useConflictDetection } from '@/src/hooks/useConflictDetection';
 import { useTemplateManager } from '@/src/hooks/useTemplateManager';
 import { useSystemIntegration } from '@/src/hooks/useSystemIntegration';
 import { useKeyboardShortcuts } from '@/src/hooks/useKeyboardShortcuts';
 
-// localStorage 草稿缓存键
+// Only migrate the original owner's local cache. New edits use the account outbox.
 const DRAFT_CACHE_KEY = 'admin_memo_draft';
-
-function saveDraft(content: string, userEmail: string) {
-  const cache: LocalMemoCache = {
-    content,
-    timestamp: new Date().toISOString(),
-    userEmail,
-  };
-  try {
-    localStorage.setItem(DRAFT_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // localStorage 不可用时静默失败
-  }
-}
 
 function loadDraft(): LocalMemoCache | null {
   try {
@@ -48,8 +40,9 @@ function loadDraft(): LocalMemoCache | null {
   }
 }
 
-function clearDraft() {
+function clearDraft(email: string) {
   try {
+    if (loadDraft()?.userEmail !== email) return;
     localStorage.removeItem(DRAFT_CACHE_KEY);
   } catch {
     // 静默失败
@@ -99,6 +92,15 @@ interface AdminMemoProps {
   adminEmail: string;
 }
 
+function subscribeNetwork(notify: () => void) {
+  window.addEventListener('online', notify);
+  window.addEventListener('offline', notify);
+  return () => {
+    window.removeEventListener('online', notify);
+    window.removeEventListener('offline', notify);
+  };
+}
+
 export function AdminMemo({ adminEmail }: AdminMemoProps) {
   // 数据状态
   const [memo, setMemo] = useState<AdminMemoType | null>(null);
@@ -111,11 +113,28 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+  const isOffline = useSyncExternalStore(subscribeNetwork, () => !navigator.onLine, () => false);
+  const readGeneration = useRef(0);
 
   // 冲突状态
   const [conflictData, setConflictData] = useState<ConflictData | null>(null);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
+
+  const owner = useDraftOwner(true);
+  const [recovered, setRecovered] = useState(false);
+  const dirty = !!memo && memo.content !== content;
+  const workspace = useFormDraft({
+    form: formDraft('adminMemo'), enabled: !!memo && (mode === 'edit' || dirty), value: { content },
+    dirty, matchLoaded: true,
+    onRecover: item => {
+      if (typeof item.content !== 'string') throw Error('备忘录内容不可用。');
+      setContent(item.content);
+      setRecovered(true);
+      setMode('edit');
+      setConflictData(null);
+      setShowConflictDialog(false);
+    },
+  });
 
   // 系统集成
   const { systemTasks } = useSystemIntegration();
@@ -123,56 +142,48 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
   // 模板管理
   const { insertTemplate } = useTemplateManager();
 
-  // 网络状态监听
-  useEffect(() => {
-    function handleOnline() { setIsOffline(false); }
-    function handleOffline() { setIsOffline(true); }
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    setIsOffline(!navigator.onLine);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
   // 加载备忘录
   const loadMemo = useCallback(async () => {
+    const generation = ++readGeneration.current;
     setLoading(true);
     setLoadError(null);
     try {
       const data = await getAdminMemo();
+      if (generation !== readGeneration.current) return;
       setMemo(data);
       setInitialTimestamp(data.updated_at);
 
       // 检查是否有未保存的草稿
-      const draft = loadDraft();
+      setRecovered(false);
+      const draft = owner ? loadDraft() : null;
       if (draft && draft.userEmail === adminEmail) {
         // 草稿比服务器版本更新，提示恢复
         const draftTime = new Date(draft.timestamp).getTime();
         const serverTime = new Date(data.updated_at).getTime();
-        if (draftTime > serverTime) {
+        if (draftTime > serverTime && typeof draft.content === 'string' && !containsSensitiveText(draft.content)) {
+          setRecovered(true);
           setContent(draft.content);
         } else {
           setContent(data.content);
-          clearDraft();
+          clearDraft(adminEmail);
         }
       } else {
         setContent(data.content);
       }
     } catch (err) {
+      if (generation !== readGeneration.current) return;
       const message = err instanceof Error ? err.message : '加载失败';
       console.error('[AdminMemo] 加载备忘录失败:', err);
       setLoadError(message);
     } finally {
-      setLoading(false);
+      if (generation === readGeneration.current) setLoading(false);
     }
-  }, [adminEmail]);
+  }, [adminEmail, owner]);
 
   useEffect(() => {
-    loadMemo();
+    let active = true;
+    queueMicrotask(() => { if (active) void loadMemo(); });
+    return () => { active = false; readGeneration.current += 1; };
   }, [loadMemo]);
 
   // 保存函数（带冲突检测）
@@ -183,6 +194,7 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
 
       setSaving(true);
       try {
+        const revision = workspace.cloud.identity ? await workspace.prepare({ content: contentToSave }) : null;
         const result = await updateAdminMemoWithConflictCheck(
           contentToSave,
           adminEmail,
@@ -196,10 +208,13 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
             localContent: contentToSave,
           });
           setShowConflictDialog(true);
+          throw new Error('请先处理版本冲突。');
         } else {
+          setRecovered(false);
+          await workspace.complete(revision);
           setMemo(result.memo);
           setInitialTimestamp(result.memo.updated_at);
-          clearDraft();
+          clearDraft(adminEmail);
           setShowSuccess(true);
           setTimeout(() => setShowSuccess(false), 2000);
         }
@@ -210,7 +225,7 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
         setSaving(false);
       }
     },
-    [adminEmail, initialTimestamp]  // 移除 isOffline 依赖
+    [adminEmail, initialTimestamp, workspace]
   );
 
   // 自动保存
@@ -218,7 +233,8 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
     content,
     onSave: performSave,
     delay: 3000,
-    enabled: mode === 'edit' && !isOffline,
+    savedContent: memo?.content,
+    enabled: mode === 'edit' && !isOffline && !recovered && !showConflictDialog && !workspace.offered,
   });
 
   // 冲突检测
@@ -241,14 +257,7 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
     }
   }, [adminEmail, checkConflict, forceSave]);
 
-  // 内容变更时保存草稿
-  const handleContentChange = useCallback(
-    (newContent: string) => {
-      setContent(newContent);
-      saveDraft(newContent, adminEmail);
-    },
-    [adminEmail]
-  );
+  const handleContentChange = setContent;
 
   // 任务列表切换
   const handleTaskToggle = useCallback(
@@ -280,10 +289,13 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
 
     setSaving(true);
     try {
+      const revision = await workspace.prepare({ content: conflictData.localContent });
       const updated = await forceUpdateAdminMemo(conflictData.localContent, adminEmail);
+      await workspace.complete(revision);
+      setRecovered(false);
       setMemo(updated);
       setInitialTimestamp(updated.updated_at);
-      clearDraft();
+      clearDraft(adminEmail);
       setShowConflictDialog(false);
       setConflictData(null);
       setShowSuccess(true);
@@ -293,7 +305,7 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
     } finally {
       setSaving(false);
     }
-  }, [adminEmail, conflictData]);
+  }, [adminEmail, conflictData, workspace]);
 
   // 键盘快捷键
   useKeyboardShortcuts({
@@ -344,6 +356,8 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
         taskStats={taskStats.total > 0 ? taskStats : undefined}
       />
 
+      <FormDraftPanel draft={workspace} />
+      {recovered && <p role="status">已找回个人草稿。核对后点击保存，才会更新共享备忘录。</p>}
       {/* 离线/错误状态栏 */}
       {(isOffline || autoSaveError) && (
         <div className="shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-6 py-2">

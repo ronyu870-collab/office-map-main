@@ -1,6 +1,10 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useDraftTarget } from '@/src/hooks/useDraftTarget'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { Button } from '@/src/components/ui'
 import { revealSelectedTab } from '@/src/components/ui/navigationIntent'
@@ -10,14 +14,19 @@ import { configUpdateSchema, systemConfigSchema, type SystemConfig } from '@/src
 import { evaluatePermission } from '@/src/lib/permissions'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { authFetch } from './adminRequest'
-import { useAdminDirtyGuard } from './AdminEditProtection'
+import { useAdminEditProtection } from './AdminEditProtection'
 import { AdminNavigationLink } from './AdminSidebar'
 import { ADMIN_SETTINGS_AREAS as areas, adminDestination, settingsArea, type SettingsArea as Area } from './adminNavigation'
 import { supabase } from '@/src/services/supabaseClient'
 import { useSettingsSave } from './useSettingsSave'
-import { IndustryEditor, terms, type Dictionary } from './IndustryEditor'
+import { activeEntries } from '@/src/lib/drafts/form'
+import { IndustryEditor, terms, type Dictionary, type IndustryInput } from './IndustryEditor'
 import { SettingsOrder, field } from './SettingsOrder'
 
+const forms = {
+  module_flags: 'moduleFlags', submarket_order: 'submarketOrder', industry_dictionary: 'industry',
+  team_monitor_exclusions: 'monitorExclusions', anomaly_thresholds: 'anomalyThresholds',
+} as const
 const modules = { ppt_studio: 'PPT 制作（PPT Studio）', lease_expiry: '租约到期', ai_entry: 'Colliers AI 入口',
   building_photo_previews: '楼宇图片预览', company_lookup: '企业名称核验' }
 const grades = { A: '甲级（含超甲）', B: '乙级', BP: '产业园' }
@@ -34,8 +43,10 @@ const descriptions: Record<Area, string> = {
 export function SystemSettingsWorkspace({ tab }: { tab?: string | null } = {}) {
   const permissions = usePermissionContext()
   const allowed = evaluatePermission(permissions, 'manage')
-  const [localArea, setLocalArea] = useState<Area>('module_flags')
-  const area = tab === undefined ? localArea : settingsArea(tab)
+  const target = useDraftTarget()
+  const resume = (Object.keys(forms) as Area[]).find(key => forms[key] === target?.form)
+  const [localArea, setLocalArea] = useState<Area>()
+  const area = tab === undefined ? localArea ?? resume ?? 'module_flags' : settingsArea(tab)
   if (permissions.configError) {
     return <div role="alert" className="p-5 text-sm text-red-800">
       管理权限校验失败。当前配置尚未核实，为避免用默认值覆盖原设置，已暂停保存。
@@ -56,7 +67,7 @@ export function SystemSettingsWorkspace({ tab }: { tab?: string | null } = {}) {
           ref={key === area ? revealSelectedTab : undefined}
           navigate={tab === undefined ? () => setLocalArea(key) : undefined}>{areas[key]}</AdminNavigationLink>)}
       </nav>
-      <SettingsForm key={area} area={area} />
+      <SettingsForm key={area} area={area} resume={resume === area} />
     </div>
   </section>
 }
@@ -69,7 +80,7 @@ async function readStoredSetting(area: Area) {
   return configUpdateSchema.parse({ key: data.key, value: data.value })
 }
 
-function SettingsForm({ area }: { area: Area }) {
+function SettingsForm({ area, resume }: { area: Area; resume: boolean }) {
   const config = useSystemConfig()
   const operator = useAdminOperator()
   const { save, message, busy } = useSettingsSave()
@@ -89,6 +100,12 @@ function SettingsForm({ area }: { area: Area }) {
 
   const [grade, setGrade] = useState<keyof typeof grades>('A')
   const [name, setName] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [input, setInput] = useState<IndustryInput>({ group: '', add: '', sub: '' })
+  const [recovered, setRecovered] = useState(0)
+  const [names, setNames] = useState<string>()
+  const [rawLimits, setRawLimits] = useState<Record<string, string>>({})
+  const [preparing, setPreparing] = useState(false)
   const [search, setSearch] = useState('')
   const industry = useSWR<Dictionary>(area === 'industry_dictionary' && operator ? [dictionaryUrl, operator.userId, operator.sessionId] : null, async () => {
     const result = await authFetch(dictionaryUrl)
@@ -115,14 +132,54 @@ function SettingsForm({ area }: { area: Area }) {
     ? !!industryDraft && JSON.stringify(industryDraft) !== JSON.stringify(industry.data)
     : !!draft && JSON.stringify(current[area]) !== JSON.stringify(baseline[area])
   const pendingName = area === 'submarket_order' && !!name.trim()
-  useAdminDirtyGuard(dirty || pendingName || pendingIndustry || !!industryConflict, '设置尚未保存，确定放弃本次修改？', busy)
+  const pendingEdit = dirty || pendingName || pendingIndustry || !!industryConflict
+  const value = {
+    data: area === 'industry_dictionary' ? dictionary : current[area],
+    ...(area === 'submarket_order' && { name, grade }),
+    ...(area === 'industry_dictionary' && { input }),
+    ...(area === 'team_monitor_exclusions' && { names: names ?? current.team_monitor_exclusions.display_names.join('、') }),
+    ...(area === 'anomaly_thresholds' && { rawLimits }),
+  }
+  const cloud = useFormDraft({
+    form: formDraft(forms[area]), enabled: verified && (editing || pendingEdit || resume), value, dirty: pendingEdit,
+    paused: !verified,
+    onRecover: saved => {
+      if (!saved.data) throw Error('请核对设置草稿。')
+      if (area === 'industry_dictionary') {
+        const restored = saved.data as Dictionary
+        if (!Array.isArray(restored.rows) || !restored.config || !industry.data) throw Error('请先读取行业字典。')
+        if (restored.snapshot !== industry.data.snapshot) setValidation('行业字典已更新，请核对内容。')
+        setIndustryDraft({ ...restored, config: { ...restored.config, aliases: activeEntries(restored.config.aliases) } })
+        if (saved.input) setInput(saved.input)
+      } else {
+        setDraft({ ...baseline, [area]: saved.data })
+        if (saved.grade && Object.hasOwn(grades, saved.grade)) setGrade(saved.grade)
+        setName(saved.name ?? '')
+        setNames(saved.names)
+        setRawLimits(saved.rawLimits ?? {})
+      }
+      setRecovered(n => n + 1)
+    },
+  })
+  const { register, confirmDiscard } = useAdminEditProtection()
+  const { waitLocal } = cloud
+  useEffect(() => {
+    if (!pendingEdit) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    const cleanup = register(Symbol('settings'), async () => {
+      if (busy || preparing || !await confirmDiscard('设置尚未保存，确定放弃本次修改？')) return false
+      try { await waitLocal(); return true } catch { return false }
+    })
+    return () => { cleanup(); window.removeEventListener('beforeunload', warn) }
+  }, [pendingEdit, register, confirmDiscard, busy, preparing, waitLocal])
   const edit = (patch: Partial<SystemConfig>) => { setDraft({ ...current, ...patch }); setValidation('') }
   const markets = current.submarket_order[grade]
   const reorder = (rows: string[]) => edit({ submarket_order: { ...current.submarket_order, [grade]: rows, ...(grade === 'A' && { P: rows }) } })
   const exclusions = current.team_monitor_exclusions
   const limits = current.anomaly_thresholds
   async function submit() {
-    if (saving.current || busy || !verified || !dirty || industryConflict) return
+    if (saving.current || busy || cloud.offered || cloud.busy || !verified || !dirty || industryConflict) return
     if (pendingIndustry) {
       setValidation('请先添加子行业，或清空尚未添加的名称。')
       form.current?.querySelector<HTMLInputElement>('[aria-label="新增子行业名称"]')?.focus()
@@ -140,20 +197,25 @@ function SettingsForm({ area }: { area: Area }) {
       return
     }
     saving.current = true
+    setPreparing(true)
     try {
-      if (editingIndustry) {
-        const result = await save(dictionary, dictionaryUrl)
-        if (result) { await industry.mutate(result, false); setIndustryDraft(null) }
-      } else if (await save(input.data)) {
-        await stored.mutate(input.data, false)
-        setDraft(null)
-      }
-    } finally { saving.current = false }
+      const revision = await cloud.prepare(value)
+      const result = editingIndustry ? await save(dictionary, dictionaryUrl) : await save(input.data)
+      if (!result || !await cloud.completeIfCurrent(revision)) return
+      if (editingIndustry) { await industry.mutate(result, false); setIndustryDraft(null) }
+      else await stored.mutate(input.data, false)
+      setDraft(null)
+      setRawLimits({})
+      setNames(undefined)
+      setEditing(false)
+    } catch (error) {
+      setValidation(error instanceof Error ? error.message : '草稿尚未同步，请重试。')
+    } finally { saving.current = false; setPreparing(false) }
   }
   return <div className="min-w-0 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 pb-4 sm:px-5">
     <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] py-2 sm:py-3">
       <p className="min-w-0 flex-1 text-[var(--cd-color-text-secondary)]">{descriptions[area]}</p>
-      <Button onClick={submit} disabled={!verified || !dirty || busy || !!industryConflict}>{busy ? '正在保存…' : '保存设置'}</Button>
+      <Button onClick={submit} disabled={!verified || !dirty || busy || preparing || cloud.offered || cloud.busy || !!industryConflict}>{busy ? '正在保存…' : '保存设置'}</Button>
       {validation && <p id="settings-validation" className="w-full text-red-800" role="alert">{validation}</p>}
       {!validation && message && (!dirty || message !== '已保存') && <p className="w-full" role="status">{message}</p>}
     </div>
@@ -162,7 +224,8 @@ function SettingsForm({ area }: { area: Area }) {
       <Button variant="secondary" disabled={dataRead.isValidating} onClick={() => { void dataRead.mutate() }}>重新读取</Button>
     </div>}
     {!readFailed && !dataRead.data && <p className="py-4" role="status">正在核对已保存的设置…</p>}
-    <fieldset ref={form} disabled={busy || !verified} className="min-w-0 pt-2" hidden={!dataRead.data && !readFailed}>
+    <FormDraftPanel draft={cloud} />
+    <fieldset ref={form} onFocusCapture={() => setEditing(true)} disabled={busy || preparing || !verified} className="min-w-0 pt-2" hidden={!dataRead.data && !readFailed}>
       {area === 'module_flags' && <div className="grid gap-x-10 xl:grid-cols-2 2xl:grid-cols-3 min-[140rem]:grid-cols-5">
         {(Object.keys(modules) as (keyof typeof modules)[]).map(key => <label key={key} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--cd-color-border)] py-3 last:border-0">
           {modules[key]}
@@ -185,11 +248,11 @@ function SettingsForm({ area }: { area: Area }) {
           <button aria-label={'移除' + market} className="min-h-11 min-w-11 text-red-800" disabled={markets.length === 1} onClick={() => reorder(markets.filter(item => item !== market))}>移除</button>
         </>} />
       </>}
-      {editingIndustry && dictionary && <IndustryEditor data={dictionary} change={next => { setValidation(''); setIndustryDraft(next) }} onConflictChange={setIndustryConflict} onPendingChange={updatePendingIndustry} />}
+      {editingIndustry && dictionary && <IndustryEditor key={recovered} data={dictionary} input={input} setInput={setInput} change={next => { setValidation(''); setIndustryDraft(next) }} onConflictChange={setIndustryConflict} onPendingChange={updatePendingIndustry} />}
       {area === 'team_monitor_exclusions' && <div className="space-y-4">
         <label className="block">按显示名排除
-          <textarea className={field + ' mt-2 block w-full py-2'} key={JSON.stringify(baseline.team_monitor_exclusions.display_names)} defaultValue={exclusions.display_names.join('、')}
-            onChange={e => edit({ team_monitor_exclusions: { ...exclusions, display_names: terms(e.target.value) } })} />
+          <textarea className={field + ' mt-2 block w-full py-2'} value={names ?? exclusions.display_names.join('、')}
+            onChange={e => { setNames(e.target.value); edit({ team_monitor_exclusions: { ...exclusions, display_names: terms(e.target.value) } }) }} />
         </label>
         <input type="search" className={field + ' w-full'} aria-label="筛选用户" placeholder="搜索姓名或邮箱" value={search} onChange={e => setSearch(e.target.value)} />
         {directory.error && <div role="alert" className="flex flex-wrap items-center gap-2 text-red-800">
@@ -210,7 +273,10 @@ function SettingsForm({ area }: { area: Area }) {
         {([['rent_qoq_pct', '租金环比（±%）'], ['vacancy_pp_delta', '空置率变化（±百分点）']] as const).map(([key, label]) =>
           <label key={key} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
             {label}<input type="number" min="0" max="100" step="any" required inputMode="decimal" className={field + ' w-24 text-right tabular-nums sm:w-32'}
-              aria-invalid={!(limits[key] > 0 && limits[key] <= 100)} aria-describedby={validation ? 'settings-validation' : undefined} value={Number.isFinite(limits[key]) ? limits[key] : ''} onChange={e => edit({ anomaly_thresholds: { ...limits, [key]: e.target.valueAsNumber } })} />
+              aria-invalid={!(limits[key] > 0 && limits[key] <= 100)} aria-describedby={validation ? 'settings-validation' : undefined} value={rawLimits[key] ?? limits[key]} onChange={e => {
+                setRawLimits({ ...rawLimits, [key]: e.target.value })
+                edit({ anomaly_thresholds: { ...limits, [key]: Number(e.target.value) } })
+              }} />
           </label>)}
       </div>}
     </fieldset>

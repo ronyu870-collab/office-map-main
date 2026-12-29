@@ -3,6 +3,7 @@ import { fitsLayout } from '../shared-intelligence/design/spec';
 import { groundedDocumentCopy, repairPitchSentences } from './copy-guard';
 import 'server-only';
 import { evaluatePermission } from '@/src/lib/permissions';
+import { cancelDelivery } from '@/src/lib/audit/protectedDelivery';
 import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -106,11 +107,12 @@ function finishPitchAudit(verified: PitchAuditContext | undefined, audit: PitchA
   const { client, actor } = verified;
   const fileFormat = coreFileFormat(response);
   // Both direct and source-replay downloads can return a queue receipt first.
-  const queued = action === 'PPT_STUDIO_EXPORT' && response.status === 202 && !fileFormat;
+  const queued = (action === 'PPT_STUDIO_EXPORT' || action === 'PITCH_EXPORT') && response.status === 202 && !fileFormat;
   if (action === 'PPT_STUDIO_EXPORT' && response.ok && !queued
     && (!response.body || fileFormat !== summary.format || (fileFormat !== 'pdf' && fileFormat !== 'pptx'))) {
     throw Error('PITCH_INVALID_FILE_RESPONSE');
   }
+  // Job acceptance is an ordinary observation. Only a completed protected file is gated.
   return auditCoreResponse(client, {
     action: queued ? 'PPT_STUDIO_PDF_JOB' : action, module, target,
     operation: queued ? 'queue' : operation, ...summary,
@@ -151,7 +153,7 @@ export function withPitchRequest(handler: (context: AuthenticatedPitchContext, s
         try {
           await checkPitchAuthority(context, request.signal);
         } catch (error) {
-          await response.body?.cancel(error).catch(() => undefined);
+          await cancelDelivery(response, error);
           throw error;
         }
       }

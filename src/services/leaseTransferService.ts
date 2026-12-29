@@ -22,6 +22,8 @@ export type PendingLeaseTransfer = {
   expectedSubmitterId: string | null;
   expectedUpdatedAt: string | null;
   state: 'prepared' | 'unknown';
+  // Only the exact revision confirmed by this operation may be archived.
+  draft?: { id: string; version: number };
 };
 
 export type LeaseTransferReceipt = {
@@ -54,6 +56,8 @@ function parsePending(raw: string | null, actorId: string): PendingLeaseTransfer
     || !UUID.test(value.submissionId ?? '') || !UUID.test(value.targetUserId ?? '')
     || !Object.hasOwn(value, 'expectedSubmitterId') || !nullableString(value.expectedSubmitterId)
     || !Object.hasOwn(value, 'expectedUpdatedAt') || !nullableString(value.expectedUpdatedAt)
+    || (value.draft !== undefined && (!value.draft || !UUID.test(value.draft.id) ||
+      !Number.isSafeInteger(value.draft.version) || value.draft.version < 1))
     || !['prepared', 'unknown'].includes(value.state ?? '')) {
     throw new Error('本地转交确认信息损坏，请联系管理员核对后再操作');
   }
@@ -97,7 +101,7 @@ export function getPendingLeaseTransfers(actorId: string): PendingLeaseTransfer[
   return [...items.values()];
 }
 
-export function prepareLeaseTransfer(actorId: string, record: LeaseTransferRecord, targetUserId: string): PendingLeaseTransfer {
+export function prepareLeaseTransfer(actorId: string, record: LeaseTransferRecord, targetUserId: string, draft?: PendingLeaseTransfer['draft']): PendingLeaseTransfer {
   if (!actorId || !UUID.test(record.id ?? '') || !UUID.test(targetUserId)) {
     throw new LeaseTransferError('转交对象信息不完整，请刷新后重试', 'not-sent');
   }
@@ -115,6 +119,7 @@ export function prepareLeaseTransfer(actorId: string, record: LeaseTransferRecor
   const pending: PendingLeaseTransfer = {
     version: 1, actorId, requestId: crypto.randomUUID(), submissionId: record.id!, targetUserId,
     expectedSubmitterId: record.submitter_id, expectedUpdatedAt: record.updated_at, state: 'prepared',
+    ...(draft && { draft: { id: draft.id, version: draft.version } }),
   };
   savePending(pending);
   return pending;

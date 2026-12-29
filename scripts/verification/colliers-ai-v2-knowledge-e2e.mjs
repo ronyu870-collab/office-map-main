@@ -19,6 +19,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { OWNER, OTHER, ADMIN, VIEWER } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installNonPitchDrafts } from '../../supabase/tests/workspace-audit/auth-fixture.mjs';
 import { installScopedBrowserAuthority, section } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
@@ -1361,9 +1362,18 @@ async function browserTurn(ctx, browser, mobile) {
       } else { errors.push(message.location().url); report.errors.console++; }
     });
     page.setDefaultTimeout(35000);
+    // Both devices use the same owner. The second device must observe the
+    // archived desktop draft before it can start a fresh edit at that version.
+    const initialDraft = page.waitForResponse(r => r.url() === ctx.app + '/api/drafts/get');
     await page.goto(ctx.app + '/ai', { waitUntil: 'domcontentloaded' });
-    assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [viewport.width, viewport.height]);
     const input = page.getByRole('textbox', { name: '输入问题' });
+    await input.focus();
+    const draftResponse = await initialDraft;
+    assert.equal(draftResponse.status(), 200);
+    const { draft } = await draftResponse.json();
+    if (mobile) assert.equal(draft.status, 'archived');
+    else assert.equal(draft, null);
+    assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [viewport.width, viewport.height]);
     await input.fill(plan.prompt);
     const [response] = await Promise.all([
       page.waitForResponse(r => r.url() === ctx.app + api + '/chat' && r.request().method() === 'POST'),
@@ -1520,6 +1530,7 @@ try {
   report.postgres = db.version;
   await seed(db);
   await installKnowledgeAuthority(db.setup);
+  await installNonPitchDrafts(db.setup);
   await controlVersion(db.setup);
   const rest = await startPostgrest(db, pgPort, postgrest, env);
   const gateway = await startGateway(db, rest, storageDir);

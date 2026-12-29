@@ -1,5 +1,6 @@
 'use client'
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { authFetch } from './adminRequest'
 import { buildingReceipt, type SavedBuilding } from './buildings/identity'
 import { useMemo, useState } from 'react'
@@ -181,6 +182,26 @@ function BuildingDirectoryWorkspace({
     return copy
   }, [projects, grade, market, gap, assignee, pipeline, pipelineStage, search, sortBy])
 
+  useDraftEntry('buildingNew', () => {
+    if (!data || tab !== 'buildings') return false
+    setModal('new')
+    return true
+  })
+  const enterBuilding = (target: { parts: string[] }, section: BuildingFormSection) => {
+    const [id, mode] = target.parts
+    const row = projects.find(item => item.id === id)
+    if (!row) return false
+    if (pipeline && mode === 'promote') setModal(row)
+    else if (tab === 'buildings') {
+      setDrawerInitialSection(section)
+      setActiveId(row.id)
+    } else return false
+    return true
+  }
+  useDraftEntry('buildingEdit', target => enterBuilding(target,'basic'))
+  useDraftEntry('buildingDetail', target => enterBuilding(target,'location'))
+  useDraftEntry('coordinates', target => enterBuilding(target,'location'))
+  useDraftEntry('buildingMedia', target => enterBuilding(target,'media'))
   const activeBuilding = activeId ? projects.find(b => b.id === activeId) : undefined
   const hasActiveFilter = Boolean(search.trim() || grade || market || assignee || gap || pipelineStage || sortBy !== 'default')
 

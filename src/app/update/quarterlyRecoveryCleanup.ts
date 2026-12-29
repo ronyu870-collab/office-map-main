@@ -1,3 +1,4 @@
+import { isSubmissionTime } from '@/src/lib/drafts/submissionTime';
 import { draftCacheKey, unpackDraft, type DraftIdentity } from './quarterlyDraftStore';
 
 type RecoveryInspection = { status: 'safe' | 'pending' | 'invalid'; keys: string[] };
@@ -35,7 +36,7 @@ export function inspectAccountRecovery(storage: Storage, userId: string): Recove
         if (item.receipt !== undefined) {
           const receipt = item.receipt;
           if (!record(receipt) || receipt.regular_count !== batch.p_regular_rows.length || receipt.future_count !== batch.p_future_rows.length
-            || typeof receipt.submitted_at !== 'string' || !Number.isFinite(Date.parse(receipt.submitted_at))) return { status: 'invalid', keys };
+            || !isSubmissionTime(receipt.submitted_at)) return { status: 'invalid', keys };
         }
         if (item.rejected !== undefined) {
           const rejection = item.rejected;

@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { readActiveFamilies } from '../team-submissions/readTeamTransactions';
 import { NextRequest, NextResponse } from 'next/server';
@@ -10,7 +11,7 @@ export const dynamic = 'force-dynamic';
 const PAGE_SIZE = 1000;
 const MAX_ROWS = 100000;
 
-export async function GET(req: NextRequest) {
+export const GET = withAuditOutcome('lease-submission/export', async function (req: NextRequest) {
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
@@ -52,4 +53,4 @@ export async function GET(req: NextRequest) {
     console.error('[lease-export] 异常:', error);
     return NextResponse.json({ error: '导出失败，请稍后重试' }, { status: 500 });
   }
-}
+});

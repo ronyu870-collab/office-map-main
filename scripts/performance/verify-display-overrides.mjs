@@ -74,9 +74,10 @@ try {
             assert.equal(url.searchParams.get('id'), 'eq.r');
             const change = request.postDataJSON();
             assert.deepEqual(change, { field_name: 'grade', display_label: '市场分类', display_value: '更新后的展示值' });
+            assert.equal(url.searchParams.get('select'), 'id');
             Object.assign(overrides[0], change);
             calls.writes++;
-            return route.fulfill({ status: 204, headers });
+            return json([{ id: 'r' }]);
           }
           if (request.method() === 'POST') {
             const change = request.postDataJSON();

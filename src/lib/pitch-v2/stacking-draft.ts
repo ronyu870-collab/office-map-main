@@ -52,5 +52,6 @@ export function withoutStackingData(draft: PitchDraft): PitchDraft {
     interview: draft.interview && handoff ? { ...draft.interview, prepared: undefined } : draft.interview,
     slideCount: deck?.slides.length ?? plan?.slides.length ?? 0,
     activeSlideId: draft.activeSlideId && removed.has(draft.activeSlideId) ? deck?.slides[0]?.id : draft.activeSlideId,
+    canvasInputs: draft.canvasInputs?.filter(input => !removed.has(input.slideId)),
     refineHistory: draft.refineHistory?.filter(turn => !removed.has(turn.slideId)) };
 }

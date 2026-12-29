@@ -7,6 +7,8 @@ import { useIsDemo } from '@/src/components/demo';
 import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { WorkspacePanelContext, WorkspacePanelHeader } from './WorkspacePanelHeader';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { SubmarketProfileEditor } from './SubmarketProfileEditor';
 import { SubmarketCoverFigure } from './SubmarketCoverFigure';
 import { GuideTags, SubmarketGuide, SubmarketHighlights, SubmarketRegionalNotes } from './SubmarketResearchPresentation';
@@ -78,6 +80,13 @@ function SubmarketWorkspace({
   const gradeNames: readonly (readonly [Grade, string])[] = parkOnly ? parkGradeNames : productResearch ? mixedGradeNames : officeGradeNames;
   const grade = gradeNames.some(([id]) => id === savedGrade) ? savedGrade : gradeNames[0][0];
   const editing = canEdit && detail.editor != null;
+  useDraftEntry('submarket', target => {
+    if (!canEdit || isDemo || editing || suspended || !detail.payload?.profileAvailable || detail.loading || detail.error
+      || formDraft('submarket', name).draftId !== target.draft_id) return false;
+    detail.beginEditing();
+    if (quick) workspace?.setMode('reading');
+    return true;
+  });
   const canExit = React.useCallback(() => !detail.saving && (!editing || window.confirm('当前编辑尚未保存，确定放弃更改并离开子市场介绍吗？')), [editing, detail.saving]);
   React.useEffect(() => {
     onExitGuardChange?.(canExit);
@@ -226,7 +235,7 @@ function SubmarketWorkspace({
             <div className="submarket-chapter-heading"><h3>维护区域资料</h3>
               {workspace && !expanded && <button type="button" className="submarket-quiet-action" onClick={() => workspace.setMode('full')}>展开编辑</button>}
             </div>
-            <SubmarketProfileEditor name={name} value={detail.editor} saving={detail.saving} error={detail.saveError}
+            <SubmarketProfileEditor name={name} baseVersion={(detail.payload?.draftProfile ?? detail.payload?.profile)?.updatedAt ?? null} value={detail.editor} saving={detail.saving} error={detail.saveError}
               onCancel={detail.cancelEditing} onSave={detail.save} buildings={getResearchBuildings?.() ?? buildings} />
             {canEdit && !suspended && <SubmarketMarketDataDetails {...methodProps} />}
           </div> : <>

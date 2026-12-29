@@ -143,6 +143,28 @@ async function readJson(request: Request) {
   try { return await request.json() as unknown; } catch { return fail(400, '提交内容无法读取'); }
 }
 
+async function versionedAction(actor: Actor, request: Request, id: string,
+  action: 'complete' | 'delete_image' | 'delete', imageId?: string) {
+  // Older tabs sent an empty body. Still guard against changes between the
+  // server read and the write. Updated clients send the editor's actual base.
+  // A zero-byte POST can arrive as an empty stream. Only an empty request
+  // uses the legacy path. Malformed JSON still must not trigger an action.
+  const text = await request.text().catch(() => fail(400, '提交内容无法读取'));
+  let updated_at: string;
+  if (text === '') {
+    updated_at = (await getPlan(actor.client, id)).updated_at;
+  } else {
+    let input: unknown;
+    try { input = JSON.parse(text); } catch { return fail(400, '提交内容无法读取'); }
+    updated_at = planUpdate.pick({ updated_at: true }).parse(input).updated_at;
+  }
+  const { data, error } = await actor.client.rpc('admin_dev_plan_versioned_action', {
+    p_actor: actor.userId, p_action: action, p_plan: id, p_input: { image_id: imageId }, p_expected_updated_at: updated_at,
+  });
+  check(error);
+  return data as ActionResult;
+}
+
 async function run(actor: Actor, request: Request, path: string[]) {
   const [id, section, imageId] = path;
   if (path.length > 3 || (id && !z.uuid().safeParse(id).success)
@@ -181,13 +203,22 @@ async function run(actor: Actor, request: Request, path: string[]) {
     }
     if (section === 'export') return exportPlan(actor, id);
     if (section === 'images' && !imageId) {
-      const input = imageInput.parse(await readJson(request));
+      const { slot, ...input } = imageInput.extend({ slot: z.uuid().optional() }).parse(await readJson(request));
       await cleanup(actor);
-      const image = await adminAction<StorageImage>(actor, 'reserve', id, {
-        ...input, id: crypto.randomUUID(), file_name: safeImageName(input.file_name, input.mime_type),
+      const fileName = safeImageName(input.file_name, input.mime_type);
+      const previous = slot ? await getImage(client, id, slot, true).catch(error => {
+        if (error instanceof PlanError && error.status === 404) return null;
+        throw error;
+      }) : null;
+      if (previous && (previous.file_name !== fileName || previous.size_bytes !== input.size_bytes || previous.mime_type !== input.mime_type))
+        return fail(409, '截图信息已变化，请重新核对');
+      if (previous?.uploaded_at) return json({ id: previous.id, plan: await getPlan(client, id) });
+      const image = previous ?? await adminAction<StorageImage>(actor, 'reserve', id, {
+        ...input, id: slot ?? crypto.randomUUID(), file_name: fileName,
       });
       const { data, error } = await client.storage.from(IMAGE_BUCKET).createSignedUploadUrl(image.storage_path);
       if (error || !data) {
+        if (slot) return fail(503, '暂时无法上传截图，请重试');
         const deleted = await adminAction<ActionResult>(actor, 'delete_image', id, { image_id: image.id });
         await cleanup(actor, deleted.removed_paths);
         return fail(503, '暂时无法上传截图，请重试');
@@ -198,7 +229,7 @@ async function run(actor: Actor, request: Request, path: string[]) {
       const image = await getImage(client, id, imageId, true);
       if (!image.uploaded_at) {
         await original(client, image);
-        await adminAction(actor, 'complete', id, { image_id: imageId });
+        await versionedAction(actor, request, id, 'complete', imageId);
       }
       return json(await getPlan(client, id));
     }
@@ -212,7 +243,7 @@ async function run(actor: Actor, request: Request, path: string[]) {
     return json(await getPlan(client, id));
   }
   if (id && request.method === 'DELETE' && (!section || (section === 'images' && imageId))) {
-    const result = await adminAction<ActionResult>(actor, section ? 'delete_image' : 'delete', id, { image_id: imageId });
+    const result = await versionedAction(actor, request, id, section ? 'delete_image' : 'delete', imageId);
     await cleanup(actor, result.removed_paths);
     return section ? json(await getPlan(client, id)) : new Response(null, { status: 204, headers });
   }

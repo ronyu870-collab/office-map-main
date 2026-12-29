@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { randomUUID } from 'node:crypto';
 import { generateText } from 'ai';
 import { z } from 'zod';
@@ -61,7 +62,7 @@ function parseResponse(
   return values;
 }
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('lease-submission/parse-ai', async function (request: Request) {
   if (
     request.headers.has(IMPERSONATION_REQUEST_HEADER) ||
     (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)
@@ -172,4 +173,4 @@ export async function POST(request: Request) {
     const code = error instanceof Error ? error.message : '';
     return unavailable(code === 'QUERY_UNAUTHENTICATED' ? 401 : code === 'QUERY_DENIED' ? 403 : 503);
   }
-}
+});

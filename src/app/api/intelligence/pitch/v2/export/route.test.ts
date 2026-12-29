@@ -5,16 +5,34 @@ import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { GET, POST, maxDuration as exportDuration } from './route';
+import { GET as routeGet, POST as routePost, maxDuration as exportDuration } from './route';
 import * as pdfExport from '@/src/lib/pitch-v2/server-pdf-export';
 import { maxDuration as interviewDuration } from '../interview/route';
 import { maxDuration as planDuration } from '../plan/route';
 import { maxDuration as generateDuration } from '../generate/route';
 import { maxDuration as refineDuration } from '../refine/route';
-import { POST as replayDownload, maxDuration as downloadDuration } from '../download/route';
+import { POST as replayPost, maxDuration as downloadDuration } from '../download/route';
 import { maxDuration as syncDuration } from '../sync/route';
 import { PITCH_PDF_ATTEMPT_HEADER, PITCH_PDF_JOB_HEADER, PITCH_PDF_TASK } from '@/src/lib/pitch-v2/pdf-export-protocol';
 import { createPitchPreset } from '@/src/lib/pitch-v2/sample-deck';
+
+// A real server invokes after() only once the response is committed. Run that
+// phase explicitly so assertions cover persisted ordinary events as well as receipts.
+const deferred = vi.hoisted(() => [] as Array<() => Promise<void>>);
+vi.mock('next/server', async original => ({
+  ...await original<typeof import('next/server')>(),
+  after: (task: () => Promise<void>) => { deferred.push(task); },
+}));
+function withAfter(handler: (request: Request) => Promise<Response>) {
+  return async (request: Request) => {
+    const response = await handler(request);
+    for (const task of deferred.splice(0)) await task();
+    return response;
+  };
+}
+const GET = withAfter(routeGet);
+const POST = withAfter(routePost);
+const replayDownload = withAfter(replayPost);
 
 const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn(), trigger: vi.fn(), list: vi.fn(), retrieve: vi.fn() }));
 vi.mock('server-only', () => ({}));
@@ -119,6 +137,32 @@ describe('Pitch Studio V2 export security', () => {
       const zip = await JSZip.loadAsync(await response.arrayBuffer());
       for (const file of zip.file(/\.xml$/)) expect(await file.async('string')).not.toContain('8765432');
     }
+  });
+
+  it.each(['session', 'organization'])('rejects revoked %s even if the generated stream ignores cancellation', async revoke => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
+      if (revoke === 'session') {
+        mocks.authority.mockResolvedValueOnce(access).mockResolvedValueOnce({ ...access, permissionRevision: 'revoked' });
+      } else {
+        vi.spyOn(pdfExport, 'pitchExportOrganization').mockResolvedValueOnce('org').mockResolvedValueOnce(undefined);
+      }
+      const slide = { id: 'report', title: '年度回顾', kind: 'cover', variant: 'minimal-center', recommendation: '年度计划' };
+      const settled = vi.fn();
+      const result = post({ deck: { title: '年度回顾', themeId: 'swiss-slate', slides: [slide] },
+        format: 'pptx', edition: revoke === 'session' ? 'internal' : 'client' });
+      void result.then(settled);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledOnce();
+      expect((await result).status).toBe(403);
+      expect(auditRow().details.outcome).toBe('denied');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('rechecks authority before sending rendered bytes', async () => {

@@ -1,7 +1,13 @@
 'use client';
 import {createReadingContext,readingHeaders} from '@/src/utils/readingAuditContext';
 
+import { useDraftTarget, useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
 import * as React from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowUp,
@@ -46,12 +52,13 @@ import {
 import { beginResearchDirectoryRead, clearResearchDirectories, invalidateResearchDirectories, researchDirectoryParent, subscribeResearchDirectoryChanges } from '@/src/components/oss/directorySnapshot';
 
 type UploadStatus = 'queued' | 'confirming' | 'cancelled' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
-type UploadEntry = { id: string; name: string; status: UploadStatus; progress: number; message?: string };
+type UploadEntry = { stopRequested?: boolean; operation?: string; transferred?: boolean; id: string; name: string; status: UploadStatus; progress: number; message?: string };
+const uuid = (value?: string) => value && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined;
 type UploadPermit = {
   host: string; accessid: string; expires_at: number;
   files: { file_name: string; operation_id: string; policy: string; signature: string }[];
 };
-type UploadWork = { file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean; retry?: UploadPermit };
+type UploadWork = { sent?: boolean; file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean; retry?: UploadPermit };
 type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
 type BatchDeleteTarget = { item: ResearchLibraryItem; hidden: boolean };
 type DirectoryRequest = {
@@ -69,6 +76,10 @@ const UPLOAD_RENEW_MS = 4 * 60_000;
 const MAX_UPLOAD_FILES = 100;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
+// Older drafts kept a single full path in name. The new picker stores
+// the directory separately so a typed slash can never become a move.
+type RenameDraft = { source: string; name: string; prefix?: string };
+
 type MoveDirectory = {
   prefix: string;
   items: ResearchLibraryItem[];
@@ -76,6 +87,16 @@ type MoveDirectory = {
   loading?: boolean;
   error?: string;
 };
+
+function validPath(value: string) {
+  return typeof value === 'string' && !value.startsWith('/') && !value.includes('//') && !value.includes('\\')
+    && !value.split('/').some(part => part === '..' || part === '.') && value.length <= 1024
+    && !Array.from(value).some(char => char.charCodeAt(0) < 32);
+}
+
+function validDirectory(value: string) {
+  return validPath(value) && (value === '' || value.endsWith('/'));
+}
 
 function validName(name: string, prefix: string, folder = false) {
   return !!name && !['.', '..'].includes(name) && !/[\\/]/.test(name)
@@ -226,13 +247,17 @@ async function uploadToOSS(host: string, formData: FormData, onProgress: (progre
   });
 }
 
+function LoginLink() {
+  return <Link href="/login" prefetch={false} className="inline-flex min-h-11 items-center px-3 text-sm text-[var(--cd-color-brand)] underline">回到登录</Link>;
+}
+
 export function OSSManager({ userEmail }: { userEmail: string }) {
   const { session, status } = useAppSession();
   const { targetUserId, targetRole } = useImpersonation();
   const token = session?.session.access_token;
   React.useEffect(() => { if (status === 'unauthenticated') clearResearchDirectories(); }, [status]);
   if (status !== 'authenticated' || !session || !token || session.user.app_metadata?.must_change_password) {
-    return status === 'unauthenticated' ? <ErrorState title="登录状态已失效" /> : <LoadingState label="正在加载研究资料" />;
+    return status === 'unauthenticated' ? <ErrorState title="登录状态已失效" action={<LoginLink />} /> : <LoadingState label="正在加载研究资料" />;
   }
   const userId = session.session.user.id;
   const scope = JSON.stringify([process.env.NEXT_PUBLIC_SUPABASE_URL, userId, session.user.id, session.role, targetUserId, targetRole]);
@@ -248,6 +273,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const [items, setItems] = React.useState<ResearchLibraryItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState('');
+  const [needsLogin, setNeedsLogin] = React.useState(false);
   const [truncated, setTruncated] = React.useState(false);
   const [nextMarker, setNextMarker] = React.useState<string | null>(null);
   const [loadingMore, setLoadingMore] = React.useState(false);
@@ -269,7 +295,15 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [sort, setSort] = React.useState<LibrarySort>('modified-desc');
   const [notice, setNotice] = React.useState<Notice>(null);
-  const [uploads, setUploads] = React.useState<UploadEntry[]>([]);
+  const [uploads, showUploads] = React.useState<UploadEntry[]>([]);
+  // The two workers can receive replacement permits in the same turn.
+  // Checkpoint the latest queue, including cancellations, before either sends.
+  const currentUploads = React.useRef<UploadEntry[]>([]);
+  const setUploads = (next: UploadEntry[]) => {
+    currentUploads.current = next;
+    showUploads(next);
+  };
+  const [registering, setRegistering] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [operationInProgress, setOperationInProgress] = React.useState(false);
 
@@ -315,6 +349,56 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
   const isImpersonating = targetUserId !== null;
   const canManage = isResearchLibraryManager(role) && !isImpersonating;
+  const target = useDraftTarget();
+  const [queueEnabled, setQueueEnabled] = React.useState(false);
+  useDraftEntry('ossUpload', () => {
+    if (!canManage) return false;
+    setQueueEnabled(true);
+    return true;
+  });
+  const [queuePrefix, setQueuePrefix] = React.useState('');
+  const armed = React.useRef<number | null>(null);
+  const finishing = React.useRef(false);
+  const [archiving, setArchiving] = React.useState(false);
+  const isPending = (entry: UploadEntry) => ['queued', 'uploading', 'confirming', 'error'].includes(entry.status);
+  const pendingUploads = uploads.filter(isPending);
+  // OSS policies and signatures stay in the transfer. The account-bound UUID
+  // lets confirm-upload verify a lost response without retransmitting bytes.
+  const queueState = (entries: UploadEntry[]) => ({
+    prefix: queuePrefix, jobs: entries.map(({ id, status, progress, operation, transferred, stopRequested }) => ({
+      id, status, progress: Math.floor(progress / 10) * 10, operation: uuid(operation), transferred: !!transferred, stopRequested: !!stopRequested,
+    })),
+  });
+  const uploadDraft = useFileFormDraft({
+    enabled: canManage && queueEnabled, form: formDraft('ossUpload', 'research'),
+    value: queueState(pendingUploads),
+    dirty: !!pendingUploads.length, paused: registering || (!pendingUploads.length && target?.form !== 'ossUpload'),
+    onRecover: ({ prefix, jobs }, originals) => {
+      if (uploadBatchActive.current || !validDirectory(prefix) || !Array.isArray(jobs) || jobs.length > MAX_UPLOAD_FILES
+        || new Set(jobs.map(job => job.id)).size !== jobs.length || jobs.some(job =>
+          !uuid(job.id) || (job.operation && !uuid(job.operation)) || ((job.transferred || job.stopRequested) && !job.operation)
+          || !Number.isFinite(job.progress) || job.progress < 0 || job.progress > 100))
+        throw new Error('请核对上传草稿和目标文件夹。');
+      const recovered = jobs.map(job => {
+        const source = originals.find(file => file.slot === job.id);
+        if (!source || source.size > MAX_UPLOAD_BYTES || !validName(source.name, prefix) || !isSupportedResearchFile(source.name))
+          throw new Error('请核对原文件后继续。');
+        return { ...job, name: source.name, status: 'error' as const, operation: uuid(job.operation),
+          message: job.stopRequested ? '停止前的结果待核实' : job.transferred ? '原传输待核实' : '已中断 · 上次 ' + job.progress + '%' };
+      });
+      armed.current = null;
+      finishing.current = false;
+      uploadWork.clear();
+      setQueuePrefix(prefix);
+      setUploads(recovered);
+    },
+  });
+  const { items: queueFiles, setItems: setQueueFiles } = uploadDraft;
+  React.useEffect(() => {
+    const pending = new Set(pendingUploads.map(entry => entry.id));
+    if (!pending.size || !queueFiles.some(file => !pending.has(file.slot))) return;
+    setQueueFiles(current => current.filter(file => pending.has(file.slot)));
+  }, [pendingUploads, queueFiles, setQueueFiles]);
   const visibleItems = React.useMemo(
     () => filterAndSortLibraryItems(items, { query, type: typeFilter, sort }),
     [items, query, typeFilter, sort],
@@ -344,7 +428,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     setMoreError('');
   }, []);
 
-  const denyDirectory = React.useCallback((message: string) => {
+  const denyDirectory = React.useCallback((message: string, expired = false) => {
     clearResearchDirectories();
     listRequest.current?.controller.abort();
     listRequest.current = null;
@@ -354,6 +438,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     resetPaging();
     setLoading(false);
     setLoadError(message);
+    setNeedsLogin(expired);
   }, [resetPaging]);
 
   const activeToken = React.useRef(token);
@@ -376,7 +461,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     const response = await fetch(`/api/oss?${params}`, { headers: authorization.headers, cache: 'no-store', signal: request.controller.signal });
     const result = await response.json().catch(() => ({}));
     if (!isCurrent(request)) return;
-    if (response.status === 401 || response.status === 403) return denyDirectory(result.message || '资料访问权限已失效');
+    if (response.status === 401 || response.status === 403) return denyDirectory(result.message || '资料访问权限已失效', response.status === 401);
     if (!response.ok || result.status !== 'success') throw new Error(result.message || '资料列表加载失败');
     if (!Array.isArray(result.data)) throw new Error('资料列表响应不完整');
     const hasMore = Boolean(result.truncated);
@@ -406,6 +491,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     currentPrefixRef.current = prefix;
     setLoading(true);
     setLoadError('');
+    setNeedsLogin(false);
     resetPaging();
     setCurrentPrefix(prefix);
     setSelectedItems(new Set());
@@ -413,7 +499,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     try {
       const authorization = await listAuthorization();
       if (!isCurrent(request)) return;
-      if (!authorization) return denyDirectory('登录身份已变化，请重试');
+      if (!authorization) return denyDirectory('登录身份已变化，请重试', true);
       // The editing path always loads a fresh directory so upload checks never use a snapshot.
       request.read = canManage ? null : beginResearchDirectoryRead(JSON.stringify([scope, authorization.headers.Authorization]), prefix);
       if (force) request.read?.discard();
@@ -442,7 +528,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     try {
       const authorization = await listAuthorization();
       if (!isCurrent(request)) return;
-      if (!authorization) return denyDirectory('登录身份已变化，请重试');
+      if (!authorization) return denyDirectory('登录身份已变化，请重试', true);
       await readPage(request, authorization, marker);
     } catch (error) {
       if (isCurrent(request)) setMoreError(businessError(error, '更多资料加载失败，请重试。'));
@@ -511,7 +597,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         });
         const result = await response.json().catch(() => ({}));
         if ((response.status === 401 || response.status === 403) && mounted.current) {
-          denyDirectory(result.message || '资料访问权限已失效');
+          denyDirectory(result.message || '资料访问权限已失效', response.status === 401);
         }
         if (!response.ok || result.status !== 'success' || typeof result.url !== 'string') {
           throw new Error(result.message || '资料访问失败');
@@ -532,8 +618,70 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     });
   };
 
+  const [resuming, setResuming] = React.useState(true);
+  const folderKey = (prefix: string) => formDraft('ossFolder', 'folder/' + prefix);
+  const moveKey = (source: string) => formDraft('ossRename', 'file/' + source);
+  const fromCenter = resuming && !showCreateFolderModal && !showRenameModal ? target : null;
+  const resumeFolder = fromCenter?.form === 'ossFolder';
+  const resumeMove = fromCenter?.form === 'ossRename';
+  const folderValue = { prefix: currentPrefix, name: folderName };
+  const renameValue: RenameDraft = { source: targetItem?.name ?? '', name: newName, prefix: targetPrefix };
+  const folder = useFormDraft({
+    form: resumeFolder ? { ...folderKey(''), draftId: fromCenter.draft_id } : folderKey(currentPrefix),
+    enabled: canManage && (showCreateFolderModal || resumeFolder), value: showCreateFolderModal ? folderValue : undefined,
+    dirty: showCreateFolderModal && !!folderName,
+    onRecover: item => {
+      if (!validDirectory(item.prefix) || typeof item.name !== 'string' ||
+        (resumeFolder ? fromCenter.draft_id !== folderKey(item.prefix).draftId : item.prefix !== currentPrefix)) throw Error('请核对原目录。');
+      setResuming(false);
+      if (item.prefix !== currentPrefix) void loadReports(item.prefix, true);
+      setDialogError('');
+      setFolderName(item.name);
+      setShowCreateFolderModal(true);
+    },
+  });
+  const [resumeName, setResumeName] = React.useState<Required<RenameDraft>>();
+  const restoreRename = (item: Required<RenameDraft>) => {
+    destinationRequest.current?.abort();
+    setDialogError('');
+    setNewName(item.name);
+    if (item.prefix === researchDirectoryParent(item.source)) setDestination(null);
+    else void browseDestination(item.prefix);
+  };
+  const rename = useFormDraft({
+    form: resumeMove ? { ...moveKey(''), draftId: fromCenter.draft_id } : moveKey(renameValue.source),
+    enabled: canManage && (showRenameModal || resumeMove), value: showRenameModal ? renameValue : undefined,
+    dirty: showRenameModal && renameChanged,
+    onRecover: item => {
+      if (!item.source || !validPath(item.source) || typeof item.name !== 'string' ||
+        (resumeMove ? fromCenter.draft_id !== moveKey(item.source).draftId : item.source !== targetItem?.name))
+        throw Error('请核对原文件。');
+      const split = item.prefix === undefined ? item.name.lastIndexOf('/') + 1 : 0;
+      const prefix = item.prefix ?? item.name.slice(0, split);
+      if (!validDirectory(prefix)) throw Error('请核对目标目录。');
+      const recovered = { source: item.source, prefix, name: item.name.slice(split) };
+      if (resumeMove) {
+        setResumeName(recovered);
+        void loadReports(researchDirectoryParent(item.source), true);
+      } else restoreRename(recovered);
+    },
+  });
+  useDraftEntry('ossRename', () => {
+    if (!resumeName || loading || !canManage || currentPrefix !== researchDirectoryParent(resumeName.source)) return false;
+    const file = items.find(item => item.type === 'file' && item.name === resumeName.source);
+    if (!file) return false;
+    setResuming(false);
+    setTargetItem(file);
+    restoreRename(resumeName);
+    setResumeName(undefined);
+    setShowRenameModal(true);
+    return true;
+  });
+
   const openCreateFolder = () => {
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以创建文件夹。' });
+    setResuming(false);
+    setResumeName(undefined);
     setFolderName('');
     setDialogError('');
     setShowCreateFolderModal(true);
@@ -547,6 +695,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     setDialogError('');
     setOperationInProgress(true);
     try {
+      const revision = await folder.prepare(folderValue);
       const authorization = await listAuthorization();
       if (!authorization || !mounted.current) throw new Error('登录身份已变化，请刷新目录后重试。');
       const { headers } = authorization;
@@ -557,6 +706,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.status !== 'success') throw new Error(result.message || '创建失败');
+      await folder.complete(revision);
       setShowCreateFolderModal(false);
       setNotice({ tone: 'success', text: '文件夹已创建。' });
       await refreshDirectory(currentPrefix);
@@ -569,7 +719,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   };
 
   const updateUpload = (id: string, patch: Partial<UploadEntry>) => {
-    if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
+    if (mounted.current) setUploads(currentUploads.current.map(item => item.id === id ? { ...item, ...patch } : item));
   };
 
   const updateUploadLease = (action: 'renew-upload' | 'release-upload', operationId: string,
@@ -592,7 +742,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       return { transferUntil: localUploadDeadline(result.transfer_until, result.server_now, requestedAt) };
     });
 
-  const confirmTransfer = async (work: UploadWork) => {
+  const confirmTransfer = async (work: Pick<UploadWork, 'receipt' | 'transferred'>) => {
     const authorization = await listAuthorization();
     if (!mounted.current || !authorization) throw new Error('登录身份已变化，请重新核对文件版本。');
     const response = await fetch('/api/oss?action=confirm-upload', {
@@ -626,6 +776,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     let succeeded = 0;
     let failed = 0;
     try {
+      if (uploadDraft.cloud.identity && !uploadDraft.progress.missing) await uploadDraft.prepare();
       // An interrupted response may follow a successful upload. Verify its
       // original receipt before asking storage to accept any bytes again.
       const pending: UploadWork[] = [];
@@ -655,17 +806,45 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           const release = () => {
             // abort() cannot prove a sent request will not land in OSS.
             if (slot.permit && work.receipt !== slot.permit.operation_id) {
-              void updateUploadLease('release-upload', slot.permit.operation_id).catch(() => undefined);
+              const unused = slot.permit.operation_id;
+              slot.permit = undefined;
+              updateUpload(work.id, { operation: uuid(work.receipt) });
+              void updateUploadLease('release-upload', unused).catch(() => undefined);
             }
           };
           if (work.controller.signal.aborted) release();
           else work.controller.signal.addEventListener('abort', release, { once: true });
           return { work, key, slot, release };
         });
+        let checkpointTail = Promise.resolve();
+        const register = (slots: typeof queue) => {
+          const checkpoint = checkpointTail.then(async () => {
+            if (!uploadDraft.cloud.identity || !mounted.current) return;
+            const operations = new Map<string, string>();
+            for (const { work, slot } of slots) {
+              if (work.controller.signal.aborted) continue;
+              const operation = uuid(slot.permit?.operation_id);
+              if (!operation) throw new Error('无法核对上传编号，请重新尝试。');
+              operations.set(work.id, operation);
+            }
+            if (!operations.size) return;
+            // Persist only the UUID. A reservation is not proof that send()
+            // happened. Keep work.receipt unchanged until XHR actually starts.
+            const registered = currentUploads.current.map(entry => operations.has(entry.id)
+              ? { ...entry, operation: operations.get(entry.id), transferred: false } : entry);
+            setRegistering(true);
+            setUploads(registered);
+            try { await uploadDraft.checkpoint(queueState(registered.filter(isPending))); }
+            finally { if (mounted.current) setRegistering(false); }
+          });
+          checkpointTail = checkpoint.catch(() => undefined);
+          return checkpoint;
+        };
         let next = 0;
         const uploadNext = async () => {
           while (next < queue.length && mounted.current) {
-            const { work, key, slot, release } = queue[next++];
+            const job = queue[next++];
+            const { work, key, slot, release } = job;
             const { id, controller, file } = work;
             if (controller.signal.aborted) continue;
             try {
@@ -674,12 +853,17 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               if (controller.signal.aborted) continue;
               // Long transfers can outlive a queued file's policy. Only
               // replace an unused permit, never one with an uncertain upload.
-              if (!work.receipt && slot.permit && slot.batch.expires_at && !isLiveUploadPermit(slot.batch)) {
-                if (!await updateUploadLease('release-upload', slot.permit.operation_id)) throw new Error('上传位置已变化，请刷新目录。');
+              if (slot.permit && work.receipt !== slot.permit.operation_id && slot.batch.expires_at && !isLiveUploadPermit(slot.batch)) {
+                const expired = slot.permit.operation_id;
+                slot.permit = undefined;
+                updateUpload(id, { operation: uuid(work.receipt) });
+                if (!await updateUploadLease('release-upload', expired)) throw new Error('上传位置已变化，请刷新目录。');
                 if (controller.signal.aborted) continue;
                 slot.batch = await prepareUploads([work]);
                 slot.permit = slot.batch.files?.find(item => item.file_name === key);
                 if (controller.signal.aborted) { release(); continue; }
+                await register([job]);
+                if (controller.signal.aborted || !mounted.current) continue;
               }
               const { batch, permit } = slot;
               if (!permit) throw new Error('上传凭据缺失');
@@ -695,19 +879,33 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               await uploadToOSS(batch.host, formData, progress => updateUpload(id, { progress }), controller.signal,
                 signal => updateUploadLease('renew-upload', permit.operation_id, signal, work.receipt !== permit.operation_id),
                 batch.expires_at, () => {
+                  work.sent = true;
                   work.receipt = permit.operation_id;
                   work.retry = { ...batch, files: [permit] };
-                  updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
+                  updateUpload(id, { status: 'uploading', operation: uuid(work.receipt), progress: 1, message: undefined });
                 });
               work.transferred = true;
               work.retry = undefined;
-              updateUpload(id, { status: 'confirming', progress: 100 });
+              updateUpload(id, { status: 'confirming', transferred: true, progress: 100 });
               await confirmTransfer(work);
               succeeded++;
               updateUpload(id, { status: 'success', progress: 100 });
               uploadWork.delete(id);
             } catch (error) {
-              if (!controller.signal.aborted) {
+              if (controller.signal.aborted && work.sent && work.receipt && mounted.current) {
+                updateUpload(id, { status: 'confirming', stopRequested: true, message: '正在核对停止前的上传结果' });
+                try {
+                  if (await confirmTransfer(work)) {
+                    work.transferred = true;
+                    succeeded++;
+                    updateUpload(id, { status: 'success', progress: 100, message: '停止前已上传完成' });
+                  } else updateUpload(id, { status: 'cancelled', message: '已停止传输' });
+                  uploadWork.delete(id);
+                } catch {
+                  failed++;
+                  updateUpload(id, { status: 'error', stopRequested: true, message: '传输已中断，请重试核对上传结果。' });
+                }
+              } else if (!controller.signal.aborted) {
                 release();
                 failed++;
                 updateUpload(id, { status: 'error', message: businessError(error, '上传失败，请检查网络后重试。') });
@@ -716,13 +914,17 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           }
         };
         try {
+          await register(queue);
           await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, pending.length) }, uploadNext));
         } finally {
-          for (const {work,release} of queue) work.controller.signal.removeEventListener('abort', release);
+          for (const { work, release } of queue) {
+            work.controller.signal.removeEventListener('abort', release);
+            release();
+          }
         }
       }
       if (mounted.current) {
-        const cancelled = jobs.filter(work => work.controller.signal.aborted).length;
+        const cancelled = jobs.length - succeeded - failed;
         setNotice(jobs.length + skipped > 1 ? { tone: failed || cancelled || skipped ? 'warning' : 'success', text: `成功 ${succeeded} 个，失败 ${failed} 个，未上传 ${cancelled + skipped} 个。` } : null);
       }
     } catch (error) {
@@ -742,7 +944,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const executeUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!files.length || loading || loadError || uploadBatchActive.current) return;
+    if (!files.length || loading || loadError || uploadBatchActive.current || uploadDraft.offered || archiving || pendingUploads.length) return;
     if (files.length > MAX_UPLOAD_FILES) {
       return setNotice({ tone: 'warning', text: `本次选择了 ${files.length} 个文件，每次最多上传 ${MAX_UPLOAD_FILES} 个，请分批选择。` });
     }
@@ -773,32 +975,103 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       }
       return { file, entry };
     });
+    let originals;
+    try { originals = queue.flatMap(({ file, entry }) => entry.status === 'queued' ? [draftOriginal(file, entry.id)] : []); }
+    catch { setNotice({ tone: 'warning', text: '请检查文件名和大小。' }); return; }
+    finishing.current = false;
+    setQueueEnabled(originals.length > 0);
+    setQueuePrefix(currentPrefix);
+    uploadDraft.setItems(originals);
     setUploads(queue.map(({ entry }) => entry));
     uploadWork.clear();
     for (const { file, entry } of queue) {
       if (entry.status === 'queued') uploadWork.set(entry.id, { file, id: entry.id, prefix: currentPrefix, controller: new AbortController() });
     }
-    await runUploads([...uploadWork.values()], queue.length - uploadWork.size);
+    armed.current = uploadWork.size ? queue.length - uploadWork.size : null;
   };
+
+  const advanceQueue = React.useEffectEvent(() => {
+    if (!queueEnabled || uploading || uploadBatchActive.current) return;
+    if (armed.current !== null && uploadWork.size) {
+      const skipped = armed.current;
+      armed.current = null;
+      void runUploads([...uploadWork.values()], skipped);
+      return;
+    }
+    if (!pendingUploads.length && uploads.length && !finishing.current && !uploadDraft.offered) {
+      finishing.current = true;
+      setArchiving(true);
+      void uploadDraft.currentRevision().then(revision => uploadDraft.complete(revision))
+        .then(done => {
+          if (!done) throw new Error('请核对队列草稿。');
+          setQueueEnabled(false);
+        })
+        .catch(() => setNotice({ tone: 'warning', text: '请核对上传结果，队列草稿暂未归档。' }))
+        .finally(() => setArchiving(false));
+    }
+    if (pendingUploads.length) finishing.current = false;
+  });
+  React.useEffect(() => {
+    let live = true;
+    queueMicrotask(() => { if (live) advanceQueue(); });
+    return () => { live = false; };
+  }, [queueEnabled, uploading, uploads, uploadDraft.offered]);
+
+  function retryUpload(entry: UploadEntry) {
+    if (!canManage || uploading || uploadBatchActive.current || uploadDraft.offered || queuePrefix !== currentPrefix || loading) return;
+    const file = uploadDraft.items.find(row => row.slot === entry.id)?.file;
+    const receipt = entry.operation ?? uploadWork.get(entry.id)?.receipt;
+    // Stopping is a durable intent. A confirmation retry can never re-send
+    // bytes, even after recovering the original on another device.
+    if ((!file || entry.stopRequested) && receipt) {
+      uploadBatchActive.current = true;
+      setUploading(true);
+      updateUpload(entry.id, { status: 'confirming' });
+      void confirmTransfer({ receipt, transferred: entry.transferred }).then(confirmed => {
+        if (!confirmed && !entry.stopRequested) throw new Error('文件尚未上传，请回到原设备继续。');
+        uploadWork.delete(entry.id);
+        updateUpload(entry.id, confirmed
+          ? { status: 'success', progress: 100, message: entry.stopRequested ? '停止前已上传完成' : undefined }
+          : { status: 'cancelled', message: '已停止传输' });
+        return refreshDirectory(queuePrefix);
+      }).catch(error => updateUpload(entry.id, { status: 'error', message: businessError(error, '请重试核对上传结果。') }))
+        .finally(() => { uploadBatchActive.current = false; if (mounted.current) setUploading(false); });
+      return;
+    }
+    if (!file || entry.stopRequested) return;
+    if (!receipt && isDuplicateUploadName(items, file.name)) {
+      updateUpload(entry.id, { message: '目录已有同名文件，请先核对，未覆盖原件。' }); return;
+    }
+    const work = uploadWork.get(entry.id) ?? { id: entry.id, file, prefix: queuePrefix,
+      controller: new AbortController(), receipt: uuid(entry.operation), transferred: !!entry.transferred };
+    uploadWork.set(entry.id, work);
+    void runUploads([work]);
+  }
 
   const cancelUpload = (id: string) => {
     const work = uploadWork.get(id);
     if (!work || work.transferred) return;
     work.controller.abort();
+    if (work.sent && work.receipt) {
+      updateUpload(id, { status: 'confirming', stopRequested: true, message: '正在核对停止前的上传结果' });
+      return;
+    }
     uploadWork.delete(id);
-    updateUpload(id, { status: 'cancelled', message: work.receipt ? '已停止传输' : undefined });
+    updateUpload(id, { status: 'cancelled' });
   };
 
   const openRename = (item: ResearchLibraryItem) => {
     if (!canManage) return setNotice({ tone: 'warning', text: '当前为只读模式。' });
     setTargetItem(item);
+    setResuming(false);
+    setResumeName(undefined);
     setNewName(itemDisplayName(item));
     setDestination(null);
     setDialogError('');
     setShowRenameModal(true);
   };
 
-  const browseDestination = async (prefix: string, marker?: string) => {
+  async function browseDestination(prefix: string, marker?: string) {
     if (mutationLock.current) return;
     destinationRequest.current?.abort();
     const request = new AbortController();
@@ -830,7 +1103,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         prefix, items: previous, marker: marker ?? null, error: businessError(error, '目录暂时无法读取。'),
       });
     }
-  };
+  }
 
   const closeRename = async () => {
     if (mutationLock.current || !await protectRename()) return;
@@ -851,6 +1124,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     const refreshMove = () => refreshDirectory(researchDirectoryParent(oldKey), [researchDirectoryParent(newKey)], oldKey.endsWith('/') ? [oldKey, newKey] : []);
     setOperationInProgress(true);
     try {
+      const revision = await rename.prepare(renameValue);
       const authorization = await listAuthorization();
       if (!authorization || !mounted.current) throw new Error('登录身份已变化，请刷新目录后重试。');
       const { headers } = authorization;
@@ -869,6 +1143,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         }
         throw new Error(result.message || result.error || '文件未能更新，请重试。');
       }
+      await rename.complete(revision);
       setShowRenameModal(false);
       setNotice({ tone: 'success', text: result.message || '名称已更新。' });
       await refreshMove();
@@ -997,8 +1272,9 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             <Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)} disabled={loading}><RefreshCw size={14} />刷新</Button>
             {canManage ? <>
               <Button variant="secondary" size="sm" onClick={openCreateFolder}><FolderPlus size={14} />新建文件夹</Button>
+              {!queueEnabled && <Button size="sm" variant="ghost" disabled={loading} onClick={() => setQueueEnabled(true)}>继续上传草稿</Button>}
               <input ref={fileInputRef} type="file" multiple accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx" className="hidden" onChange={(event) => void executeUpload(event)} />
-              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError)} title="每次最多 100 个文件，单个文件不超过 100 MB"><Upload size={14} />上传文件</Button>
+              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError) || uploadDraft.offered || archiving || !!pendingUploads.length} title="每次最多 100 个文件，单个文件不超过 100 MB"><Upload size={14} />上传文件</Button>
             </> : null}
           </div>
         </div>
@@ -1031,21 +1307,32 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         {moreError ? <span role="status">{moreError}</span> : null}
       </div> : null}
 
+      <FormDraftPanel draft={uploadDraft} />
+      {resumeFolder && <FormDraftPanel draft={folder} />}
+      {resumeMove && <FormDraftPanel draft={rename} />}
+      {resumeName && !loading && <p role="status">请在原目录核对文件，未显示时可加载更多。不会自动移动文件。</p>}
+      {queueEnabled && pendingUploads.length > 0 && queuePrefix !== currentPrefix &&
+        <Button variant="ghost" onClick={() => void loadReports(queuePrefix, true)}>返回上传目录 {queuePrefix || '根目录'}</Button>}
       {uploads.length ? <div className="mx-3 mt-3 shrink-0 rounded-md border border-slate-200 bg-white p-3 shadow-[0_1px_3px_rgba(23,32,51,0.03)] sm:mx-4">
-        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => { setUploads([]); uploadWork.clear(); }} disabled={uploading} className="min-h-11 min-w-11 text-xs text-slate-600 transition hover:text-slate-800">清除</button></div>
+        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => {
+          setUploads([]); uploadWork.clear(); uploadDraft.setItems([]); setQueueEnabled(false);
+        }} disabled={uploading || archiving} className="min-h-11 min-w-11 text-xs text-slate-600 transition hover:text-slate-800">清除</button></div>
         <div className={`grid max-h-40 gap-1.5 overflow-y-auto ${uploads.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {uploads.map((entry) => <div key={entry.id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-100 bg-slate-50/50 px-2 py-1.5 text-xs">
             {entry.status === 'success' ? <CheckCircle2 size={13} className="shrink-0 text-emerald-600" /> : entry.status === 'error' || entry.status === 'unsupported' || entry.status === 'duplicate' ? <XCircle size={13} className="shrink-0 text-rose-500" /> : <Upload size={13} className="shrink-0 text-[var(--cd-color-brand)]" />}
             <div className="min-w-0 flex-1 sm:max-w-[calc(100%_-_7rem)] sm:flex-initial"><div className="truncate font-medium text-slate-700">{entry.name}</div><div className={entry.status === 'error' ? 'text-rose-700' : 'text-slate-500'}>{entry.status === 'uploading' ? `${entry.progress}% · 正在上传` : entry.message || UPLOAD_STATUS_LABELS[entry.status]}</div></div>
             {(entry.status === 'queued' || entry.status === 'uploading') && <button type="button" aria-label={'取消上传 ' + entry.name} className="min-h-11 min-w-11 px-2 text-xs text-slate-600" onClick={() => cancelUpload(entry.id)}>取消</button>}
-            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading} className="min-h-11 min-w-11 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => { const work = uploadWork.get(entry.id); if (work) void runUploads([work]); }}>{uploadWork.get(entry.id)?.transferred ? '重试确认' : '重试'}</button>}
+            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading || loading || (!entry.operation && !uploadDraft.items.some(file => file.slot === entry.id && file.file)) || queuePrefix !== currentPrefix || uploadDraft.offered} className="min-h-11 min-w-11 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => retryUpload(entry)}>{entry.transferred || entry.stopRequested ? '重试确认' : '重试'}</button>}
             {entry.status === 'uploading' ? <div className="h-1 w-16 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[var(--cd-color-brand)]" style={{ width: `${entry.progress}%` }} /></div> : null}
           </div>)}
         </div>
       </div> : null}
 
       <div className="shrink-0 p-3 sm:p-4 lg:min-h-0 lg:flex-1 lg:overflow-auto">
-        {loading ? <LoadingState label="正在加载研究资料" /> : loadError ? <ErrorState title="资料库加载失败" description={loadError} action={<Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)}>重试</Button>} /> : visibleItems.length === 0 ? <EmptyState title={filtersActive ? '没有匹配的资料' : '当前目录为空'} description={filtersActive ? '请调整搜索词或文件类型筛选。' : '此目录暂时没有可浏览的研究资料。'} action={filtersActive ? <Button variant="secondary" size="sm" onClick={clearFilters}>清除筛选</Button> : undefined} /> : <>
+        {loading ? <LoadingState label="正在加载研究资料" /> : loadError ? <ErrorState title="资料库加载失败" description={loadError} action={<>
+          <Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)}>重试</Button>
+          {needsLogin && <LoginLink />}
+        </>} /> : visibleItems.length === 0 ? <EmptyState title={filtersActive ? '没有匹配的资料' : '当前目录为空'} description={filtersActive ? '请调整搜索词或文件类型筛选。' : '此目录暂时没有可浏览的研究资料。'} action={filtersActive ? <Button variant="secondary" size="sm" onClick={clearFilters}>清除筛选</Button> : undefined} /> : <>
           <div className="hidden overflow-hidden rounded-md border border-slate-200 bg-white lg:block">
             <table className="w-full table-fixed text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-xs font-semibold text-slate-500"><tr>{canManage ? <th className="w-10 px-3 py-2.5"><input type="checkbox" aria-label="全选" checked={allVisibleSelected} onChange={toggleAllVisible} /></th> : null}<th className="px-3 py-2.5">名称</th><th className="w-28 px-3 py-2.5">类型</th><th className="w-28 px-3 py-2.5 text-right">大小</th><th className="w-32 px-3 py-2.5">修改时间</th><th className="w-64 px-3 py-2.5 text-right">操作</th></tr></thead>
@@ -1064,6 +1351,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         <Button variant="secondary" size="sm" onClick={() => void closeFolder()} disabled={operationInProgress}>取消</Button>
         <Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button>
       </>}>
+        <FormDraftPanel draft={folder} />
         <label className="block text-sm text-slate-700">文件夹名称
           <Input autoFocus value={folderName} onChange={event => { setFolderName(event.target.value); setDialogError(''); }}
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void createFolder(); }}
@@ -1079,6 +1367,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           {operationInProgress ? '处理中…' : moving ? '确认移动' : '确认重命名'}
         </Button>
       </>}>
+        <FormDraftPanel draft={rename} />
         <label className="block text-sm text-slate-700">文件名
           <Input autoFocus value={newName} disabled={operationInProgress}
             onChange={event => { setNewName(event.target.value); setDialogError(''); }}

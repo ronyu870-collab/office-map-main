@@ -40,7 +40,7 @@ function RecentDeals({ company, id, applySuggestion, canApplySuggestion }: {
     return () => controller.abort();
   }, [company, attempt]);
   const records = result?.attempt === attempt ? result.records : undefined;
-  const suggested = records ? recommendLeaseFields(records) : null;
+  const suggested = records ? recommendLeaseFields(records).sub_market : null;
 
   return (
     <section id={id} aria-label="近期成交" className="rounded-md border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-3 py-2 text-sm text-[var(--cd-color-text-primary)]">
@@ -50,15 +50,11 @@ function RecentDeals({ company, id, applySuggestion, canApplySuggestion }: {
       ) : records.length === 0 ? <p role="status" className="py-2">暂无可查看的成交。</p> : (
         <>
           <p className="mt-1 text-[var(--cd-color-text-secondary)]">按成交时间从新到旧，最多 {LEASE_COMPANY_RECENT_LIMIT} 笔</p>
-          {suggested && applySuggestion && <div className="mt-2 flex flex-wrap gap-x-3">
-            {(['sub_market'] as const).map(field => {
-              const item = suggested[field];
-              return item && canApplySuggestion?.(field, item.value) ? <button type="button" key={field} className={linkClass}
-                onClick={() => applySuggestion(field, item.value)}>
-                采用子市场：{item.value}（{item.records} 笔同名已提交记录一致）
-              </button> : null;
-            })}
-          </div>}
+          {suggested && applySuggestion && canApplySuggestion?.('sub_market', suggested.value) && (
+            <button type="button" className={linkClass} onClick={() => applySuggestion('sub_market', suggested.value)}>
+              采用子市场：{suggested.value}（{suggested.records} 笔同名已提交记录一致）
+            </button>
+          )}
           <ul className="mt-2 divide-y divide-[var(--cd-color-border)] border-t border-[var(--cd-color-border)]">
             {records.map((deal) => (
               <li key={deal.read_id} className="break-words py-2">
@@ -80,7 +76,10 @@ function RecentDeals({ company, id, applySuggestion, canApplySuggestion }: {
 }
 
 /** Free text is the form value. Suggestions never replace it until explicitly selected. */
-export function LeaseCompanyField({ control, enabled, applySuggestion, canApplySuggestion }: {
+export type LeaseCompanyDraft = { open: boolean; highlighted: number; expandedCompany: string };
+export function LeaseCompanyField({ control, enabled, applySuggestion, canApplySuggestion, initial, onMatch }: {
+  initial?: LeaseCompanyDraft | null;
+  onMatch?: (value: LeaseCompanyDraft) => void;
   control: Control<LeaseTransactionFormData>;
   enabled: boolean;
   applySuggestion?: SuggestionAction;
@@ -89,9 +88,12 @@ export function LeaseCompanyField({ control, enabled, applySuggestion, canApplyS
   const { field, fieldState: { error } } = useController({ name: 'company', control });
   const [composing, setComposing] = React.useState(false);
   const composingRef = React.useRef(false);
-  const [open, setOpen] = React.useState(false);
-  const [highlighted, setHighlighted] = React.useState(-1);
-  const [expandedCompany, setExpandedCompany] = React.useState('');
+  const [open, setOpen] = React.useState(initial?.open ?? false);
+  const [highlighted, setHighlighted] = React.useState(initial?.highlighted ?? -1);
+  const [expandedCompany, setExpandedCompany] = React.useState(initial?.expandedCompany ?? '');
+  React.useEffect(() => {
+    if (open || expandedCompany) onMatch?.({ open, highlighted, expandedCompany });
+  }, [open, highlighted, expandedCompany, onMatch]);
   const [lookup, setLookup] = React.useState<Lookup>();
   const listId = React.useId();
   const historyId = React.useId();

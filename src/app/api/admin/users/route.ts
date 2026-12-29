@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { assignmentImpactSchema, assignmentSnapshotSchema } from '@/src/components/admin/userDirectoryHelpers'
 import { managementClient } from '../managementAccess'
@@ -136,7 +137,7 @@ function roleConflict(message?: string) {
   }, { status: 409 })
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withAuditOutcome('admin/users', async function (request: NextRequest) {
   const timing = createIsolatedRequestTiming(request)
   const view = request.nextUrl.searchParams.get('view')
   const denied = () => NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
@@ -184,9 +185,9 @@ export async function GET(request: NextRequest) {
     console.error('[admin/users] 获取用户失败')
     return NextResponse.json({ error: view === 'assignments' ? '任务统计加载失败' : '用户列表加载失败' }, { status: 500 })
   }
-}
+});
 
-export async function PATCH(request: NextRequest) {
+export const PATCH = withAuditOutcome('admin/users', async function (request: NextRequest) {
   try {
     const context = await requireAdmin(request)
     if (!isAdminContext(context)) return context
@@ -380,4 +381,4 @@ export async function PATCH(request: NextRequest) {
     console.error('[admin/users] 操作失败')
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 })
   }
-}
+});

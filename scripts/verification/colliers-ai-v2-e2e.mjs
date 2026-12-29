@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { OWNER, OTHER, ADMIN, VIEWER } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installNonPitchDrafts, installPitchArchive } from '../../supabase/tests/workspace-audit/auth-fixture.mjs';
 import { installScopedBrowserAuthority, section } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
@@ -1036,11 +1037,24 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       await rejected(apiRequest(app, null, path, method, body), 401, 'UNAUTHENTICATED');
       await rejected(apiRequest(app, denied, path, method, body), 403, 'FORBIDDEN');
     }
+    // Each authenticated, refused POST records a server outcome after the response.
+    // Wait for delivery before checking that no other data or tools were accessed.
+    await until(() => calls.slice(requestStart).filter(event =>
+      event.path === '/audit_logs' && event.method === 'POST' && event.status === 201).length >= 2,
+      '拒绝访问审计');
     const requests = calls.slice(requestStart);
+    const outcomes = requests.filter(event => event.path === '/audit_logs');
+    assert.equal(outcomes.length, 2);
+    const { rows } = await sql.query(`select target_name, details from public.audit_logs
+      where user_id=$1 and request_source='server' and action_type='BUSINESS_ACCESS_DENIED'
+      order by target_name`, [OTHER]);
+    assert.deepEqual(rows, ['v2/ai/chat', 'v2/ai/conversations'].map(target_name => ({
+      target_name, details: { operation: 'POST', outcome: 'denied', http_status: 403 },
+    })));
     const probes = requests.filter(event => event.path === '/rpc/impersonation_target_v1');
     assert.equal(probes.length, 3);
     assert.ok(probes.every(event => event.method === 'GET' && event.status === 200));
-    const rpcs = requests.filter(event => event.path !== '/rpc/impersonation_target_v1');
+    const rpcs = requests.filter(event => !probes.includes(event) && !outcomes.includes(event));
     assert.equal(rpcs.filter(event => event.path === '/rpc/ai_query_authority' && event.actor === OTHER
       && event.status === 200 && event.allowed === false).length, 3);
     assert.ok(rpcs.every(event => ['/user_roles', '/rpc/ai_query_authority'].includes(event.path)));
@@ -1488,7 +1502,10 @@ try {
   if (opsMode) await db.setup.query(await migrations('20261203010000_ai_operations_rollup.sql'));
   if (usePitchFixture) await installPitchHandoffFixture(db.setup);
   await installScopedBrowserAuthority(db.setup, { pitch: usePitchFixture });
-  if (usePitchFixture) await installCurrentPitchPermissions(db.setup);
+  if (usePitchFixture) {
+    await installCurrentPitchPermissions(db.setup);
+    await installPitchArchive(db.setup);
+  } else await installNonPitchDrafts(db.setup);
   // NotificationBell only reads the empty synthetic inbox. Keep writes unavailable.
   if (homeMode) await db.setup.query(`create function public.user_inbox_v1(p_id uuid,p_all boolean)
     returns jsonb language plpgsql security invoker set search_path='' as $$

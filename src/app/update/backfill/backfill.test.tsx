@@ -1,3 +1,7 @@
+import { draftStore } from '@/src/lib/drafts/localStore';
+import { DraftError } from '@/src/lib/drafts/api';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import * as attachments from '@/src/hooks/useDraftAttachments';
 import * as React from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -303,6 +307,44 @@ it('retries offline cloud saves and preserves conflict guard across reload witho
   }
 });
 
+it.each([{ version:version(source) }, {version:version(source),patch:null},
+  {version:version(source),patch:{qVacArea:{value:42}}}, [], false, 7])(
+  'isolates a damaged old patch without hiding usable server values %#', async broken => {
+    const saved={ version:version(source), patch:{qVacArea:'38'} };
+    sessionStorage.setItem('quarter-backfill:self:2026 Q4:me',JSON.stringify({
+      drafts:{b1:broken},attempt:{key:crypto.randomUUID(),rows:'broken'},
+    }));
+    rpc.mockReturnValue({abortSignal:async()=>({data:{actor:'me',rows:[source],drafts:{b1:saved},revision:2}})});
+    render(<Backfill active={active} grade="GradeA" account="me" onReturn={()=>{}} />);
+    const input=await screen.findByLabelText('测试楼空置面积');
+    expect(input).toHaveValue('38');
+    fireEvent.change(input,{target:{value:'44'}});
+    expect(input).toHaveValue('44');
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+it.each(['rejected','stalled','bad-ack'])('submits unchanged reviewed backfill despite a %s backup', async fault=>{
+  const success=vi.fn();
+  rpc.mockImplementation((fn,args)=>{
+    if (fn==='read_quarterly_backfill_v1') return {abortSignal:async()=>({data:{actor:'me',rows:[source],revision:2,drafts:{}}})};
+    if (fn==='save_quarterly_backfill_drafts_v1') {
+      if (fault==='stalled') return new Promise(()=>{});
+      if (fault==='bad-ack') return Promise.resolve({data:{revision:-1}});
+      throw Error('offline');
+    }
+    if (fn==='submit_quarterly_backfill_v2') return Promise.resolve({data:{request:args.p_request,count:1,synced:1}});
+    throw Error('unexpected call');
+  });
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={()=>{}} onSubmitted={success}/>);
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'),{target:{value:'58'}});
+  fireEvent.click(screen.getByText('核对补录'));
+  fireEvent.click(screen.getByText('确认提交'));
+  await waitFor(()=>expect(success).toHaveBeenCalledTimes(1),{timeout:2300});
+  const writes=rpc.mock.calls.filter(([fn])=>fn==='submit_quarterly_backfill_v2');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][1]).toMatchObject({p_revision:2,p_actor:'me',p_rows:[{id:'b1',patch:{qVacArea:58}}]});
+});
+
 it('keeps drafts and alerts when submit_quarterly_backfill_v2 reports BACKFILL_METRIC_CONFLICT', async () => {
   rpc.mockImplementation((fn, args) => {
     if (fn === 'read_quarterly_backfill_v1')
@@ -410,4 +452,156 @@ it('lets non-admin editors reveal completed buildings from the empty missing sta
   fireEvent.click(await screen.findByRole('button', { name: '查看全部匹配楼宇（1）' }));
   expect(screen.getByText('测试楼')).toBeVisible();
   expect(screen.getByText('66')).toBeVisible();
+});
+
+function mockWorkspaceData(actor: string) {
+  rpc.mockImplementation((fn, args) => {
+    if (fn === 'read_quarterly_backfill_v1')
+      return { abortSignal: async () => ({ data: { actor, rows: [source], revision: 0, drafts: {} } }) };
+    if (fn === 'save_quarterly_backfill_drafts_v1') return Promise.resolve({ data: { revision: args.p_revision + 1 } });
+    throw new Error('填报过程中不应写入正式记录');
+  });
+}
+
+it('普通批量粘贴与管理员补录的云端副本按季度和模式隔离，各自恢复原文与原因', async () => {
+  const workspace = formHarness();
+  try {
+    mockWorkspaceData(workspace.owner);
+    const open = (admin: boolean) => render(<Backfill active={active} grade="GradeA" account={workspace.owner}
+      onReturn={admin ? undefined : () => {}} />);
+    const consultant = open(false);
+    fireEvent.paste(await screen.findByLabelText('测试楼空置面积'), { clipboardData: { getData: () => '96\n' } });
+    await waitFor(() => expect(workspace.first()).toMatchObject({ module: 'backfill', draft_id: 'self:2026:Q4',
+      data: { form: { pasted: { text: '96\n', field: 'qVacArea' }, drafts: { b1: { patch: { qVacArea: '96' } } } } } }),
+    { timeout: 4000 });
+    consultant.unmount();
+    sessionStorage.clear();
+    const admin = open(true);
+    fireEvent.click(await screen.findByTitle('更正已有值'));
+    fireEvent.change(screen.getByLabelText('测试楼报价'), { target: { value: '321' } });
+    fireEvent.click(screen.getByText('核对补录'));
+    fireEvent.change(screen.getByLabelText('修改原因'), { target: { value: '管理员复核' } });
+    await waitFor(() => expect(workspace.saved().find(item => item.module === 'admin')).toMatchObject({
+      draft_id: 'backfill:2026:Q4', data: { form: { reason: '管理员复核', reviewing: true,
+        drafts: { b1: { patch: { qQuote: '321' } } } } },
+    }), { timeout: 4000 });
+    admin.unmount();
+    sessionStorage.clear();
+    const restored = open(false);
+    fireEvent.click(await screen.findByText('继续编辑'));
+    expect(await screen.findByLabelText('上次粘贴原文')).toHaveValue('96\n');
+    expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('96');
+    restored.unmount();
+    sessionStorage.clear();
+    open(true);
+    fireEvent.click(await screen.findByText('继续编辑'));
+    expect(await screen.findByLabelText('修改原因')).toHaveValue('管理员复核');
+    expect(screen.queryByLabelText('上次粘贴原文')).toBeNull();
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it.each([false, true])('历史补录保留工作簿和已解析的未提交行，延迟绑定 %s', async delayed => {
+  const workspace = formHarness();
+  try {
+    const prior = { ...workspace.account };
+    if (delayed) Object.assign(workspace.account, { session: null, status: 'loading' });
+    mockWorkspaceData(workspace.owner);
+    const upload = vi.fn(async (input: File) => {
+      const id = crypto.randomUUID();
+      return { file_id: id, name: input.name, size: input.size, media_type: input.type,
+        object_path: [workspace.owner, workspace.first().id, id].join('/') };
+    });
+    vi.spyOn(attachments, 'useDraftAttachments').mockReturnValue({ upload, state: 'idle' });
+    const book = buildWorkbook([source], '2026 Q4');
+    book.worksheets[0].getCell('F2').value = 77;
+    const bytes = await book.xlsx.writeBuffer();
+    const file = new File([bytes], '补录.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes });
+    const open = () => render(<Backfill active={active} grade="GradeA" account={workspace.owner} onReturn={() => {}} />);
+    const first = open();
+    await screen.findByLabelText('测试楼空置面积');
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
+    if (delayed) {
+      await waitFor(() => expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('77'));
+      expect(upload).not.toHaveBeenCalled();
+      Object.assign(workspace.account, prior);
+      first.rerender(<Backfill active={active} grade="GradeA" account={workspace.owner} onReturn={() => {}} />);
+    }
+    await waitFor(() => expect(workspace.first()?.data.form).toMatchObject({
+      drafts: { b1: { patch: { qVacArea: '77' } } }, source: { name: '补录.xlsx', attachment: { size: file.size } },
+    }), { timeout: 5000 });
+    first.unmount();
+    sessionStorage.clear();
+    open();
+    fireEvent.click(await screen.findByText('继续编辑'));
+    expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('77');
+    expect(screen.getByText('用原件补齐空格')).toBeVisible();
+    expect(upload).toHaveBeenCalledTimes(1);
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it.each(['500', 'timeout', 'attachment'] as const)('补录原件 %s 时仍按最后核对的值提交一次', async fault => {
+  const workspace = formHarness();
+  try {
+    if (fault === '500') workspace.request.mockRejectedValue(new DraftError('DRAFT_UNAVAILABLE', 500));
+    if (fault === 'timeout') workspace.request.mockImplementation(() => new Promise(() => {}));
+    if (fault !== 'attachment') {
+      vi.spyOn(draftStore, 'mutate').mockRejectedValue(new DOMException('quota', 'QuotaExceededError'));
+      vi.spyOn(draftStore, 'original').mockRejectedValue(new DOMException('denied', 'SecurityError'));
+    }
+    const upload = vi.fn(() => new Promise<never>(() => {}));
+    vi.spyOn(attachments, 'useDraftAttachments').mockReturnValue({ upload, state: 'idle' });
+    const submitted = vi.fn();
+    rpc.mockImplementation((fn, args) => {
+      if (fn === 'read_quarterly_backfill_v1') return { abortSignal: async () =>
+        ({ data: { actor: workspace.owner, rows: [source], revision: 2, drafts: {} } }) };
+      if (fn === 'save_quarterly_backfill_drafts_v1') return fault === 'timeout'
+        ? new Promise(() => {}) : Promise.reject(new Error('offline'));
+      if (fn === 'submit_quarterly_backfill_v2') return Promise.resolve({
+        data: { request: args.p_request, count: 1, synced: 1 },
+      });
+      throw Error('unexpected rpc');
+    });
+    const book = buildWorkbook([source], '2026 Q4');
+    book.worksheets[0].getCell('F2').value = 77;
+    const bytes = await book.xlsx.writeBuffer();
+    const file = new File([bytes], '补录.xlsx');
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes });
+    render(<Backfill active={active} grade="GradeA" account={workspace.owner} onReturn={() => {}} onSubmitted={submitted} />);
+    const field = await screen.findByLabelText('测试楼空置面积');
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
+    await waitFor(() => expect(field).toHaveValue('77'));
+    if (fault === 'attachment') await waitFor(() => expect(upload).toHaveBeenCalledOnce(), { timeout: 4500 });
+    fireEvent.change(field, { target: { value: '81' } });
+    fireEvent.click(screen.getByText('核对补录'));
+    fireEvent.click(screen.getByText('确认提交'));
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce(), { timeout: 3500 });
+    const writes = rpc.mock.calls.filter(([fn]) => fn === 'submit_quarterly_backfill_v2');
+    expect(writes).toHaveLength(1);
+    expect(writes[0][1]).toMatchObject({ p_actor: workspace.owner, p_revision: 2,
+      p_rows: [{ id: source.id, patch: { qVacArea: 81 } }] });
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('切换填报人时立即隐藏原稿，上一账号的补录回执不能清空新输入或通知提交成功', async () => {
+  const reply = Promise.withResolvers<{ data: { request: string; count: number } }>();
+  const submitted = vi.fn();
+  let actor = 'first';
+  rpc.mockImplementation(fn => fn === 'read_quarterly_backfill_v1'
+    ? { abortSignal: async () => ({ data: { actor, rows: [source] } }) } : reply.promise);
+  const page = () => <Backfill active={active} grade="GradeA" account={actor} onReturn={() => {}} onSubmitted={submitted} />;
+  const view = render(page());
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'), { target: { value: '55' } });
+  fireEvent.click(screen.getByText('核对补录'));
+  fireEvent.click(screen.getByText('确认提交'));
+  const request = rpc.mock.calls.find(([fn]) => fn === 'submit_quarterly_backfill_v1')![1].p_request;
+  actor = 'second';
+  view.rerender(page());
+  expect(screen.queryByDisplayValue('55')).toBeNull();
+  const field = await screen.findByLabelText('测试楼空置面积');
+  fireEvent.change(field, { target: { value: '89' } });
+  await React.act(async () => { reply.resolve({ data: { request, count: 1 } }); });
+  expect(field).toHaveValue('89');
+  expect(submitted).not.toHaveBeenCalled();
+  expect(screen.queryByText(/已提交 1 栋/)).toBeNull();
 });

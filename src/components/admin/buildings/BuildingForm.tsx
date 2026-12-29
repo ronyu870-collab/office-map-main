@@ -1,5 +1,9 @@
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { cleanAliases, type SavedBuilding } from './identity'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useImperativeHandle, type ComponentProps, type Ref } from 'react'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import { Check, ExternalLink, Sparkles, X } from 'lucide-react'
 import {
   CONFIDENCE_LABELS,
@@ -198,7 +202,25 @@ function PendingSuggestionBox({
   )
 }
 
-export function BuildingForm({
+type CloseGuard = () => Promise<void>
+
+export function BuildingForm(props: Omit<ComponentProps<typeof BuildingEditor>, 'draftId' | 'switchDraft'>) {
+  const [draftId, setDraftId] = useState(() => formDraft('buildingNew', crypto.randomUUID()).draftId)
+  useDraftEntry('buildingNew', target => {
+    if (props.row || !/^[a-f0-9-]{36}$/i.test(target.parts[0])) return false
+    setDraftId(target.draft_id)
+    return true
+  })
+  return <BuildingEditor {...props} key={props.row?.id ?? draftId} draftId={draftId} switchDraft={id => {
+    props.onDirty(false)
+    setDraftId(id)
+  }} />
+}
+
+function BuildingEditor({
+  draftId,
+  switchDraft,
+  closeGuard,
   row,
   people,
   promote = false,
@@ -213,6 +235,9 @@ export function BuildingForm({
   aiBusy = false,
   hideSubmit = false,
 }: {
+  draftId: string
+  switchDraft: (id: string) => void
+  closeGuard?: Ref<CloseGuard>
   row?: Building
   people: Directory['people']
   promote?: boolean
@@ -235,7 +260,19 @@ export function BuildingForm({
   )
   const [reportingTouched, setReportingTouched] = useState(false)
   const [assigneeId, setAssigneeId] = useState('')
+  const [aliases, setAliases] = useState(Array.isArray(row?.former_names) ? row.former_names.join('、') : '')
+  const [points, setPoints] = useState(() => ({
+    address: row?.address ?? '', lng: String(row?.location_lng ?? ''), lat: String(row?.location_lat ?? ''),
+  }))
+  const fieldsFor = (fields: readonly (readonly [string, string])[]) =>
+    Object.fromEntries(fields.map(([key]) => [key, String(row?.[key] ?? (key === 'city' ? '北京' : ''))]))
+  const [profile, setProfile] = useState(() => fieldsFor(!row ? profileFields.slice(0, 3) : basic))
+  const [details, setDetails] = useState(() => fieldsFor([...hardware, ...amenities]))
   const [changed, setChanged] = useState(false)
+  const [areas, setAreas] = useState({ basic: false, location: false, coordinates: false })
+  const base = { revision: row?.revision ?? null, brochure: row?.brochure_revision ?? null, assignment: row?.assignment_version ?? null }
+  const [versions, setVersions] = useState({ basic: base, location: base, coordinates: base })
+  const [visited, setVisited] = useState({ basic: false, location: false })
   const { busy, error, run } = useOperation()
   const [locating, setLocating] = useState(false)
   const locked = busy || aiBusy || locating
@@ -269,12 +306,82 @@ export function BuildingForm({
     onBusyChange?.(busy || locating)
   }, [busy, locating, onBusyChange])
 
-  const mark = () => {
+  const mark = (area: keyof typeof areas) => {
     setInvalid(null)
+    setAreas(old => ({ ...old, [area]: true }))
     setChanged(true)
     onDirty(true)
   }
-
+  const showBasic = !activeSection || activeSection === 'basic'
+  const showLocation = !activeSection || activeSection === 'location'
+  const segmented = activeSection !== undefined && Boolean(row) && !promote
+  if ((showBasic && !visited.basic) || (showLocation && !visited.location)) {
+    setVisited({ basic: showBasic || visited.basic, location: showLocation || visited.location })
+  }
+  const validVersion = (version: typeof base) => version &&
+    (typeof version.revision === 'string' || (!row && version.revision === null)) &&
+    (version.brochure === null || typeof version.brochure === 'string') &&
+    (version.assignment == null || typeof version.assignment === 'string')
+  const textFields = (fields: Record<string, unknown>) => !!fields && typeof fields === 'object' &&
+    !Array.isArray(fields) && Object.values(fields).every(value => typeof value === 'string')
+  const validPoints = (value: typeof points) => textFields(value) &&
+    [value.address, value.lat, value.lng].every(field => typeof field === 'string')
+  const basicDraft = useFormDraft({
+    enabled: visited.basic || showBasic,
+    form: row ? formDraft('buildingEdit', row.id, promote ? 'promote' : 'basic')
+      : { ...formDraft('buildingNew'), draftId },
+    value: { name, grade, market, assigneeId, reportingEnabled, reportingTouched, aliases, profile,
+      points: row ? null : points, base: versions.basic },
+    dirty: areas.basic || (!row && areas.coordinates),
+    onRecover: saved => {
+      if (!validVersion(saved.base) || !textFields(saved.profile) || !Object.hasOwn(grades, saved.grade)
+        || [saved.name, saved.market, saved.aliases, saved.assigneeId].some(value => typeof value !== 'string')
+        || typeof saved.reportingEnabled !== 'boolean' || typeof saved.reportingTouched !== 'boolean'
+        || (!row && saved.points && !validPoints(saved.points))) throw new Error('这份楼宇草稿缺少版本或基础字段。')
+      setName(saved.name)
+      setGrade(saved.grade)
+      setMarket(saved.market)
+      setAliases(saved.aliases)
+      setAssigneeId(saved.assigneeId)
+      setReportingEnabled(saved.reportingEnabled)
+      setReportingTouched(saved.reportingTouched)
+      setProfile(saved.profile)
+      if (!row && saved.points) setPoints(saved.points)
+      setVersions(old => ({ ...old, basic: saved.base }))
+      mark('basic')
+    },
+  })
+  const locationActive = !!row && !promote && (showLocation || visited.location)
+  const detailDraft = useFormDraft({
+    enabled: locationActive, form: formDraft('buildingDetail', row?.id ?? 'new', 'location'),
+    value: { details, base: versions.location }, dirty: areas.location,
+    onRecover: saved => {
+      if (!validVersion(saved.base) || !textFields(saved.details)) throw new Error('这份楼宇草稿缺少版本或硬件字段。')
+      setDetails(saved.details)
+      setVersions(old => ({ ...old, location: saved.base }))
+      mark('location')
+    },
+  })
+  const pointDraft = useFormDraft({
+    enabled: locationActive, form: formDraft('coordinates', row?.id ?? 'new', 'point'),
+    value: { points, base: versions.coordinates }, dirty: areas.coordinates,
+    onRecover: saved => {
+      if (!validVersion(saved.base) || !validPoints(saved.points)) throw new Error('这份楼宇草稿缺少版本或坐标。')
+      setPoints(saved.points)
+      setVersions(old => ({ ...old, coordinates: saved.base }))
+      mark('coordinates')
+    },
+  })
+  const stale = (Object.keys(areas) as (keyof typeof areas)[]).filter(area => areas[area] &&
+    (versions[area].revision !== base.revision || versions[area].brochure !== base.brochure ||
+      (area === 'basic' && !!assigneeId && (versions[area].assignment ?? null) !== base.assignment)))
+  const editing = [basicDraft, detailDraft, pointDraft].filter((_, i) =>
+    i === 0 ? areas.basic || !row || promote : i === 1 ? areas.location : !!row && areas.coordinates)
+  const missingAssignee = !!assigneeId && reportingEnabled && !people.some(person => person.id === assigneeId)
+  const blocked = missingAssignee || !!stale.length || editing.some(item => item.busy || item.offered)
+  useImperativeHandle(closeGuard, () => async () => {
+    await Promise.all(editing.map(item => item.waitLocal()))
+  })
   useGuard(changed, locked)
 
   function handleFieldReview(action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy', key: EnrichableFieldKey) {
@@ -301,6 +408,7 @@ export function BuildingForm({
       const isEnrichable = Object.hasOwn(ENRICHABLE_FIELD_META, key)
       const meta = isEnrichable ? ENRICHABLE_FIELD_META[key as EnrichableFieldKey] : undefined
       const currentVal = row?.[key]
+      const primary = basic.some(([name]) => name === key)
       const isEmpty = currentVal === null || currentVal === undefined || String(currentVal).trim() === ''
       const canMarkNA = Boolean(row && !promote && meta?.canMarkNA && isEmpty && entry?.source_kind !== 'not_applicable')
 
@@ -331,7 +439,13 @@ export function BuildingForm({
             </span>
             <input
               name={key}
-              defaultValue={String(currentVal ?? (key === 'city' ? '北京' : ''))}
+              value={(primary ? profile : details)[key] ?? ''}
+              onChange={event => {
+                const next = event.target.value
+                if (primary) setProfile(previous => ({ ...previous, [key]: next }))
+                else setDetails(previous => ({ ...previous, [key]: next }))
+                mark(primary ? 'basic' : 'location')
+              }}
               type={numbers.has(key) ? 'number' : 'text'}
               maxLength={300}
               step={integers.has(key) ? 1 : 'any'}
@@ -352,10 +466,6 @@ export function BuildingForm({
       )
     })
 
-  const segmented = activeSection !== undefined && Boolean(row) && !promote
-  const showBasic = !segmented || activeSection === 'basic'
-  const showLocation = !segmented || activeSection === 'location'
-
   return (
     <form
       ref={formRef}
@@ -363,7 +473,6 @@ export function BuildingForm({
       noValidate
       className={s.form}
       hidden={segmented && activeSection === 'media'}
-      onChange={mark}
       onSubmit={e => {
         e.preventDefault()
         if (locked) return
@@ -406,16 +515,40 @@ export function BuildingForm({
           if (!row) for (const [key] of [...basic, ...hardware, ...amenities]) body[key] ??= null
         }
         void run(async () => {
+          if (blocked) throw new Error('请先核对本次修改的草稿和档案版本。')
+          const revisions = await Promise.all(editing.map(item => item.prepare()))
           const result = await send(root + (promote ? '/pipeline' : ''), body, row && !promote ? 'PATCH' : 'POST')
+          if (!result?.id || (row && !promote && result.id !== row.id)) throw new Error('未确认保存的楼宇，请刷新后核对。')
+          await Promise.all(editing.map((item, index) => item.complete(revisions[index])))
+          setAreas({ basic: false, location: false, coordinates: false })
           await onSave(result.id, result)
           onDirty(false)
           setChanged(false)
         })
       }}
     >
-      <fieldset disabled={locked} className={s.fieldset}>
+      {!row && <DraftPicker prefix={formDraft('buildingNew')} disabled={locked} label="继续新增楼宇"
+        onSelect={async id => { await basicDraft.waitLocal(); switchDraft(id) }} />}
+      {showBasic && <FormDraftPanel draft={basicDraft} />}
+      {showLocation && row && !promote && <>
+        <FormDraftPanel draft={pointDraft}><span>地址与坐标</span></FormDraftPanel>
+        <FormDraftPanel draft={detailDraft} allowDialog={!pointDraft.showRecovery}><span>硬件与配套</span></FormDraftPanel>
+      </>}
+      {missingAssignee && <p className={s.warnBanner} role="alert">原负责人已不在可选名单，请重新选择。</p>}
+      {!!stale.length && <div className={s.warnBanner} role="alert">
+        楼宇档案在这份草稿之后有过更新，请核对草稿与当前档案再保存。
+        <details><summary>查看已更新的档案</summary>
+          <p>{row?.name} · {row?.submarket} · {row?.address} · {row?.location_lng}，{row?.location_lat}</p>
+          {[...basic, ...hardware, ...amenities].map(([key, label]) =>
+            <p key={key}>{label}　{String(row?.[key] ?? '—')}</p>)}
+        </details>
+        <button type="button" className={s.secondaryBtn} onClick={() => setVersions({ basic: base, location: base, coordinates: base })}>
+          已核对，保留草稿内容
+        </button>
+      </div>}
+      <fieldset disabled={busy || aiBusy} className={s.fieldset}>
         {invalid && <p role="alert" id={errorId} className={s.alertBanner}>{invalid.message}</p>}
-        <div className={s.formSectionStack} hidden={!showBasic}>
+        <div className={s.formSectionStack} hidden={!showBasic} onChange={() => mark('basic')}>
           {!promote && (
             <section className={s.formGroup}>
               <h3 className={s.groupHeading}>名称与别名</h3>
@@ -429,7 +562,7 @@ export function BuildingForm({
                   <input
                     name="former_names"
                     placeholder="多个名称用顿号分隔"
-                    defaultValue={Array.isArray(row?.former_names) ? row.former_names.join('、') : ''}
+                    value={aliases} onChange={e => setAliases(e.target.value)}
                   />
                 </label>
               </div>
@@ -538,7 +671,8 @@ export function BuildingForm({
           <div className={s.formSectionStack} data-section="location" hidden={!showLocation}>
             <section className={s.formGroup}>
               <h3 className={s.groupHeading}>地址与坐标</h3>
-              <Coordinates row={row} dirty={mark} visible={showLocation} disabled={busy || aiBusy} onBusyChange={setLocating} />
+              <Coordinates row={row} value={points} visible={showLocation} disabled={busy || aiBusy} onBusyChange={setLocating}
+                onChange={next => { setPoints(next); mark('coordinates') }} />
               {row && provenance.address?.pending_value && (
                 <PendingSuggestionBox
                   fieldKey="address"
@@ -571,7 +705,7 @@ export function BuildingForm({
         {error && <p className={s.alertBanner} role="alert">{error}</p>}
         {!hideSubmit && (
           <div className={s.formFooterActions}>
-            <button className={s.primaryBtn} disabled={busy || (!!row && !promote && !changed)}>
+            <button className={s.primaryBtn} disabled={locked || blocked || (!!row && !promote && !changed)}>
               {busy ? '正在保存…' : promote ? '确认转正' : row ? '保存档案' : '保存并进入档案'}
             </button>
           </div>

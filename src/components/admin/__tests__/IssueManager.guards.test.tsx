@@ -31,7 +31,7 @@ const select = async (issue = first) => {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(issue.title) }));
   await detail().findByText('暂无沟通记录');
 };
-const upload = () => fireEvent.change(screen.getByLabelText('上传回复截图'), {
+const upload = () => fireEvent.change(input().closest('section')!.querySelector('input[type=file]')!, {
   target: { files: [new File(['image'], 'sample.png', { type: 'image/png' })] },
 });
 
@@ -40,11 +40,12 @@ beforeEach(() => {
   api.list.mockResolvedValue([first, other]);
   api.open.mockResolvedValue({ comments: [], readAt: first.created_at });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState({}, '', '/'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState({}, '', '/'); });
 
 it('keeps per-issue drafts across reselection and attaches a delayed upload only to its original issue', async () => {
   const uploading = Promise.withResolvers<string>();
-  api.upload.mockReturnValue(uploading.promise);
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:test'; static revokeObjectURL = vi.fn(); });
+  api.upload.mockReturnValueOnce(uploading.promise).mockResolvedValueOnce('/east.png');
   render(<IssueManager {...props} />);
   await select();
   type('关于东楼');
@@ -52,21 +53,28 @@ it('keeps per-issue drafts across reselection and attaches a delayed upload only
   expect(api.open).toHaveBeenCalledTimes(1);
   expect(input()).toHaveValue('关于东楼');
   upload();
-  expect(send()).toBeDisabled();
+  expect(api.upload).not.toHaveBeenCalled();
+  expect(detail().getByRole('img', { name: 'sample.png' })).toBeVisible();
+  const submit = send();
+  fireEvent.click(submit);
+  expect(submit).toBeDisabled();
+  await waitFor(() => expect(api.upload).toHaveBeenCalledTimes(1));
   expect(detail().getByRole('button', { name: '更多回复动作' })).toBeDisabled();
   await select(other);
   expect(input()).toHaveValue('');
   type('关于西楼');
-  await act(async () => uploading.resolve('/east.png'));
+  await act(async () => uploading.reject(new Error('暂时无法确认上传')));
   expect(detail().queryByRole('img')).toBeNull();
   expect(send()).toBeEnabled();
   await select();
   expect(input()).toHaveValue('关于东楼');
-  expect(detail().getByAltText('待发送截图 1')).toHaveAttribute('src', '/east.png');
+  expect(detail().getByRole('alert')).toHaveTextContent('暂时无法确认上传');
+  expect(detail().getByRole('img', { name: 'sample.png' })).toBeVisible();
   await select();
-  expect(detail().getByAltText('待发送截图 1')).toBeVisible();
+  expect(detail().getByRole('img', { name: 'sample.png' })).toBeVisible();
   fireEvent.click(send());
   await waitFor(() => expect(input()).toHaveValue(''));
+  expect(api.upload.mock.calls[1][2]).toBe(api.upload.mock.calls[0][2]);
   expect(api.reply).toHaveBeenCalledExactlyOnceWith({ issueId: first.id, content: '关于东楼', images: ['/east.png'], nextStatus: null });
   expect(detail().queryByRole('img')).toBeNull();
   await select(other);
@@ -224,7 +232,7 @@ it('restores focus on Escape and guards all close paths and form values while cr
   fireEvent.keyDown(reopened, { key: 'Escape' });
   fireEvent.mouseDown(reopened.parentElement!);
   expect(screen.getByRole('dialog')).toBeVisible();
-  expect(api.create).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
   await act(async () => saving.resolve());
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(trigger).toHaveFocus();

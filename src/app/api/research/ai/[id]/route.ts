@@ -1,4 +1,5 @@
-import { writeCoreAudit, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
+import { scheduleCoreAudit, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
@@ -17,7 +18,7 @@ const privateHeaders = {
   'X-Robots-Tag': 'noindex, nofollow, noarchive',
 };
 
-export async function GET(
+export const GET = withAuditOutcome('research/ai/item', async function (
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -37,7 +38,7 @@ export async function GET(
   const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
   let event: CoreAuditEvent | undefined;
   const failure = async (message: string, status: number) => {
-    if (event) await writeCoreAudit(client, event, status === 403 ? 'denied' : 'failed', status);
+    if (event) scheduleCoreAudit(client, event, status === 403 ? 'denied' : 'failed', status);
     return reject(message, status);
   };
   try {
@@ -65,7 +66,7 @@ export async function GET(
     }, request);
 
     if (!payload) return failure('未找到该 AI 研究报告或无权访问', 404);
-    if (event) await writeCoreAudit(client, { ...event, targetId: id }, 'success', 200);
+    if (event) scheduleCoreAudit(client, { ...event, targetId: id }, 'success', 200);
     return NextResponse.json({ payload }, { status: 200, headers: privateHeaders });
   } catch (error) {
     if ((error instanceof ColliersError && error.code === 'FORBIDDEN')
@@ -73,4 +74,4 @@ export async function GET(
     if (error instanceof Error && error.message === 'QUERY_UNAUTHENTICATED') return reject('请先登录平台账号', 401);
     return failure('暂时无法生成 AI 研究报告，请稍后重试', 503);
   }
-}
+});

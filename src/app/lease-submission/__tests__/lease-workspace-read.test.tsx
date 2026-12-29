@@ -23,7 +23,7 @@ vi.mock('@/src/components/demo', () => ({ MaskedCell: ({ children }: { children:
 vi.mock('../components/SubmissionDetailTable', () => ({ SubmissionDetailTable: () => <div>Team rows</div> }));
 import LeaseSubmissionPage from '../page';
 
-const record = { id: 'lease-1', company: '合成成交记录', new_building: '合成大楼' };
+const record = { id: '6029867c-a79f-4c21-97ec-b9736d51a6dc', company: '合成成交记录', new_building: '合成大楼' };
 const progress = { submittedCount: 2, targetCount: 2, percentage: 100 };
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -179,7 +179,7 @@ it('reopens the interrupted editor after authentication from the authorized reco
   services.session.mockResolvedValue({ user:{id:'synthetic-user'},displayName:'合成账号',role:'editor' });
   const held = deferred<typeof record[]>();
   services.submissions.mockReturnValue(held.promise);
-  setLeaseResume('synthetic-user','lease-1');
+  setLeaseResume('synthetic-user','6029867c-a79f-4c21-97ec-b9736d51a6dc');
   render(<LeaseSubmissionPage />);
   await screen.findByRole('banner');
   expect(screen.queryByRole('button',{name:'模拟成功保存'})).toBeNull();
@@ -193,7 +193,7 @@ it.each([true,false])('rechecks ownership for a record beyond the recent list (s
   services.session.mockResolvedValue({user:{id:'editor-older'},displayName:'编辑',role:'editor'});
   services.submissions.mockResolvedValue([]);
   services.older.mockResolvedValue(owned ? record : null);
-  setLeaseResume('editor-older', 'lease-1');
+  setLeaseResume('editor-older', '6029867c-a79f-4c21-97ec-b9736d51a6dc');
   render(<LeaseSubmissionPage />);
   if (owned) expect(await screen.findByRole('button',{name:'模拟成功保存'})).toBeVisible();
   else {
@@ -201,6 +201,6 @@ it.each([true,false])('rechecks ownership for a record beyond the recent list (s
     expect(screen.queryByRole('button',{name:'模拟成功保存'})).toBeNull();
     expect(getLeaseResume('editor-older')).toBeNull();
   }
-  expect(services.older).toHaveBeenCalledWith('editor-older','lease-1',expect.any(AbortSignal));
+  expect(services.older).toHaveBeenCalledWith('editor-older','6029867c-a79f-4c21-97ec-b9736d51a6dc',expect.any(AbortSignal));
   setLeaseResume('editor-older', null);
 });

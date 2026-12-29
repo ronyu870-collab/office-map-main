@@ -1,3 +1,5 @@
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { clearImpersonationView } from './impersonationState';
 import type { Session } from '@supabase/supabase-js';
 import { getSessionIdFromAccessToken, isUuid } from '@/src/utils/authSession';
 import { parseUserRole } from '@/src/types/auth';
@@ -19,31 +21,39 @@ export type SimulationEmployee = {
   role: string;
 };
 
+function storeChecked(storage: Storage, key: string, value: string) {
+  storage.setItem(key, value);
+  if (storage.getItem(key) !== value) throw new Error(storageError);
+}
+
 export function assertSimulationStorage() {
   try {
     const probe = STORAGE_KEY + ':probe';
-    sessionStorage.setItem(probe, '1');
-    sessionStorage.removeItem(probe);
-    localStorage.setItem(probe, '1');
-    localStorage.removeItem(probe);
+    for (const storage of [sessionStorage, localStorage]) {
+      try { storeChecked(storage, probe, '1'); }
+      finally { storage.removeItem(probe); }
+    }
   } catch { throw new Error(storageError); }
 }
 
 export function rememberSimulation(state: ImpersonationState, broadcast = true) {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    storeChecked(sessionStorage, STORAGE_KEY, JSON.stringify(state));
     // Share only an opaque change marker between tabs on this Auth login.
     // The receiving tab must fetch the owner and role from the server.
     const marker = state.operationId
       ? ['pending', state.operationSeq, state.operationId, state.previousSessionId].join(':')
       : state.sessionId || 'pending';
-    if (broadcast) localStorage.setItem(simulationKey(state.loginId), marker);
+    if (broadcast) storeChecked(localStorage, simulationKey(state.loginId), marker);
   } catch { throw new Error(storageError); }
 }
 
 export function forgetSimulation(loginId: string, broadcast = true) {
-  sessionStorage.removeItem(STORAGE_KEY);
-  if (broadcast && loginId) localStorage.removeItem(simulationKey(loginId));
+  clearImpersonationView();
+  try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* A lost store cannot keep a previous login mounted. */ }
+  if (broadcast && loginId) {
+    try { localStorage.removeItem(simulationKey(loginId)); } catch { /* Other tabs still revalidate against the server. */ }
+  }
 }
 
 export function pendingSimulation(credential: Session, targetUserId = 'pending'): ImpersonationState {
@@ -108,18 +118,22 @@ function projection(state?: ImpersonationState | null): Record<string, string> {
 }
 
 async function control(credential: Session, path: string, state?: ImpersonationState | null, body?: object, signal?: AbortSignal) {
-  const response = await fetch(endpoint + path, {
-    headers: { Authorization: 'Bearer ' + credential.access_token, ...projection(state),
-      ...(body && { 'Content-Type': 'application/json' }) },
-    method: body ? 'POST' : 'GET', cache: 'no-store',
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new SimulationRequestError(typeof data?.error === 'string' ? data.error : '模拟请求失败，请稍后重试。', response.status);
-  await operatorSession(credential.user.id, getSessionIdFromAccessToken(credential.access_token) ?? '');
-  signal?.throwIfAborted();
-  return data;
+  // Include the body and the final identity check. A delayed success must
+  // not switch an already paused tab into an unconfirmed projection.
+  return withRequestTimeout(8_000, signal, async deadline => {
+    const response = await fetch(endpoint + path, {
+      headers: { Authorization: 'Bearer ' + credential.access_token, ...projection(state),
+        ...(body && { 'Content-Type': 'application/json' }) },
+      method: body ? 'POST' : 'GET', cache: 'no-store',
+      body: body ? JSON.stringify(body) : undefined,
+      signal: deadline,
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new SimulationRequestError(typeof data?.error === 'string' ? data.error : '模拟请求失败，请稍后重试。', response.status);
+    await operatorSession(credential.user.id, getSessionIdFromAccessToken(credential.access_token) ?? '');
+    deadline.throwIfAborted();
+    return data;
+  }, '无法确认模拟操作，请稍后重试。');
 }
 
 function verifiedState(data: Record<string, unknown>, credential: Session): ImpersonationState {
@@ -127,9 +141,9 @@ function verifiedState(data: Record<string, unknown>, credential: Session): Impe
   const role = parseUserRole(data?.role);
   const startedAt = Date.parse(String(data?.started_at));
   const expiresAt = Date.parse(String(data?.expires_at));
-  if (!loginId || !role || !data?.active || data.admin_user_id !== credential.user.id || !isUuid(data.session_id)
+  if (!loginId || !role || data?.active !== true || data.admin_user_id !== credential.user.id || !isUuid(data.session_id)
     || !isUuid(data.user_id) || data.user_id === credential.user.id || typeof data.email !== 'string' || !data.email
-    || !Number.isFinite(startedAt) || !Number.isFinite(expiresAt) || expiresAt <= startedAt) {
+    || !Number.isFinite(startedAt) || !Number.isFinite(expiresAt) || expiresAt <= startedAt || expiresAt <= Date.now()) {
     throw new Error('无法确认模拟身份，已暂停数据访问。');
   }
   return {

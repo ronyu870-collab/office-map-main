@@ -38,7 +38,13 @@ function post(id: string, action = 'impersonate_start', binding?: string, projec
 
 beforeEach(() => {
   management.mockResolvedValue({})
-  control.mockResolvedValue({ data: { active: true, session_id: session }, error: null })
+  control.mockImplementation(async (_rpc, params) => {
+    if (params.p_action === 'end') return { data: { ended: true, session_id: params.p_session } }
+    return { data: {
+      active: true, session_id: params.p_action === 'switch' ? '44444444-4444-4444-8444-444444444444' : session,
+      admin_user_id: admin, user_id: params.p_target, operation_seq: params.p_operation_seq,
+    } }
+  })
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://supabase.example.test')
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-key')
   getUser.mockResolvedValue({ data: { user: { id: admin, email: 'admin@example.test' } } })
@@ -185,4 +191,40 @@ it('blocks delivery and simulation if manage is removed for an otherwise active 
   single.mockResolvedValue({ data: { role: 'admin',session_id:admin } })
   expect((await post(other)).status).toBe(403)
   expect(insert).not.toHaveBeenCalled()
+})
+
+it.each(['impersonate_start', 'impersonate_end', 'impersonate_cancel'])(
+  'rejects a missing, incorrect or ambiguous transaction result for %s', async action => {
+    single.mockReset().mockResolvedValue({ data: { role: 'admin', session_id: admin } })
+    const malformed = action === 'impersonate_start'
+      ? [{ active: 'true' }, { admin_user_id: other }, { user_id: admin }, { operation_seq: 0 }, { session_id: '' }]
+      : [{ ended: 'true' }, action === 'impersonate_end' ? { session_id: other } : { operation_id: other }]
+    const receipt = { active: true, session_id: session, admin_user_id: admin, user_id: other, operation_seq: 1,
+      ended: true, operation_id: admin }
+    for (const data of [null, {}, [receipt], ...malformed.map(fields => ({ ...receipt, ...fields }))]) {
+      control.mockResolvedValueOnce({ data })
+      const response = await post(other, action, action === 'impersonate_end' ? session : undefined)
+      expect(response.status).toBe(503)
+      expect(response.headers.get('cache-control')).toContain('no-store')
+      expect(await response.json()).not.toHaveProperty('active')
+    }
+    expect(insert).not.toHaveBeenCalled()
+  })
+
+it.each(['impersonate_start', 'impersonate_end'])('拒绝没有回执的 %s，最长等待三秒', async action => {
+  vi.useFakeTimers()
+  try {
+    const abortSignal = vi.fn<(signal: AbortSignal) => Promise<never>>(() => new Promise<never>(() => {}))
+    control.mockReturnValueOnce({ abortSignal })
+    const response = post(other, action, action === 'impersonate_end' ? session : undefined)
+    const settled = vi.fn()
+    void response.then(settled)
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toHaveBeenCalledOnce()
+    expect((await response).status).toBe(503)
+    expect(abortSignal.mock.calls[0][0].aborted).toBe(true)
+    expect(control).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
 })

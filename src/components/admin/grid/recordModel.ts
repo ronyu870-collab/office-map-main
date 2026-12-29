@@ -1,6 +1,17 @@
 import type { ColDef, DictBundle, TableConfig } from '../types'
 
-export type GridRecord = Record<string, any>
+// Dynamic tables carry arbitrary JSON columns. Type only the stable fields
+// used by the grid to identify rows and check edit permissions and versions.
+export type GridRecord = Record<string, unknown> & {
+  id?: string | number
+  building_id?: string
+  user_id?: string
+  is_locked?: boolean | null
+  record_year?: number
+  record_quarter?: number
+  updated_at?: string | null
+  _virtual?: boolean
+}
 export const copyRecord = (row: GridRecord): GridRecord => structuredClone(row)
 
 /** One alias per line: commas inside a building/project name are significant. */
@@ -26,7 +37,7 @@ export function writableColumns(config: TableConfig) {
   return config.cols.filter(col => !col.readOnly && !col.sourceKey)
 }
 
-function normalized(col: ColDef, value: any): any {
+function normalized(col: ColDef, value: unknown): unknown {
   if (col.type === 'tags') return tagNames(value)
   if (value === '' || value == null) return null
   if (col.type === 'number') return Number(value)
@@ -36,7 +47,7 @@ function normalized(col: ColDef, value: any): any {
   }
   return value
 }
-const canonical = (value: any): string => JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry)
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry)
 
 export function recordIsDirty(config: TableConfig, original: GridRecord, current: GridRecord) {
   return writableColumns(config).some(col => canonical(normalized(col, original[col.key])) !== canonical(normalized(col, current[col.key])))
@@ -54,13 +65,14 @@ export function recordPayload(config: TableConfig, values: GridRecord) {
   const payload: GridRecord = {}
   const errors: Record<string, string> = {}
   for (const col of writableColumns(config)) {
-    const value = normalized(col, values[col.key])
+    const raw = values[col.key]
+    const value = normalized(col, raw)
     if (col.required && value == null) errors[col.key] = `${col.label}为必填项`
     else if (col.type === 'number' && value != null && !Number.isFinite(value)) errors[col.key] = `${col.label}请输入有效数字`
-    else if (col.type === 'jsonb' && value != null && typeof values[col.key] === 'string') {
-      try { JSON.parse(values[col.key]) } catch { errors[col.key] = `${col.label} JSON 格式错误` }
+    else if (col.type === 'jsonb' && value != null && typeof raw === 'string') {
+      try { JSON.parse(raw) } catch { errors[col.key] = `${col.label} JSON 格式错误` }
     }
-    payload[col.key] = ['number', 'boolean', 'jsonb', 'date', 'tags'].includes(col.type) ? value : values[col.key]
+    payload[col.key] = ['number', 'boolean', 'jsonb', 'date', 'tags'].includes(col.type) ? value : raw
   }
   return { payload, errors }
 }

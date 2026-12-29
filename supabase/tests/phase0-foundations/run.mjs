@@ -440,6 +440,8 @@ try {
   assert.equal(await value("select count(*)::int from audit_logs where action_type='AI_FEEDBACK_REVIEW_UPDATE' and target_id=$1",[feedback]),3)
   log('4C failed vs unexecuted page traces and both feedback RPCs requeue repeated and edited votes without losing review audits')
   await leaseSearchAndInbox({query, value, login, actor, viewer, owner: other});
+  const { verifyLeaseStart } = await import('./leaseStart.mjs');
+  await verifyLeaseStart({ query, login, owner:other, second, value, live });
 } finally {
   await Promise.all([db.end(),second.end()]);
   await root.query('drop database if exists '+database+' with (force)');

@@ -19,7 +19,7 @@ function request(method: string, body?: object, token = 'fixture', extra: Record
   });
 }
 
-function fixture(role = 'admin') {
+function fixture(role = 'admin', expired = false) {
   let plan: DevPlan = {
     ...EMPTY_PLAN, id, plan_code: 'DEV-001', source_issue_id: null,
     title: '../导航 / 方案', prompt_body: '执行真实正文', notes: '验收记录', created_at: revision, updated_at: revision, images: [],
@@ -36,7 +36,9 @@ function fixture(role = 'admin') {
   const signed = vi.fn(async () => ({ data: { path: 'private/object', token: 'fixture-upload-token' }, error: null }));
   const remove = vi.fn(async () => ({ data: [], error: null }));
   const makeClient = () => ({
-    auth: { getUser: async () => ({ data: { user: { id } }, error: null }) },
+    auth: { getUser: async () => expired
+      ? { data: { user: null }, error: { status: 401 } }
+      : { data: { user: { id } }, error: null } },
     from(table: string) {
       const current = table === 'user_roles' ? { role, session_id: 'active' } : table === 'admin_dev_plan_images'
         ? { ...image, storage_path: 'private/object', uploaded_at: plan.images.length ? revision : null } : plan;
@@ -106,4 +108,58 @@ describe('development plan API', () => {
     expect(await standalone.text()).toContain('执行真实正文');
     expect((await call('DELETE', [id])).status).toBe(204);
   });
+});
+
+it.each([
+  ['DELETE', [id], 'delete'],
+  ['DELETE', [id, 'images', imageId], 'delete_image'],
+  ['POST', [id, 'images', imageId], 'complete'],
+] as const)('开发计划 %s %j 需要原版本号，冲突时不清理原件', async (method, path, action) => {
+  const { makeClient, rpc, remove } = fixture();
+  const client = makeClient();
+  const guarded = vi.fn().mockResolvedValue({ data: null, error: { code: '40001' } });
+  client.rpc = guarded;
+  const res = await handleDevPlanRequest(request(method, { updated_at: revision }), [...path], () => client);
+  expect(res.status).toBe(409);
+  expect(guarded).toHaveBeenCalledExactlyOnceWith('admin_dev_plan_versioned_action',
+    expect.objectContaining({ p_plan: id, p_actor: id, p_action: action, p_expected_updated_at: revision }));
+  expect(rpc).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['DELETE', [id], 'delete'],
+  ['DELETE', [id, 'images', imageId], 'delete_image'],
+  ['POST', [id, 'images', imageId], 'complete'],
+] as const)('兼容旧版 %s %j 的空流，不跳过原版本冲突校验', async (method, path, action) => {
+  const { makeClient, remove } = fixture();
+  const client = makeClient();
+  const guarded = vi.fn().mockResolvedValue({ data: null, error: { code: '40001' } });
+  client.rpc = guarded;
+  const send = (body: string) => handleDevPlanRequest(new Request(request(method), {body}), [...path], () => client);
+  for (const bad of [' ', 'null', '{}', '{"updated_at":']) {
+    expect((await send(bad)).status).toBe(400);
+  }
+  expect(guarded).not.toHaveBeenCalled();
+  expect((await send('')).status).toBe(409);
+  expect(guarded).toHaveBeenCalledExactlyOnceWith('admin_dev_plan_versioned_action',
+    expect.objectContaining({ p_plan: id, p_actor: id, p_action: action, p_expected_updated_at: revision }));
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['editor',false,403], ['admin',true,401], ['admin',false,204],
+] as const)('开发计划旧版空流和新版修订请求保留相同的 %s 权限，失效 %s', async (role, expired, status) => {
+  for (const body of ['',JSON.stringify({updated_at:revision})]) {
+    const {makeClient,rpc,remove} = fixture(role,expired);
+    const response = await handleDevPlanRequest(new Request(request('DELETE'),{body}),[id],makeClient);
+    expect(response.status).toBe(status);
+    if (status === 204) {
+      expect(rpc).toHaveBeenCalledWith('admin_dev_plan_versioned_action',
+        expect.objectContaining({p_plan:id,p_actor:id,p_expected_updated_at:revision}));
+    } else {
+      expect(rpc).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    }
+  }
 });

@@ -1,3 +1,4 @@
+import { feedbackRowId, putFeedbackImage, submitFeedbackTransition, type Submission } from './feedbackSubmission';
 import { supabase } from '@/src/services/supabaseClient';
 import { isImpersonationReadOnly } from './impersonationHeaders';
 
@@ -45,6 +46,7 @@ export interface FeedbackComment {
 }
 
 export interface CreateFeedbackInput {
+  draft?: Submission;
   title: string;
   description: string;
   category: FeedbackCategory;
@@ -119,9 +121,11 @@ export async function getMyFeedback(userId: string, readOnly = false): Promise<F
 
 export async function createFeedback(input: CreateFeedbackInput): Promise<FeedbackIssue> {
   assertFeedbackWritable();
-  const { data, error } = await supabase
+  const id = await feedbackRowId(input.draft);
+  const result = await supabase
     .from('admin_issues')
     .insert({
+      ...(id && { id }),
       title: input.title.trim(),
       description: input.description.trim(),
       category: input.category,
@@ -137,7 +141,12 @@ export async function createFeedback(input: CreateFeedbackInput): Promise<Feedba
     .select(ISSUE_SELECT)
     .single();
 
-  if (error) throw new Error(`提交反馈失败：${error.message}`);
+  const { data, error } = id && result.error?.code === '23505'
+    ? await supabase.from('admin_issues').select(ISSUE_SELECT).eq('id', id).eq('source', 'user_feedback').single()
+    : result;
+  const row = data as unknown as FeedbackIssue;
+  if (error || !row || row.created_by !== input.createdBy || row.title !== input.title.trim() ||
+      row.description !== input.description.trim() || JSON.stringify(row.images) !== JSON.stringify(input.images)) throw new Error('提交反馈失败，请核对已有记录。');
   return {
     ...(data as unknown as Omit<FeedbackIssue, 'last_read_at' | 'has_unread_admin_activity'>),
     last_read_at: null,
@@ -150,11 +159,14 @@ export async function addFeedbackComment(
   content: string,
   images: string[],
   createdBy: string,
+  draft?: Submission,
 ): Promise<FeedbackComment> {
   assertFeedbackWritable();
-  const { data, error } = await supabase
+  const id = await feedbackRowId(draft);
+  const result = await supabase
     .from('admin_issue_comments')
     .insert({
+      ...(id && { id }),
       issue_id: issueId,
       content: content.trim(),
       images,
@@ -166,12 +178,18 @@ export async function addFeedbackComment(
     .select('id,issue_id,content,images,created_by,is_admin,created_at,kind,metadata')
     .single();
 
-  if (error) throw new Error(`补充反馈失败：${error.message}`);
+  const { data, error } = id && result.error?.code === '23505'
+    ? await supabase.from('admin_issue_comments').select('id,issue_id,content,images,created_by,is_admin,created_at,kind,metadata')
+      .eq('id', id).eq('issue_id', issueId).single()
+    : result;
+  if (error || !data || data.content !== content.trim() || data.created_by !== createdBy ||
+      JSON.stringify(data.images) !== JSON.stringify(images)) throw new Error('未能确认补充内容，请核对反馈记录。');
   return data as FeedbackComment;
 }
 
-export async function reopenFeedback(issueId: string, message: string): Promise<void> {
+export async function reopenFeedback(issueId: string, message: string, draft?: Submission): Promise<void> {
   assertFeedbackWritable();
+  if (draft) return submitFeedbackTransition(draft, issueId, message, [], null, true);
   const { error } = await supabase.rpc('feedback_reopen', {
     p_issue_id: issueId,
     p_message: message.trim(),
@@ -226,7 +244,7 @@ async function compressImage(file: File, maxDim = 1600, quality = 0.8): Promise<
   });
 }
 
-export async function uploadFeedbackImage(file: File, userId: string): Promise<string> {
+export async function uploadFeedbackImage(file: File, userId: string, slot?: string): Promise<string> {
   assertFeedbackWritable();
   if (!file.type.startsWith('image/')) throw new Error('仅支持上传图片');
   if (file.size > 8 * 1024 * 1024) throw new Error('单张图片不能超过 8MB');
@@ -234,13 +252,6 @@ export async function uploadFeedbackImage(file: File, userId: string): Promise<s
   const compressed = await compressImage(file);
   assertFeedbackWritable();
   const ext = compressed.type === 'image/jpeg' ? 'jpg' : (file.name.split('.').pop() || 'png');
-  const path = `feedback/${userId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-  const { error } = await supabase.storage.from('issue-images').upload(path, compressed, {
-    cacheControl: '3600',
-    upsert: false,
-  });
-  if (error) throw new Error(`图片上传失败：${error.message}`);
-
-  const { data } = supabase.storage.from('issue-images').getPublicUrl(path);
-  return data.publicUrl;
+  const path = `feedback/${userId}/${slot ?? crypto.randomUUID()}.${ext}`;
+  return putFeedbackImage(path, compressed, userId, !!slot);
 }

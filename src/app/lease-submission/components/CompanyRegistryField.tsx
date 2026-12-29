@@ -12,15 +12,25 @@ type Lookup = { term: string; result: CompanyRegistrySearch | null };
 type External = { term: string; candidates?: CompanyCandidate[]; keywords?: string[]; message?: string };
 type Pending = 'official' | 'brand' | 'save';
 
-export function CompanyRegistryField({ control, enabled }: { control: Control<LeaseTransactionFormData>; enabled: boolean }) {
+// Only display names and the search context survive a restart. Provider grants,
+// identifiers and pending confirmation requests must always be obtained afresh.
+export type RegistryMatchDraft = {
+  query: string; term: string; names: string[]; keywords: string[]; highlighted: number;
+  brandSelection?: { brand: string; keyword: string };
+};
+export function CompanyRegistryField({ control, enabled, initial, onMatch }: {
+  control: Control<LeaseTransactionFormData>; enabled: boolean;
+  initial?: RegistryMatchDraft | null;
+  onMatch?: (value: RegistryMatchDraft | null) => void;
+}) {
   const { field, fieldState: { error } } = useController({ name: 'suspected_company_fullname', control });
   const [open, setOpen] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [highlighted, setHighlighted] = useState(-1);
+  const [highlighted, setHighlighted] = useState(initial?.highlighted ?? -1);
   const [lookup, setLookup] = useState<Lookup>();
   const [external, setExternal] = useState<External>();
   const [pending, setPending] = useState<Pending>();
-  const [brandSelection, setBrandSelection] = useState<{ brand: string; keyword: string }>();
+  const [brandSelection, setBrandSelection] = useState<{ brand: string; keyword: string } | undefined>(initial?.brandSelection);
   const requestRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
@@ -32,6 +42,15 @@ export function CompanyRegistryField({ control, enabled }: { control: Control<Le
   const found = searching && lookup?.term === term ? lookup.result : undefined;
   const localOptions = found?.candidates ?? [];
   const supplemental = searching && external?.term === term ? external : undefined;
+  useEffect(() => {
+    if (!searching) return;
+    const names = [...new Set([...(found?.candidates ?? []), ...(supplemental?.candidates ?? [])]
+      .map(candidate => candidate.canonicalName))].slice(0, 30);
+    onMatch?.({ query: name, term, highlighted, brandSelection,
+      names: names.length ? names : (initial?.term === term ? initial.names : []),
+      keywords: supplemental?.keywords ?? (initial?.term === term ? initial.keywords : []),
+    });
+  }, [name, term, highlighted, brandSelection, searching, found, supplemental, initial, onMatch]);
   const active = highlighted < localOptions.length ? highlighted : -1;
 
   useEffect(() => {
@@ -62,6 +81,7 @@ export function CompanyRegistryField({ control, enabled }: { control: Control<Le
 
   function fill(canonicalName: string) {
     inputRef.current?.focus();
+    onMatch?.(null);
     field.onChange(canonicalName);
     setBrandSelection(undefined);
     setOpen(false);
@@ -127,6 +147,7 @@ export function CompanyRegistryField({ control, enabled }: { control: Control<Le
         className="min-h-11 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none hover:border-slate-400 focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-brand)]/20 sm:min-h-9 sm:text-sm"
         onFocus={() => setOpen(true)}
         onChange={(event) => {
+          onMatch?.(null);
           clearActions();
           setBrandSelection(undefined);
           field.onChange(event);
@@ -157,6 +178,10 @@ export function CompanyRegistryField({ control, enabled }: { control: Control<Le
         }}
       />
       {error && <p id={listId + '-error'} role="alert" className="mt-1 text-sm text-rose-700">{error.message}</p>}
+      {initial?.query === name && !searching && (initial.names.length > 0 || initial.keywords.length > 0) &&
+        <details className="mt-1 break-words text-sm"><summary>上次匹配结果（重新查询后可选用）</summary>
+          <p>{[...initial.names, ...initial.keywords].join('、')}</p>
+        </details>}
       {searching && (
         <div className="absolute left-0 top-full z-20 mt-1 max-h-64 w-full min-w-0 overflow-y-auto overscroll-contain rounded-lg border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] p-1.5 text-sm text-slate-900 shadow-md">
           {keyword && <p className="break-words px-2 py-1.5 font-medium">查找 {keyword}</p>}

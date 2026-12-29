@@ -186,3 +186,44 @@ it('记录已核验账号被拒绝删除团队范例，保留原有权限结果'
     user_id: owner, auth_session_id: sessionId, module: 'ppt-studio', target_name: '团队范例',
     details: expect.objectContaining({ outcome: 'denied' }) }));
 });
+
+it('旧团队草稿在换人或换团队后不会收藏到新团队', async () => {
+  const message = request('POST', { id, slide: draft });
+  message.headers.set('x-pitch-draft-owner', randomUUID());
+  message.headers.set('x-pitch-draft-org', 'earlier');
+  expect((await POST(message.clone())).status).toBe(403);
+  expect(mocks.service.rpc).not.toHaveBeenCalled();
+  message.headers.set('x-pitch-draft-owner', owner);
+  mocks.service.rpc.mockReturnValue(chain('other'));
+  expect((await POST(message)).status).toBe(403);
+  expect(mocks.service.rpc.mock.calls.map(([name]) => name)).toEqual(['pitch_v2_draft_scope']);
+});
+
+it.each(['GET', 'POST', 'DELETE'])('区分 %s 的组织冲突、权限拒绝和暂时无法复核范围，始终不跨账号读写', async method => {
+  const run = () => {
+    const req = request(method, method === 'POST' ? { id, slide: draft } : undefined, '?id=' + id);
+    req.headers.set('x-pitch-draft-owner', owner);
+    req.headers.set('x-pitch-draft-org', 'colliers-china');
+    return (method === 'POST' ? POST : method === 'DELETE' ? DELETE : GET)(req);
+  };
+  mocks.service.rpc.mockReturnValueOnce(chain('different-org'))
+    .mockReturnValueOnce(chain(null, { code: '42501' }))
+    .mockReturnValueOnce(chain(null, { code: 'offline' }));
+  for (const status of [403, 403, 503]) expect((await run()).status).toBe(status);
+  vi.useFakeTimers();
+  try {
+    const abort = vi.fn<(signal: AbortSignal) => Promise<never>>(() => new Promise<never>(() => {}));
+    mocks.service.rpc.mockReturnValueOnce({abortSignal: abort});
+    const result = run();
+    const settled = vi.fn();
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    expect((await result).status).toBe(503);
+    expect(abort.mock.calls[0][0].aborted).toBe(true);
+    expect(mocks.service.rpc.mock.calls.map(([name]) => name)).toEqual(Array(4).fill('pitch_v2_draft_scope'));
+    expect(mocks.user.from).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

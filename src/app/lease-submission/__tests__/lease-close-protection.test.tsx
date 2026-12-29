@@ -1,9 +1,11 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), submit: vi.fn(), restore: vi.fn(), remove: vi.fn(), update: vi.fn(), duplicate: vi.fn(), companySearch: vi.fn(), companyDeals: vi.fn(), companyAssessment: vi.fn() }));
+const brokers = vi.hoisted(() => vi.fn<() => Promise<{ user_id: string; name: string }[]>>(async () => []));
 const buildings = [
   { id: 'test-building', name: 'Synthetic Tower', submarket: 'CBD', district: '朝阳区', grade: 'A' },
   { id: 'second-building', name: 'Remote Plaza', submarket: '金融街', district: '西城区', grade: 'A' },
@@ -11,14 +13,11 @@ const buildings = [
 vi.mock('@/src/services/Auth',()=>({getSessionFast:async()=>null}));
 vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, isLoading: false }) }));
 vi.mock('@/src/services/leaseTransactionDraftService', async importOriginal => ({ ...await importOriginal<typeof import('@/src/services/leaseTransactionDraftService')>(), getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: state.remove }));
-vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
+vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: brokers, checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
-vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => {
-  const rows = [{ industry_level1: '专业服务', sub_industry: '咨询', sort_order: 1, is_active: true, aliases: ['顾问服务'] }];
-  const query = { select: () => query, eq: () => query, order: () => query, range: () => query,
-    then: (resolve: (value: unknown) => void) => Promise.resolve({ data: rows, count: rows.length, error: null }).then(resolve) };
-  return query;
-} } }));
+const transport = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), admin: vi.fn(), getSession: vi.fn() }));
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: transport.from, rpc:transport.rpc, auth:{getSession:transport.getSession} } }));
+vi.mock('@/src/services/adminSubmission', () => ({ adminSubmission:transport.admin }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({
   searchLeaseCompanies: (...args: unknown[]) => state.companySearch(...args),
   readRecentCompanyDeals: (...args: unknown[]) => state.companyDeals(...args),
@@ -374,7 +373,13 @@ describe('lease close protection', () => {
   });
 });
 
-const record: LeaseTransaction = { id: 'synthetic-record', company: 'Saved company', new_building: 'Synthetic Tower', floor_info: 'A', floor: '8', area_sqm: 100, face_rent: 300, effective_rent: 200, transaction_year: new Date().getFullYear(), transaction_quarter: `Q${Math.ceil((new Date().getMonth() + 1) / 3)}`, demand_type: '新租', enterprise_type: '民企', industry: '专业服务', sub_industry: '咨询', building_grade: 'A', sub_market: 'CBD', district: '朝阳区', submitter_id: 'synthetic-user', submitter_name: 'Synthetic' };
+const record: LeaseTransaction = {
+  family_id:'family', version_no:1, record_status:'active', updated_at:'2026-12-15T10:00:00Z',
+  id: '1213f3f4-d4b3-4c17-bb84-6c0ad314a36a', company: 'Saved company', new_building: 'Synthetic Tower', floor_info: 'A', floor: '8', area_sqm: 100, face_rent: 300, effective_rent: 200, transaction_year: new Date().getFullYear(), transaction_quarter: `Q${Math.ceil((new Date().getMonth() + 1) / 3)}`, demand_type: '新租', enterprise_type: '民企', industry: '专业服务', sub_industry: '咨询', building_grade: 'A', sub_market: 'CBD', district: '朝阳区', submitter_id: 'synthetic-user', submitter_name: 'Synthetic' };
+
+function revisedRecord(original: LeaseTransaction, patch: Partial<LeaseTransaction>) {
+  return { ...original, ...patch, id:'revised', supersedes_id:original.id, version_no:2, updated_at:'2026-12-19T10:00:00Z' };
+}
 
 describe('existing record close protection', () => {
   it('protects unsaved edits without offering a draft action for formal records', async () => {
@@ -409,7 +414,7 @@ describe('existing record close protection', () => {
 
 describe('existing lease edit payload', () => {
   async function saveRemarks(initialData: LeaseTransaction) {
-    state.update.mockResolvedValue({ success: true, data: { ...initialData, remarks: 'Updated note' } });
+    state.update.mockImplementationOnce((_id, patch) => ({ success:true, data:revisedRecord(initialData, patch) }));
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: 'Updated note' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
     const confirmation = await screen.findByRole('dialog', { name: '确认保存修改？' });
@@ -477,7 +482,7 @@ describe('existing lease edit payload', () => {
 describe('duplicate confirmation preserves validated values', () => {
   it('shows an unavailable duplicate check and still saves the reviewed edit', async () => {
     state.duplicate.mockResolvedValueOnce({ hasDuplicate: false, duplicates: [], unavailable: true });
-    state.update.mockResolvedValueOnce({ success: true, data: { ...record, company: 'Reviewed company' } });
+    state.update.mockImplementationOnce((_id, patch) => ({ success:true, data:revisedRecord(record, patch) }));
     render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()}
       userId="synthetic-user" userName="Synthetic" mode="edit" initialData={record} />);
     fireEvent.change(company(), { target: { value: 'Reviewed company' } });
@@ -668,6 +673,78 @@ describe('新增成交的企业联想与近期成交', () => {
   });
 });
 
+async function enterNewLease(name: string) {
+  fireEvent.change(company(), { target: { value: name } });
+  const choose = (input: HTMLElement, value: string) => {
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole('option', { name: value }));
+  };
+  choose(screen.getByRole('combobox', { name: /企业类型/ }), '民企');
+  choose(screen.getByRole('combobox', { name: /需求类型/ }), '新租');
+  choose(screen.getByPlaceholderText('搜索楼宇名称…'), 'Synthetic Tower');
+  for (const [field, value] of Object.entries({ floor_info: 'A', floor: '8', area_sqm: '100', face_rent: '300',
+    effective_rent: '200', lease_start_month: '2027-01' })) {
+    fireEvent.change(document.getElementById(field)!, { target: { value } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+}
+
+it.each(['legacy', 'unavailable-cloud'] as const)('连续新增成交 %s 必须更换回执编号，不等待失效的草稿保存', async variant => {
+  const ws = variant === 'legacy' ? undefined : formHarness();
+  try {
+    if (ws) {
+      ws.request.mockImplementation(() => new Promise(() => {}));
+      vi.stubGlobal('indexedDB', undefined);
+    }
+    const owner = ws?.owner ?? 'synthetic-user';
+    const refresh = vi.fn(() => { throw new Error('页面刷新失败'); });
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={refresh} userId={owner} userName="Synthetic" />);
+    if (!ws) await ready();
+    for (const name of ['第一笔租赁', '第二笔租赁']) {
+      state.submit.mockResolvedValueOnce({ success: true, data: { ...record, id: crypto.randomUUID(), company: name } });
+      await enterNewLease(name);
+      expect(await screen.findByRole('heading', { name: '成交已提交' }, { timeout: 3500 })).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '继续新增' }));
+      await waitFor(() => expect(company()).toHaveValue(''));
+    }
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(state.submit).toHaveBeenCalledTimes(2);
+    const intents = state.submit.mock.calls.map(([, revision, fallback]) => revision ?? fallback);
+    for (const intent of intents) expect(intent).toMatchObject({ owner_id: owner, draft_id: expect.stringMatching(/^new:/) });
+    expect(intents[0].draft_id).not.toBe(intents[1].draft_id);
+    expect(state.restore).toHaveBeenCalledTimes(1);
+  } finally { cleanup(); ws?.restore(); }
+}, 12000);
+
+it.each(['duplicate', 'receipt'] as const)('切换账号后晚到的 %s 不得发起写入、清除旧副本或通知新用户', async stage => {
+  const check = Promise.withResolvers<{hasDuplicate: boolean; duplicates: never[]}>();
+  const submit = Promise.withResolvers<{success: boolean; data: LeaseTransaction}>();
+  const refreshed = vi.fn();
+  if (stage === 'duplicate') state.duplicate.mockReturnValueOnce(check.promise);
+  else state.submit.mockReturnValueOnce(submit.promise);
+  const form = (userId: string) => <LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={refreshed} userId={userId} userName="Synthetic" />;
+  const view = render(form('synthetic-user'));
+  await ready();
+  await enterNewLease('原账号租赁');
+  await waitFor(() => expect(stage === 'duplicate' ? state.duplicate : state.submit).toHaveBeenCalledOnce());
+  const key = 'lease-transaction:recovery:synthetic-user';
+  const retained = sessionStorage.getItem(key);
+  expect(retained).toContain('原账号租赁');
+  view.rerender(form('second-user'));
+  await ready();
+  fireEvent.change(company(), { target: { value: '当前输入' } });
+  await act(async () => {
+    check.resolve({ hasDuplicate: false, duplicates: [] });
+    submit.resolve({ success: true, data: record });
+  });
+  expect(state.submit).toHaveBeenCalledTimes(stage === 'duplicate' ? 0 : 1);
+  expect(state.remove).not.toHaveBeenCalled();
+  expect(refreshed).not.toHaveBeenCalled();
+  expect(company()).toHaveValue('当前输入');
+  expect(sessionStorage.getItem(key)).toBe(retained);
+});
+
 it('starts a clean transaction after submitting daily rents and an unknown floor', async () => {
   const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
   state.restore.mockResolvedValueOnce({ updatedAt: '2026-10-25', draft: {
@@ -691,6 +768,8 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
   fireEvent.change(document.getElementById('lease_start_month')!, {target: {value: '2027-01'}});
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
   expect(await screen.findByText('正在检查重复记录')).toBeVisible();
+  expect(company()).toBeDisabled();
+  expect(document.getElementById('remarks')).toBeDisabled();
   expect(screen.queryByText('正在保存云端草稿')).toBeNull();
   await act(async () => check.resolve({hasDuplicate:false, duplicates:[]}));
   expect(await screen.findByText('正在提交…')).toBeVisible();
@@ -856,4 +935,149 @@ it('requires confirmation after editing an uncertain daily price and honours the
   expect(document.getElementById('face_rent')).toHaveValue(8.6);
   expect(document.getElementById('face_rent')?.closest('div')?.textContent).toContain('天');
   expect(state.submit).not.toHaveBeenCalled();
+});
+
+describe('独立成交草稿', () => {
+  let workspace: ReturnType<typeof formHarness>;
+  beforeEach(() => { workspace = formHarness(); });
+  afterEach(() => workspace.restore());
+
+  const open = (initialData?: LeaseTransaction) => render(<LeaseTransactionForm isOpen
+    onClose={state.close} onSubmitSuccess={() => {}} userId={workspace.owner} userName="示例"
+    mode={initialData ? 'edit' : 'create'} initialData={initialData} />);
+  const saved = async () => screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+
+  describe.each(['editor', 'admin'])('%s 编辑成交并处理草稿', role => {
+    it.each(['旧记录', '起租月不符', '完全匹配'])('%s', async scenario => {
+      const original = { ...record, submitter_id:role === 'admin' ? 'other' : workspace.owner,
+        lease_start_month:'2027-01-01', is_lease_start_unknown:false };
+      const { updateTransaction } = await vi.importActual<typeof import('@/src/services/leaseTransactionSubmitService')>(
+        '@/src/services/leaseTransactionSubmitService');
+      state.update.mockImplementationOnce(updateTransaction);
+      transport.getSession.mockResolvedValueOnce({data:{session:{user:{id:workspace.owner}}}});
+      const query = (data:unknown) => ({select:()=>({eq:()=>({single:async()=>({data,error:null})})})});
+      const building = {eq:()=>building, limit:()=>building, maybeSingle:async()=>({data:null})};
+      transport.from.mockImplementation((table:string) => table === 'buildings'
+        ? {select:()=>({ilike:()=>building})} : query(table === 'user_roles' ? {role} : original));
+      const reply = (patch:Partial<LeaseTransaction>) => scenario === '旧记录' ? original : {
+        ...revisedRecord(original, patch),
+        ...(scenario === '起租月不符' && {lease_start_month:original.lease_start_month}),
+      };
+      transport.admin.mockImplementation((_path, request) => reply(request.p_patch));
+      transport.rpc.mockImplementation((_name, request) => ({data:reply(request.p_patch),error:null}));
+      const success = vi.fn();
+      render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={success}
+        userId={workspace.owner} userName="示例" mode="edit" initialData={original} />);
+      await waitFor(() => expect(company()).toHaveValue(original.company));
+      const month = document.getElementById('lease_start_month')!;
+      fireEvent.change(month, {target:{value:'2027-02'}});
+      await saved();
+      fireEvent.click(screen.getByRole('button', {name:'更新记录'}));
+      fireEvent.click(await screen.findByRole('button', {name:'保存修改'}));
+      await waitFor(() => expect(role === 'admin' ? transport.admin : transport.rpc).toHaveBeenCalledOnce());
+      if (scenario === '完全匹配') {
+        expect(await screen.findByRole('heading', {name:'修改已保存'})).toBeVisible();
+        expect(success).toHaveBeenCalledOnce();
+        await waitFor(() => expect(workspace.first().status).toBe('archived'));
+      } else {
+        expect(await screen.findByText(/未能确认本次修改/)).toBeVisible();
+        expect(month).toHaveValue('2027-02');
+        expect(screen.getByRole('button', {name:'重试'})).toBeEnabled();
+        expect(success).not.toHaveBeenCalled();
+        expect(workspace.actions.some(({action}) => action === 'archive')).toBe(false);
+        expect(workspace.first()).toMatchObject({status:'active',data:{form:{values:{lease_start_month:'2027-02'}}}});
+      }
+    });
+  });
+
+  it('恢复代报后等人员编号和姓名匹配才允许提交，不回退成操作者姓名', async () => {
+    const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
+    const list = Promise.withResolvers<{ user_id: string; name: string }[]>();
+    brokers.mockReturnValueOnce(list.promise);
+    state.restore.mockResolvedValueOnce({ updatedAt: '2026-12-16', draft: {
+      version: 1, values: mapLeaseRecordToFormDefaults({...record, is_lease_start_unknown:true}),
+      ui: {
+        faceRentUnit: 'monthly', effectiveRentUnit: 'monthly', floorUnknown: false, floorInfoUnknown: false,
+        oldAddressUnknown: false, oldSubmarketUnknown: false, oldDistrictUnknown: false, oldGradeUnknown: false,
+        isCustomSubIndustry: false, customSubIndustryText: '', isOnBehalf: true, behalfUserId: 'recipient',
+        manualBuilding: false, manualOldBuilding: false, buildingLocked: true, oldBuildingLocked: false,
+      },
+    } });
+    state.submit.mockResolvedValueOnce({success:true,data:record});
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '载入旧版草稿' }));
+    await saved();
+    fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+    expect(await screen.findByText(/尚未核实被代报人/)).toBeInTheDocument();
+    expect(state.submit).not.toHaveBeenCalled();
+    expect(state.duplicate).not.toHaveBeenCalled();
+    await act(async () => list.resolve([{ user_id: 'recipient', name: '被代报人乙' }]));
+    fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+    await waitFor(() => expect(state.submit).toHaveBeenCalledWith(
+      expect.objectContaining({ lease_start_month:null, is_lease_start_unknown:true, submitter_id: 'recipient', submitter_name: '被代报人乙' }),
+      expect.objectContaining({ id: workspace.first().id, owner_id: workspace.owner, draft_id: workspace.first().draft_id }),
+    ));
+    expect(await screen.findByRole('heading', { name: '成交已提交' })).toBeInTheDocument();
+    expect(state.remove).not.toHaveBeenCalled();
+  });
+
+  it('两笔新建独立保存，旧版单份只能主动载入，不会被清理或覆盖', async () => {
+    const { mapLeaseRecordToFormDefaults } = await import('../leaseEntryModel');
+    state.restore.mockResolvedValueOnce({ updatedAt: '2026-12-16', draft: {
+      version: 1, values: mapLeaseRecordToFormDefaults({ ...record, company: '较早的记录' }),
+      ui: {
+        faceRentUnit: 'monthly', effectiveRentUnit: 'monthly', floorUnknown: false, floorInfoUnknown: false,
+        oldAddressUnknown: false, oldSubmarketUnknown: false, oldDistrictUnknown: false, oldGradeUnknown: false,
+        isCustomSubIndustry: false, customSubIndustryText: '', isOnBehalf: false, behalfUserId: '',
+        manualBuilding: false, manualOldBuilding: false, buildingLocked: true, oldBuildingLocked: false,
+      },
+    } });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '载入旧版草稿' }));
+    expect(company()).toHaveValue('较早的记录');
+    await saved();
+    fireEvent.click(screen.getByRole('button', { name: '另开一笔' }));
+    await waitFor(() => expect(company()).toHaveValue(''));
+    fireEvent.change(company(), { target: { value: '另一笔租赁' } });
+    await saved();
+    expect(workspace.saved()).toHaveLength(2);
+    expect(workspace.saved().map(doc => doc.draft_id)).toEqual([expect.stringMatching(/^new:/), expect.stringMatching(/^new:/)]);
+    expect(workspace.saved()[0].draft_id).not.toBe(workspace.saved()[1].draft_id);
+    expect(workspace.saved().map(doc => doc.data.form)).toMatchObject([
+      { values: { company: '较早的记录' } }, { values: { company: '另一笔租赁' } },
+    ]);
+    expect(state.save).not.toHaveBeenCalled();
+    expect(state.remove).not.toHaveBeenCalled();
+    expect(state.submit).not.toHaveBeenCalled();
+  });
+
+  it('编辑自动保存工商查询、原始粘贴和基准，恢复时只覆盖改过的字段并拦截过期提交', async () => {
+    const original = { ...record, id: 'deal-a', updated_at: '2026-12-18T12:00:00Z' };
+    const first = open(original);
+    await waitFor(() => expect(company()).toHaveValue(original.company));
+    fireEvent.change(company(), { target: { value: '编辑待核对企业' } });
+    const registry = screen.getByLabelText('疑似企业全称');
+    fireEvent.change(registry, { target: { value: '测试样本企业' } });
+    fireEvent.click(screen.getByText('AI 成交识别'));
+    const paste = '企业名称及面积待核对，约 1500 平。';
+    fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: paste } });
+    await saved();
+    expect(workspace.first()).toMatchObject({
+      module: 'lease-submission', draft_id: 'edit:deal-a', status: 'active',
+      data: { form: { values: { company: '编辑待核对企业' }, registry: { query: '测试样本企业' }, pasteText: paste,
+        basis: { company: original.company }, updatedAt: original.updated_at } },
+    });
+    first.unmount();
+    open({ ...original, remarks: '另一位同事补充的正式备注', updated_at: '2026-12-20T12:00:00Z' });
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(company()).toHaveValue('编辑待核对企业');
+    expect(screen.getByDisplayValue('另一位同事补充的正式备注')).toBeInTheDocument();
+    expect(screen.getByLabelText('疑似企业全称')).toHaveValue('测试样本企业');
+    expect(screen.getByDisplayValue(paste)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '更新记录' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '按最新版本继续核对' }));
+    expect(screen.getByRole('button', { name: '更新记录' })).toBeEnabled();
+    expect(state.update).not.toHaveBeenCalled();
+    expect(state.submit).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientShareMenu } from '../ClientShareMenu';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { pitchHeaders } from '../client';
 
 vi.mock('../client', () => ({ pitchHeaders: vi.fn() }));
@@ -189,6 +191,8 @@ it('确认的链接到期后用同样条件重签也会换请求 ID', async () =
     vi.mocked(Date.now).mockReturnValue(now + 61_000);
     act(() => window.dispatchEvent(new Event('focus')));
     const publishAgain = await screen.findByRole('button', { name: publish });
+    expect(publishAgain).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /获准对客分享/ }));
     fireEvent.click(publishAgain);
     await waitFor(() => expect(copied).toHaveBeenCalledTimes(2));
     const posts = fetch.mock.calls.filter(([, options]) => options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)));
@@ -223,4 +227,45 @@ it('快捷核验使用已审核版本，同时允许改选对客项目', async (
   expect(await screen.findByText(/分享项目第 7 版/)).toBeVisible();
   expect(screen.getByRole('button', { name: publish })).toBeDisabled();
   expect(copied).not.toHaveBeenCalled();
+});
+
+it('恢复选项不会恢复访问密码或最终批准，点击弹层不会关闭分享菜单或新建链接', async () => {
+  const workspace = formHarness();
+  try {
+    const requests = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', requests);
+    workspace.seed(formDraft('pitchShare', sourceProject.projectId, sourceProject.revision),
+      { days: 1, allowPdf: true, allowTourBooking: true, approved: true, password: 'ignore-this' });
+    render(<ClientShareMenu sourceProject={sourceProject} />);
+    const heading = screen.getByText('分享链接', { selector: 'summary' });
+    fireEvent.click(heading);
+    const resume = await screen.findByRole('button', { name: '继续编辑' });
+    fireEvent.pointerDown(resume);
+    fireEvent.click(resume);
+    await waitFor(() => expect(screen.getByLabelText('有效期')).toHaveValue('1'));
+    expect(heading.closest('details')).toHaveAttribute('open');
+    expect(screen.getByLabelText('访问密码')).toHaveValue('');
+    expect(screen.getByLabelText('允许客户下载 PDF')).toBeChecked();
+    expect(screen.getByLabelText('允许客户在封底预约带看')).toBeChecked();
+    expect(screen.getByLabelText(/获准对客分享/)).not.toBeChecked();
+    expect(screen.getByRole('button', { name: publish })).toBeDisabled();
+    expect(requests.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('分享配置上云只含有效期、下载和预约设置', async () => {
+  const workspace = formHarness();
+  try {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+    render(<ClientShareMenu sourceProject={sourceProject} />);
+    fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+    await waitFor(() => expect(workspace.actions.some(item => item.action === 'get')).toBe(true));
+    fireEvent.change(screen.getByLabelText('有效期'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('访问密码'), { target: { value: 'sample-input-only' } });
+    fireEvent.click(screen.getByLabelText(/获准对客分享/));
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4500 });
+    expect(workspace.first().data).toEqual({ form: { days: 1, allowPdf: false, allowTourBooking: false } });
+    expect(JSON.stringify(workspace.actions)).not.toContain('sample-input-only');
+    expect(JSON.stringify(workspace.actions)).not.toContain('approved');
+  } finally { cleanup(); workspace.restore(); }
 });

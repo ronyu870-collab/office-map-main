@@ -102,7 +102,8 @@ export async function resolveEffectiveRequestIdentity(
   // Only a real admin session may project another user's authorization context.
   // If a stale or forged header appears on any non-admin session, fail closed.
   const sid = request.headers.get(IMPERSONATION_SESSION_HEADER);
-  if (callerRole !== 'admin' || !sid || !targetUserId || targetUserId.toLowerCase() === caller.id.toLowerCase()) {
+  if (callerRole !== 'admin' || !sid || !targetUserId || !/^[A-Za-z0-9_-]{1,100}$/.test(targetUserId)
+    || targetUserId.toLowerCase() === caller.id.toLowerCase()) {
     return {
       response: NextResponse.json(
         { error: '用户模拟状态无效，请退出模拟后重试' },

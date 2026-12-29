@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RestoreVersionDialog } from './RestoreVersionDialog';
@@ -163,6 +165,34 @@ describe('RestoreVersionDialog', () => {
   });
 });
 
+it('只看历史不读草稿。手动找回未提交的目标和原因后，较新的正式版本阻止误恢复', async () => {
+  const ws = formHarness();
+  const period = { year: 2026, quarter: 3 };
+  const row = { building_id: mocks.project.id, record_year: 2026, record_quarter: 3,
+    total_area: 12000, vacant_area: 1200, vacancy_rate: 10, actual_operator_name: '原顾问' };
+  mocks.versions = [
+    { ...row, id: 'newest', created_at: '2026-10-12T02:00:00Z', owner: '现业主' },
+    { ...row, id: 'prior', created_at: '2026-10-10T02:00:00Z', owner: '上次业主' },
+    { ...row, id: 'target', created_at: '2026-10-09T02:00:00Z', owner: '历史业主' },
+  ];
+  try {
+    ws.seed(formDraft('quarterlyRestore', 2026, 3, 'stock', mocks.project.id),
+      { reason: '保留当时的业主资料', target: 'target', latest: 'prior' });
+    const view = render(<RestoreVersionDialog open onClose={vi.fn()} kind="stock" entityId={mocks.project.id}
+      projectName={mocks.project.name} period={period} isOpenPeriod actorId={ws.owner} onRestored={vi.fn()} />);
+    const resume = await screen.findByRole('button', { name: '找回未提交的恢复原因' });
+    expect(ws.actions).toEqual([]);
+    fireEvent.click(resume);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText(/恢复说明/)).toHaveValue('保留当时的业主资料');
+    expect(screen.getByText('历史业主')).toBeVisible();
+    expect(screen.getByText(/最新提交已变化/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '确认恢复此版本' })).toBeDisabled();
+    expect(mocks.adminSubmission).not.toHaveBeenCalled();
+    view.unmount();
+  } finally { ws.restore(); }
+});
+
 function historicalRow(id: string, owner: string): MetricRow {
   return {
     id,
@@ -249,9 +279,10 @@ it('retains the pending restore explanation across parent renders and ignores an
   fireEvent.click(screen.getByRole('button', { name: '确认恢复此版本' }));
   expect(reason).toBeDisabled();
   expect(screen.getByRole('checkbox')).toBeDisabled();
+  await waitFor(() => expect(mocks.adminSubmission).toHaveBeenCalledOnce());
   rerender(<RestoreVersionDialog {...props} initialTargetRow={null} />);
   expect(await screen.findByText('当前生效')).toBeVisible();
-  resolve({ regular_count: 1, future_count: 0 });
+  resolve({ regular_count: 1, future_count: 0, submitted_at: '2026-10-10T03:00:00Z' });
   await waitFor(() => expect(screen.getByText('当前生效')).toBeVisible());
   expect(onClose).not.toHaveBeenCalled();
 });
@@ -262,7 +293,7 @@ it('shows and locks a separate brochure value before synchronizing a historical 
   const brochure = { master_version:'11111111-1111-4111-8111-111111111116', id: '44444444-4444-4444-8444-444444444444', property_management: '最新楼书物业公司' };
   mocks.versions = [historicalRow('last', '最新填报业主'), target];
   mocks.brochure.mockResolvedValue({ data: brochure, error: null });
-  mocks.adminSubmission.mockResolvedValue({ regular_count: 1, future_count: 0 });
+  mocks.adminSubmission.mockResolvedValue({ regular_count: 1, future_count: 0, submitted_at: '2026-10-10T03:00:00Z' });
   const onClose = vi.fn();
   render(<RestoreVersionDialog open onClose={onClose} kind="stock" entityId={mocks.project.id}
     projectName={mocks.project.name} period={{ year: 2026, quarter: 3 }} isOpenPeriod initialTargetRow={target} />);
@@ -283,7 +314,7 @@ it('allows an isolated restore when the linked brochure could not be checked', a
   const target = { ...historicalRow('first', '历史业主'), property_management: '历史物业' };
   mocks.versions = [historicalRow('last', '最新填报业主'), target];
   mocks.brochure.mockResolvedValue({ data: null, error: { message: '暂时无法核对' } });
-  mocks.adminSubmission.mockResolvedValue({ regular_count: 1, future_count: 0 });
+  mocks.adminSubmission.mockResolvedValue({ regular_count: 1, future_count: 0, submitted_at: '2026-10-10T03:00:00Z' });
   const onClose = vi.fn();
   render(<RestoreVersionDialog open onClose={onClose} kind="stock" entityId={mocks.project.id}
     projectName={mocks.project.name} period={{ year: 2026, quarter: 3 }} isOpenPeriod initialTargetRow={target} />);

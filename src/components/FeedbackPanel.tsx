@@ -1,11 +1,16 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useFileFormDraft } from '@/src/hooks/useFileFormDraft';
+import { ImagePicker } from '@/src/components/FeedbackImagePicker';
 import * as React from 'react';
+import Image from 'next/image';
 import { Button, IconButton } from './ui';
 import {
   ArrowRight,
   ChevronLeft,
-  ImagePlus,
   MessageSquareMore,
   RefreshCw,
   RotateCcw,
@@ -87,7 +92,6 @@ const STATUS_CLASS: Record<FeedbackStatus, string> = {
   duplicate: 'bg-violet-50 text-violet-700 ring-violet-100',
 };
 
-const MAX_IMAGES = 3;
 const BEIJING_TIME_ZONE = 'Asia/Shanghai';
 
 function formatTime(value: string | null) {
@@ -110,110 +114,6 @@ function StatusBadge({ status }: { status: FeedbackStatus }) {
   );
 }
 
-function LocalImagePreview({ file, onRemove, disabled }: { file: File; onRemove: () => void; disabled: boolean }) {
-  const [url, setUrl] = React.useState('');
-
-  React.useEffect(() => {
-    const nextUrl = URL.createObjectURL(file);
-    setUrl(nextUrl);
-    return () => URL.revokeObjectURL(nextUrl);
-  }, [file]);
-
-  return (
-    <div className="group relative h-16 w-16 overflow-hidden rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)]">
-      {url ? <img src={url} alt={file.name} className="h-full w-full object-cover" /> : null}
-      <button
-        type="button"
-        onClick={onRemove}
-        disabled={disabled}
-        className="absolute right-1 top-1 flex h-8 w-8 max-sm:min-h-11 max-sm:min-w-11 items-center justify-center rounded-[var(--cd-radius-sm)] bg-black/65 text-white disabled:opacity-40"
-        aria-label={`移除 ${file.name}`}
-      >
-        <X size={11} />
-      </button>
-    </div>
-  );
-}
-
-function ImagePicker({ files, onChange, disabled, compact = false }: { files: File[]; onChange: (files: File[]) => void; disabled: boolean; compact?: boolean }) {
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const [error, setError] = React.useState('');
-  const [dragging, setDragging] = React.useState(false);
-
-  const addFiles = React.useCallback((incoming: File[]) => {
-    const images = incoming.filter((file) => file.type.startsWith('image/'));
-    if (images.length !== incoming.length) {
-      setError('仅支持图片文件。');
-      return;
-    }
-    if (images.some((file) => file.size > 8 * 1024 * 1024)) {
-      setError('单张图片不能超过 8MB。');
-      return;
-    }
-    if (files.length + images.length > MAX_IMAGES) {
-      setError(`最多上传 ${MAX_IMAGES} 张截图。`);
-      return;
-    }
-    setError('');
-    onChange([...files, ...images]);
-  }, [files, onChange]);
-
-  return (
-    <div
-      onPaste={(event) => {
-        if (disabled) return;
-        const pasted = Array.from(event.clipboardData?.files ?? []);
-        if (!pasted.length) return;
-        event.preventDefault();
-        addFiles(pasted);
-      }}
-    >
-      {files.length > 0 ? (
-        <div className="mb-2.5 flex flex-wrap gap-2">
-          {files.map((file, index) => (
-            <LocalImagePreview
-              key={`${file.name}-${file.lastModified}-${index}`}
-              file={file}
-              disabled={disabled}
-              onRemove={() => onChange(files.filter((_, itemIndex) => itemIndex !== index))}
-            />
-          ))}
-        </div>
-      ) : null}
-      <button
-        type="button"
-        disabled={disabled || files.length >= MAX_IMAGES}
-        onClick={() => inputRef.current?.click()}
-        onDragOver={(event) => { if (!disabled) { event.preventDefault(); setDragging(true); } }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          if (disabled) return;
-          event.preventDefault();
-          setDragging(false);
-          addFiles(Array.from(event.dataTransfer.files));
-        }}
-        className={`flex w-full items-center justify-center gap-2 rounded-[var(--cd-radius-md)] border border-dashed px-3 text-xs transition-colors disabled:opacity-50 ${compact ? 'min-h-10 py-2' : 'min-h-12 py-2.5'} ${dragging ? 'border-[var(--cd-color-brand)] bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)]' : 'border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-muted)] hover:border-[var(--cd-color-brand)]/45 hover:text-[var(--cd-color-brand)]'}`}
-      >
-        <ImagePlus size={15} strokeWidth={1.6} />
-        <span>{files.length >= MAX_IMAGES ? '已达到 3 张上限' : compact ? '添加截图' : '粘贴、拖拽或点击添加截图（最多 3 张）'}</span>
-      </button>
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        disabled={disabled}
-        onChange={(event) => {
-          addFiles(Array.from(event.target.files ?? []));
-          event.target.value = '';
-        }}
-      />
-      {error ? <p className="mt-1.5 text-xs text-[var(--cd-color-danger)]">{error}</p> : null}
-    </div>
-  );
-}
-
 function FeedbackImage({ url, alt, readOnly, small }: { url: string; alt: string; readOnly: boolean; small?: boolean }) {
   // Older rows store full URL strings. A preview must never load an arbitrary
   // external endpoint supplied in a feedback record.
@@ -226,7 +126,7 @@ function FeedbackImage({ url, alt, readOnly, small }: { url: string; alt: string
   }
   const size = small ? 'h-16 w-16 rounded-[var(--cd-radius-sm)]' : 'h-20 w-20 rounded-[var(--cd-radius-md)]';
   return <a href={url} target="_blank" rel="noreferrer">
-    <img src={url} alt={alt} referrerPolicy="no-referrer" className={size + ' border border-[var(--cd-color-border)] object-cover'} />
+    <Image unoptimized width={small ? 64 : 80} height={small ? 64 : 80} src={url} alt={alt} referrerPolicy="no-referrer" className={size + ' border border-[var(--cd-color-border)] object-cover'} />
   </a>;
 }
 
@@ -285,7 +185,7 @@ function FeedbackPanelContent({
   const [module, setModule] = React.useState('general');
   const [title, setTitle] = React.useState('');
   const [description, setDescription] = React.useState('');
-  const [files, setFiles] = React.useState<File[]>([]);
+  const [composing, setComposing] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState('');
 
@@ -298,12 +198,34 @@ function FeedbackPanelContent({
   const { comments, loading: commentsLoading, error: commentsError, clear: clearThread } = thread;
   const listGeneration = React.useRef(0);
   const [reply, setReply] = React.useState('');
-  const [replyFiles, setReplyFiles] = React.useState<File[]>([]);
+  const [replyActive, setReplyActive] = React.useState(false);
   const [replying, setReplying] = React.useState(false);
   const [reopenMessage, setReopenMessage] = React.useState('');
   const [reopening, setReopening] = React.useState(false);
   const [detailError, setDetailError] = React.useState('');
 
+  const draft = useFileFormDraft({
+    form: formDraft('feedback'), enabled: !readOnly && open && composing,
+    value: { title, description, category, module },
+    dirty: !!(title || description || category !== 'bug' || module !== 'general'),
+    onRecover: fields => {
+      setTitle(fields.title); setDescription(fields.description); setModule(fields.module);
+      setCategory(fields.category); setSubmitError('');
+    },
+  });
+  const { files, setFiles } = draft;
+  const resolved = selectedIssue?.status === 'resolved';
+  const followUp = useFileFormDraft({
+    form: formDraft('feedbackReply', selectedIssue?.id ?? 'none', resolved ? 'reopen' : 'reply'),
+    enabled: !readOnly && open && !!selectedIssue && replyActive,
+    value: { reply: resolved ? reopenMessage : reply }, dirty: !!(resolved ? reopenMessage : reply),
+    onRecover: value => {
+      if (resolved) setReopenMessage(value.reply);
+      else setReply(value.reply);
+    },
+  });
+  const replyFiles = followUp.files;
+  const blocked = followUp.offered || followUp.busy || !!followUp.progress.missing;
   const unreadCount = React.useMemo(
     () => issues.filter((issue) => issue.has_unread_admin_activity).length,
     [issues],
@@ -335,20 +257,43 @@ function FeedbackPanelContent({
   }, [readOnly, userId]);
 
   React.useEffect(() => {
-    void loadIssues();
-    return () => { listGeneration.current += 1; };
+    let active = true;
+    queueMicrotask(() => { if (active) void loadIssues(); });
+    return () => { active = false; listGeneration.current += 1; };
   }, [loadIssues]);
 
-  const closeDialog = React.useCallback(() => {
+  const closing = React.useRef(false);
+  const checkLocal = React.useRef<(() => Promise<void>) | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    checkLocal.current = draft.cloud.identity || followUp.cloud.identity ? async () => {
+      await Promise.all([draft.waitLocal(), followUp.waitLocal()]);
+      if (draft.cloud.identity) {
+        setTitle(''); setDescription(''); setModule('general'); setCategory('bug'); draft.setItems([]);
+      }
+      if (followUp.cloud.identity) followUp.setItems([]);
+    } : undefined;
+  });
+  const closeDialog = React.useCallback(async () => {
+    if (submitting || replying || reopening || closing.current) return;
+    if (checkLocal.current) {
+      closing.current = true;
+      try { await checkLocal.current(); }
+      catch {
+        setSubmitError('未能保存到本机，请保留页面，核对后重试。');
+        setDetailError('未能保存到本机，请保留页面，核对后重试。');
+        return;
+      } finally { closing.current = false; }
+    }
+    setComposing(false);
     clearThread();
     setOpen(false);
     setSelectedIssue(null);
     setDetailError('');
     setReply('');
-    setReplyFiles([]);
+    setReplyActive(false);
     setReopenMessage('');
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [clearThread]);
+  }, [clearThread, submitting, replying, reopening]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -381,9 +326,9 @@ function FeedbackPanelContent({
     };
   }, [closeDialog, open]);
 
-  const uploadFiles = async (selectedFiles: File[]) => {
+  const uploadFiles = async (selectedFiles: File[], items: typeof draft.items) => {
     const urls: string[] = [];
-    for (const file of selectedFiles) urls.push(await uploadFeedbackImage(file, userId));
+    for (const file of selectedFiles) urls.push(await uploadFeedbackImage(file, userId, items.find(row => row.file === file)?.slot));
     return urls;
   };
 
@@ -399,7 +344,7 @@ function FeedbackPanelContent({
     const selection = thread.select(issue.id);
     setSelectedIssue(issue);
     setReply('');
-    setReplyFiles([]);
+    setReplyActive(false);
     setReopenMessage('');
     setDetailError('');
     // Only the current server snapshot can change the employee's unread dot.
@@ -407,18 +352,42 @@ function FeedbackPanelContent({
     return loadThread(issue, selection);
   };
 
+  useDraftEntry('feedback', () => {
+    if (readOnly) return false;
+    setTab('submit');
+    setOpen(true);
+    setComposing(true);
+    return true;
+  });
+  useDraftEntry('feedbackReply', () => {
+    if (readOnly) return false;
+    setTab('mine');
+    setOpen(true);
+    if (!issuesLoaded && !issuesLoading) void loadIssues();
+    return true;
+  });
+  useDraftEntry('feedbackReply', target => {
+    if (readOnly) return false;
+    const issue = issues.find(item => String(item.id) === target.parts[0]);
+    if (!issue || !open || (issue.status === 'resolved' ? 'reopen' : 'reply') !== target.parts[1]) return false;
+    void openIssue(issue);
+    setReplyActive(true);
+    return true;
+  });
   const refreshSelected = async (issue: FeedbackIssue, selection: FeedbackThreadSelection) => {
     await Promise.all([loadIssues(), loadThread(issue, selection)]);
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (readOnly || !title.trim() || !description.trim() || submitting) return;
+    if (readOnly || isImpersonationReadOnly() || draft.offered || draft.busy || draft.progress.missing || !title.trim() || !description.trim() || submitting) return;
     setSubmitting(true);
     setSubmitError('');
     try {
-      const images = await uploadFiles(files);
+      const revision = await draft.prepare();
+      const images = await uploadFiles(files, draft.items);
       const issue = await createFeedback({
+        ...(revision && { draft: revision }),
         title,
         description,
         category,
@@ -431,10 +400,12 @@ function FeedbackPanelContent({
           user_agent: navigator.userAgent.slice(0, 300),
         },
       });
+      await draft.complete(revision);
       logAction(userEmail, 'FEEDBACK_SUBMITTED', { issue_id: issue.id, category, module });
       setTitle('');
       setDescription('');
       setFiles([]);
+      setComposing(false);
       setCategory('bug');
       setModule('general');
       await loadIssues();
@@ -450,16 +421,19 @@ function FeedbackPanelContent({
   const handleReply = async (event: React.FormEvent) => {
     event.preventDefault();
     const selection = thread.current();
-    if (readOnly || !selectedIssue || selection?.issueId !== selectedIssue.id || replying || (!reply.trim() && replyFiles.length === 0)) return;
+    if (readOnly || isImpersonationReadOnly() || !selectedIssue || selection?.issueId !== selectedIssue.id || !replyActive || blocked || replying || (!reply.trim() && replyFiles.length === 0)) return;
     setReplying(true);
     setDetailError('');
     try {
-      const images = await uploadFiles(replyFiles);
-      await addFeedbackComment(selectedIssue.id, reply, images, userEmail);
+      const revision = await followUp.prepare();
+      const images = await uploadFiles(replyFiles, followUp.items);
+      if (revision) await addFeedbackComment(selectedIssue.id, reply, images, userEmail, revision);
+      else await addFeedbackComment(selectedIssue.id, reply, images, userEmail);
+      await followUp.complete(revision);
       logAction(userEmail, 'FEEDBACK_USER_REPLIED', { issue_id: selectedIssue.id, has_images: images.length > 0 });
       if (thread.isCurrent(selection)) {
         setReply('');
-        setReplyFiles([]);
+        setReplyActive(false);
       }
       await refreshSelected(selectedIssue, selection);
     } catch (error) {
@@ -471,11 +445,13 @@ function FeedbackPanelContent({
 
   const handleReopen = async () => {
     const selection = thread.current();
-    if (readOnly || !selectedIssue || selection?.issueId !== selectedIssue.id || reopening) return;
+    if (readOnly || isImpersonationReadOnly() || !selectedIssue || selection?.issueId !== selectedIssue.id || blocked || reopening) return;
     setReopening(true);
     setDetailError('');
     try {
-      await reopenFeedback(selectedIssue.id, reopenMessage);
+      const revision = reopenMessage ? await followUp.prepare() : null;
+      await reopenFeedback(selectedIssue.id, reopenMessage, revision ?? undefined);
+      await followUp.complete(revision);
       logAction(userEmail, 'FEEDBACK_REOPENED', { issue_id: selectedIssue.id });
       if (thread.isCurrent(selection)) setReopenMessage('');
       await refreshSelected(selectedIssue, selection);
@@ -560,7 +536,9 @@ function FeedbackPanelContent({
 
             <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--cd-color-border)] px-4 py-4 sm:px-5 sm:py-5">
               {!readOnly && tab === 'submit' ? (
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form onSubmit={handleSubmit} className="space-y-4" onFocus={() => setComposing(true)}
+                  onChange={() => setComposing(true)} onClick={() => setComposing(true)}>
+                  <FormDraftPanel draft={draft} />
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                     <div className="min-w-0 flex-1">
                       <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-muted)]">类型</label>
@@ -601,13 +579,13 @@ function FeedbackPanelContent({
 
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-muted)]">截图（可选）</label>
-                    <ImagePicker files={files} onChange={setFiles} disabled={submitting} />
+                    <ImagePicker files={files} onChange={next => { setComposing(true); setFiles(next); }} disabled={submitting || !!draft.progress.missing} />
                   </div>
 
                   {submitError ? <p className="rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{submitError}</p> : null}
 
                   <div className="flex justify-end border-t border-[var(--cd-color-border)] pt-4">
-                    <Button type="submit" loading={submitting} loadingLabel="提交中…" disabled={!title.trim() || !description.trim()}>
+                    <Button type="submit" loading={submitting} loadingLabel="提交中…" disabled={draft.offered || draft.busy || !!draft.progress.missing || !title.trim() || !description.trim()}>
                       <Send size={16} aria-hidden="true" />提交反馈
                     </Button>
                   </div>
@@ -649,22 +627,23 @@ function FeedbackPanelContent({
                     )}
                   </section>
 
+                  {!readOnly && <FormDraftPanel draft={followUp} />}
                   {readOnly ? null : selectedIssue.status === 'resolved' ? (
                     <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
                       <label htmlFor="feedback-reopen" className="text-[13px] font-medium text-[var(--cd-color-text-primary)]">重新打开问题</label>
-                      <textarea id="feedback-reopen" value={reopenMessage} onChange={(event) => setReopenMessage(event.target.value)} rows={2} maxLength={1000} placeholder="可选：说明目前仍存在的问题" className="mt-3 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+                      <textarea id="feedback-reopen" disabled={reopening} value={reopenMessage} onFocus={() => setReplyActive(true)} onChange={(event) => { setReplyActive(true); setReopenMessage(event.target.value); }} rows={2} maxLength={1000} placeholder="可选：说明目前仍存在的问题" className="mt-3 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
                       <div className="mt-2 flex justify-end">
-                        <button type="button" onClick={() => void handleReopen()} disabled={reopening} className="inline-flex min-h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface)] px-3 text-xs font-medium text-[var(--cd-color-text-secondary)] hover:border-[var(--cd-color-brand)]/40 hover:text-[var(--cd-color-brand)] disabled:opacity-50">
+                        <button type="button" onClick={() => void handleReopen()} disabled={reopening || blocked} className="inline-flex min-h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface)] px-3 text-xs font-medium text-[var(--cd-color-text-secondary)] hover:border-[var(--cd-color-brand)]/40 hover:text-[var(--cd-color-brand)] disabled:opacity-50">
                           <RotateCcw size={13} />{reopening ? '重新打开中…' : '问题仍未解决'}
                         </button>
                       </div>
                     </section>
                   ) : (
                     <form onSubmit={handleReply} className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
-                      <textarea value={reply} maxLength={2000} rows={3} disabled={replying} onChange={(event) => setReply(event.target.value)} placeholder="补充说明或回复管理员…" className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+                      <textarea value={reply} maxLength={2000} rows={3} disabled={replying} onFocus={() => setReplyActive(true)} onChange={(event) => { setReplyActive(true); setReply(event.target.value); }} placeholder="补充说明或回复管理员…" className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
                       <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-end">
-                        <div className="min-w-0 flex-1"><ImagePicker files={replyFiles} onChange={setReplyFiles} disabled={replying} compact /></div>
-                        <Button type="submit" loading={replying} loadingLabel="发送中…" disabled={!reply.trim() && replyFiles.length === 0}>
+                        <div className="min-w-0 flex-1"><ImagePicker files={replyFiles} onChange={next => { setReplyActive(true); followUp.setFiles(next); }} disabled={replying || !!followUp.progress.missing} compact /></div>
+                        <Button type="submit" loading={replying} loadingLabel="发送中…" disabled={!replyActive || blocked || (!reply.trim() && replyFiles.length === 0)}>
                           <Send size={16} aria-hidden="true" />补充说明
                         </Button>
                       </div>

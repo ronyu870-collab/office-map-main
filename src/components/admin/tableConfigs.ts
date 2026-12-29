@@ -103,13 +103,15 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
         const raw = sessionStorage.getItem(CACHE_KEY);
         if (raw) {
           const cached = JSON.parse(raw);
-          if (Date.now() - cached.t < CACHE_TTL) return cached.d as any[];
+          if (Date.now() - cached.t < CACHE_TTL && Array.isArray(cached.d)) return cached.d as Record<string, unknown>[];
         }
       } catch {}
 
       // 翻页拉全量（支持 >1000 行）
       // 注意：Supabase query builder 的 .range() 会 mutate builder，不能对同一个 builder 并行调用
-      async function fetchAll(makeQuery: () => any) {
+      async function fetchAll<Row extends Record<string, unknown>>(makeQuery: () => {
+        range(from: number, to: number): PromiseLike<{ data: Row[] | null; error: unknown }>;
+      }) {
         const PAGE = 1000;
         const { data: page1, error: err1 } = await makeQuery().range(0, PAGE - 1);
         if (err1) throw err1;
@@ -148,13 +150,12 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
 
       if (bRes.error) throw new Error(`buildings 查询失败: ${bRes.error.message}`);
       const buildings = bRes.data || [];
-      const buildingMap = new Map<string, any>();
-      for (const b of buildings) buildingMap.set(b.id, b);
+      const buildingMap = new Map(buildings.map(building => [building.id, building]));
 
       // 季度 → 名义日期映射（用于统一比较季度数据和最新动态数据的时间先后）
       const Q_END_DATES: Record<number, string> = { 1: '-03-30', 2: '-06-30', 3: '-09-30', 4: '-12-30' };
 
-      const result: any[] = [];
+      const result: Record<string, unknown>[] = [];
 
       // building_metrics 每一行 → 台账一行
       for (const m of metrics) {

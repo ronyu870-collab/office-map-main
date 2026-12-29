@@ -1,7 +1,8 @@
 'use client'
-import { RequiredMark } from './RequiredMark';
+import { ProtectedReasonDialog } from '@/src/components/drafts/ProtectedReasonDialog'
+import { formDraft } from '@/src/lib/drafts/registry'
 import * as React from 'react'
-import { Button, Dialog } from '@/src/components/ui'
+import { Button } from '@/src/components/ui'
 import { adminSubmission } from '@/src/services/adminSubmission'
 import type { LeaseTransaction } from '@/src/types/lease-transaction'
 import { buildLeaseTransactionChanges } from '../leaseTransactionChangeHistory'
@@ -39,27 +40,13 @@ function time(value?:string|null) {
 }
 
 export function VoidLease({id,name,onClose,onChange}:{id:string;name:string;onClose:()=>void;onChange:(id:string)=>void}) {
-  const [reason,setReason]=React.useState('')
-  const [error,setError]=React.useState('')
-  const [busy,setBusy]=React.useState(false)
-  const pending=React.useRef<{reason:string;key:string}|null>(null)
-  async function submit(){
-    if (busy||!reason.trim()) return
-    setBusy(true);setError('')
-    if (pending.current?.reason!==reason) pending.current={key:crypto.randomUUID(),reason}
-    try {
-      await adminSubmission('lease-submission/void',{p_id:id,p_reason:reason.trim(),p_request_id:pending.current.key})
-      onChange(id);onClose()
-    } catch(cause) {setError(cause instanceof Error?cause.message:'作废未确认，请重试。')}
-    finally {setBusy(false)}
-  }
-  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onClose()}} title="作废 / 删除" footer={<>
-    <Button variant="secondary" disabled={busy} onClick={onClose}>取消</Button>
-    <Button disabled={busy||!reason.trim()} onClick={submit}>确认作废</Button></>}>
+  return <ProtectedReasonDialog form={formDraft('leaseVoid',id)} title="作废 / 删除" onClose={onClose}
+    onConfirm={async (reason,operationId)=>{
+      await adminSubmission('lease-submission/void',{p_id:id,p_reason:reason,p_request_id:operationId})
+      onChange(id)
+    }}>
     <p className="mb-3 break-words">{name} 作废后将移出统计，可从已作废列表恢复。</p>
-    <label>作废原因<RequiredMark /><textarea required value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)} disabled={busy} className="mt-2 block min-h-24 w-full rounded-md border border-slate-300 p-2"/></label>
-    {error&&<p role="alert" className="text-red-800">{error}</p>}
-  </Dialog>
+  </ProtectedReasonDialog>
 }
 
 export function VoidedLeases({onChange}:{onChange:()=>void}) {

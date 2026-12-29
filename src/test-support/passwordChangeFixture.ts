@@ -94,7 +94,14 @@ export function createPasswordChangeFixture() {
     if(url.pathname==='/rest/v1/audit_operation_receipts'&&request.method==='POST'){
       if(bearer!=='synthetic-service-key')return unauthorized();
       if(faults.auditIntent)return json({code:'XX000',message:'Synthetic durable intent unavailable'},503);
-      const body=await request.json();receipts.set(body.id,{...body,state:'pending'});return new Response(null,{status:201});
+      const body=await request.json();
+      const receipt={...body,state:'pending'};
+      receipts.set(body.id,receipt);
+      const select=url.searchParams.get('select');
+      if (select && request.headers.get('prefer')?.includes('return=representation')) {
+        return json([Object.fromEntries(select.split(',').map(name=>[name,receipt[name]??null]))],201);
+      }
+      return new Response(null,{status:201});
     }
     if(url.pathname==='/rest/v1/rpc/audit_complete_operation'){
       if(bearer!=='synthetic-service-key')return unauthorized();

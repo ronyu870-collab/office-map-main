@@ -229,10 +229,13 @@ export function SubmissionDetailModal({
     ? COLUMNS : COLUMNS.filter(column => !column.relocationOnly);
   const PAGE_SIZE = 20;
 
-  // 重置分页（每次打开或数据变化时）
-  React.useEffect(() => {
-    if (isOpen) setCurrentPage(1);
-  }, [isOpen, submissions]);
+  // 关闭或换数据时重置页码，避免重开后短暂显示上次的页码。
+  const visibleRows = isOpen ? submissions : null;
+  const [pagedRows, setPagedRows] = React.useState(visibleRows);
+  if (pagedRows !== visibleRows) {
+    setPagedRows(visibleRows);
+    setCurrentPage(1);
+  }
 
   // ESC 关闭
   React.useEffect(() => {

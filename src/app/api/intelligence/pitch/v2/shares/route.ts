@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { configClient } from '@/src/lib/system-config/service';
 import { bookingReceipt, revokeReceipt, shareManagementMutation, shareManagementSnapshot } from '@/src/lib/pitch-v2/share-management';
 import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
   }
 }
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('intelligence/pitch/v2/shares', async function (request: Request) {
   const token = identity(request);
   if (typeof token !== 'string') return token;
   try {
@@ -68,4 +69,4 @@ export async function POST(request: Request) {
   } catch {
     return unavailable();
   }
-}
+});

@@ -1,13 +1,34 @@
 /** Shared event semantics. Classification never grants authority to a browser event. */
-export const AUDIT_SCHEMA_VERSION = 3;
+export const AUDIT_SCHEMA_VERSION = 4;
 export type AuditTier = 'A' | 'B' | 'C';
 export type AuditDelivery = 'transaction' | 'server-durable' | 'managed-best-effort' | 'client-batch' | 'suppressed';
 export interface AuditDefinition { tier: AuditTier; label: string; delivery: AuditDelivery }
 const critical = (label: string, delivery: AuditDelivery = 'server-durable'): AuditDefinition => ({ tier: 'A', label, delivery });
 const serverOrdinary = (label: string, delivery: AuditDelivery = 'server-durable'): AuditDefinition => ({ tier: 'B', label, delivery });
+const suppressed = (label: string): AuditDefinition => ({ tier: 'C', label, delivery: 'suppressed' });
 const ordinary = (label: string): AuditDefinition => ({ tier: 'B', label, delivery: 'client-batch' });
 export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
-  PPT_STUDIO_PDF_JOB: serverOrdinary('处理 PDF 生成任务'),
+  DRAFT_CREATE: serverOrdinary('创建草稿', 'transaction'),
+  DRAFT_RESTORE: critical('恢复草稿版本', 'transaction'),
+  DRAFT_AUTHORIZE_RESTORE: critical('授权管理员恢复草稿', 'transaction'),
+  DRAFT_ADMIN_RESTORE: critical('管理员恢复草稿', 'transaction'),
+  DRAFT_ARCHIVE: critical('归档草稿', 'transaction'),
+  DRAFT_DISCARD: critical('弃用草稿', 'transaction'),
+  DRAFT_CONFLICT: serverOrdinary('保留冲突副本', 'transaction'),
+  DRAFT_RESOLVE_CONFLICT: serverOrdinary('处理草稿冲突', 'transaction'),
+  DRAFT_FILE_PREPARE: serverOrdinary('准备草稿附件', 'transaction'),
+  DRAFT_FILE_COMPLETE: serverOrdinary('保存草稿附件', 'transaction'),
+  DRAFT_SUBMIT: critical('提交草稿', 'transaction'),
+  DRAFT_RECOVERY: ordinary('找回本地草稿'),
+  DRAFT_SAVE_FAILED: serverOrdinary('草稿保存失败', 'managed-best-effort'),
+  DRAFT_PERMISSION_DENIED: critical('拒绝草稿访问'),
+  DRAFT_QUOTA_EXCEEDED: ordinary('本机草稿空间不足'),
+  DRAFT_AUTOSAVE: suppressed('自动保存草稿'),
+  DRAFT_SAVE_BATCH: suppressed('自动保存多份草稿'),
+  QUARTERLY_BACKFILL_DRAFT: suppressed('自动保存历史补录草稿'),
+  QUARTERLY_BACKFILL: critical('提交历史补录', 'transaction'),
+  QUARTERLY_BACKFILL_SYNC: critical('同步历史补录指标', 'transaction'),
+  PPT_STUDIO_PDF_JOB: serverOrdinary('处理 PDF 生成任务', 'managed-best-effort'),
   PPT_STUDIO_EXPORT: critical('导出 PPT Studio 文件'),
   PITCH_EXPORT: critical('导出 Pitch Studio 提案'),
   PITCH_SHARE_CREATE: critical('创建客户分享链接','transaction'),
@@ -18,10 +39,11 @@ export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
   PITCH_WORKSPACE_MUTATION: serverOrdinary('更新提案模板或素材','transaction'),
   PITCH_WORKSPACE_DELETE: critical('删除提案草稿或素材','transaction'),
   RESEARCH_REPORT_EXPORT: critical('导出研究报告或底稿'),
-  RESEARCH_AI_GENERATE: serverOrdinary('生成 AI 研究报告'),
+  RESEARCH_AI_GENERATE: serverOrdinary('生成 AI 研究报告', 'managed-best-effort'),
   AI_FEEDBACK_REVIEW_UPDATE: critical('复盘 AI 回答差评','transaction'),
   AI_CONFIG_UPDATE: critical('修改 AI 设置','transaction'),
   AI_GRANT_UPDATE: critical('修改 AI 权限','transaction'),
+  AI_ARTIFACT_JOB: serverOrdinary('处理 AI 文件任务', 'managed-best-effort'),
   AI_ARTIFACT_DOWNLOAD: critical('下载 AI 产物'),
   AI_KNOWLEDGE_MUTATION: serverOrdinary('同步知识库索引','transaction'),
   DB_INSERT: critical('新增业务数据', 'transaction'), DB_UPDATE: critical('修改业务数据', 'transaction'), DB_DELETE: critical('删除业务数据', 'transaction'),
@@ -81,6 +103,12 @@ export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
   BUILDING_PHOTO_ACCESS: { tier: 'B', label: '访问楼宇图片', delivery: 'managed-best-effort' },
   SALES_MATERIAL_ACCESS: { tier: 'B', label: '访问项目资料', delivery: 'managed-best-effort' },
   OSS_FILE_ACCESS: { tier: 'B', label: '访问研究资料', delivery: 'managed-best-effort' },
+  ACCESS_DENIED: ordinary('界面拒绝访问'),
+  BUSINESS_ACCESS_DENIED: serverOrdinary('请求被拒绝', 'managed-best-effort'),
+  BUSINESS_REQUEST_FAILED: serverOrdinary('业务请求失败', 'managed-best-effort'),
+  CLIENT_ACCESS_DENIED: ordinary('前端收到拒绝响应'),
+  CLIENT_MUTATION_FAILED: ordinary('前端收到写入失败响应'),
+  CLIENT_MUTATION_UNCONFIRMED: ordinary('前端未收到写入结果'),
   CLIENT_MUTATION_OBSERVED: ordinary('客户端观察到写请求响应'),
   ...Object.fromEntries(['MAP_MOVE', 'MAP_ZOOM', 'HOVER', 'SCROLL', 'INPUT_CHANGE', 'POINTER_MOVE'].map(action =>
     [action, { tier: 'C', label: '高频交互', delivery: 'suppressed' } as AuditDefinition])),
@@ -90,9 +118,24 @@ export function auditDefinition(action: string): AuditDefinition {
   return AUDIT_EVENT_REGISTRY[name] ?? (/DELETE|PERMISSION|GRANT|REVOKE|IMPORT|PASSWORD|BACKUP|CONFIG|ROLE|EXPORT/.test(name)
     ? critical(name) : ordinary(name));
 }
-export function auditOutcome(event: { request_source?: string; error_message?: string; details?: Record<string, unknown> }): string {
+export type AuditEvidence = 'server_authoritative' | 'client_observed';
+export function auditEvidence(event: { request_source?: string; evidence?: string }): AuditEvidence | undefined {
+  if (event.request_source === 'frontend' || event.evidence === 'client_observed') return 'client_observed';
+  if (event.evidence === 'server_authoritative' || ['server','server_rpc','database_trigger'].includes(event.request_source ?? '')) return 'server_authoritative';
+  return undefined;
+}
+export function auditOutcome(event: { action_type?: string; evidence?: string; audit_outcome?: string; request_source?: string; error_message?: string; details?: Record<string, unknown> }): string {
   const details = event.details || {};
-  if (event.request_source === 'frontend') return '客户端报告';
+  if (auditEvidence(event) === 'client_observed' || event.audit_outcome === 'observed') {
+    if (event.action_type === 'CLIENT_ACCESS_DENIED' || event.action_type === 'ACCESS_DENIED') return '前端报告拒绝';
+    if (event.action_type === 'CLIENT_MUTATION_FAILED') return '前端报告失败';
+    if (event.action_type === 'CLIENT_MUTATION_UNCONFIRMED') return '结果待确认';
+    return '客户端报告';
+  }
+  if (event.audit_outcome === 'failed') return '失败';
+  if (event.audit_outcome === 'denied') return '拒绝';
+  if (event.audit_outcome === 'partial') return '部分完成';
+  if (event.audit_outcome === 'success') return '已确认';
   if (details.business_outcome === 'partial' || details.outcome === 'partial') return '部分完成';
   if (details.business_outcome === 'denied' || details.outcome === 'denied' || details.blocked === true) return '拒绝';
   if (event.error_message || details.business_outcome === 'failed' || details.success === false || ['failed', 'failure', 'error'].includes(String(details.outcome))) return '失败';

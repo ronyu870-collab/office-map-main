@@ -1,5 +1,6 @@
 import * as reportData from '@/src/components/admin/quarterly-report/data';
 import { buildReport } from '@/src/components/admin/quarterly-report/model';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import * as React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -131,6 +132,33 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AdminQuarterlyEditor workbench', () => {
+  it.each([false, true])('仅纠正选中楼宇的面积并同步提交重算空置率，手机模式 %s', async mobile => {
+    vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      mockState.buildings[0].total_area = 100000;
+      Object.assign(mockState.stockFormal[0], { total_area: 120000, vacant_area: 11000, vacancy_rate: 9.17 });
+      mockState.stockFormal.push({ id: 'sub-b1', building_id: 'stock-b1', total_area: 7000 });
+      mockState.futureFormal.push({ id: 'sub-f1', future_supply_id: 'future-a1', total_area: 40000 });
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      await screen.findByText('原提交 120,000 ㎡，空置率按主档 100,000 ㎡ 计算。');
+      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '仅纠正面积' })).toHaveClass('min-h-11');
+      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
+      fireEvent.click(screen.getByRole('button', { name: '取消面积纠正' }));
+      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
+      fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+      expect(await screen.findByText('总面积 120,000 → 100,000 ㎡ · 空置率 11.0%')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+      await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledTimes(1));
+      expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+        { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 100000, vacancy_rate: 11 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   function mockSummary() {
     return vi.spyOn(reportData, 'loadReport').mockImplementation(async (period, config, _, capture) => {
       const input = { period, capturedAt: '2026-12-10T03:00:00Z', users: [], previousMetrics: [],
@@ -221,33 +249,6 @@ describe('AdminQuarterlyEditor workbench', () => {
     } finally { load.mockRestore(); }
   });
 
-  it.each([false, true])('仅纠正选中楼宇的面积并同步提交重算空置率，手机模式 %s', async mobile => {
-    vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    try {
-      mockState.buildings[0].total_area = 100000;
-      Object.assign(mockState.stockFormal[0], { total_area: 120000, vacant_area: 11000, vacancy_rate: 9.17 });
-      mockState.stockFormal.push({ id: 'sub-b1', building_id: 'stock-b1', total_area: 7000 });
-      mockState.futureFormal.push({ id: 'sub-f1', future_supply_id: 'future-a1', total_area: 40000 });
-      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
-      await screen.findByText('原提交 120,000 ㎡，空置率按主档 100,000 ㎡ 计算。');
-      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: '仅纠正面积' })).toHaveClass('min-h-11');
-      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
-      fireEvent.click(screen.getByRole('button', { name: '取消面积纠正' }));
-      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
-      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
-      fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
-      expect(await screen.findByText('总面积 120,000 → 100,000 ㎡ · 空置率 11.0%')).toBeVisible();
-      fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
-      await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledTimes(1));
-      expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
-        { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 100000, vacancy_rate: 11 },
-      ]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('还原报价后仍保留勾选，导入后仅按新版本重算，不回写旧报价和空置', async () => {
     mockState.stockFormal[0].total_area = 12000;
     render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
@@ -317,7 +318,7 @@ describe('AdminQuarterlyEditor workbench', () => {
   });
 
   it('跨分类提交遇到面积拒绝，只保留未成功分类，重试换新请求', async () => {
-    mockState.submitMock.mockResolvedValueOnce({ regular_count: 1, future_count: 0 })
+    mockState.submitMock.mockResolvedValueOnce({ regular_count: 1, future_count: 0, submitted_at: '2026-12-15T00:00:00Z' })
       .mockRejectedValueOnce({ code: '22023', message: 'quarterly_master_area_changed' });
     render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
     fireEvent.change(await screen.findByLabelText('国贸一期 报价'), { target: { value: '450' } });
@@ -416,7 +417,7 @@ describe('AdminQuarterlyEditor workbench', () => {
     await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
     const row = mockState.submitMock.mock.calls[0][1].p_regular_rows[0];
     expect(row).not.toHaveProperty('owner');
-    expect(row).toMatchObject({ property_management: '新物业', master_expected: {
+    expect(row).toMatchObject({ property_management: '新物业', master: { before: { property_management: '物业甲' } }, master_expected: {
       master_version: version, owner: '业主甲', property_management: '物业甲', latest_brochure: brochure,
     } });
   });
@@ -523,4 +524,79 @@ describe('AdminQuarterlyEditor workbench', () => {
     expect(screen.queryByText('2025 Q3')).toBeNull();
     expect((screen.getByLabelText('国贸一期 报价') as HTMLInputElement).value).toBe('468');
   });
+});
+
+it('代改、未来供应及主档修改只落在管理员范围，重开与提交仍使用同一份草稿', async () => {
+  const workspace = formHarness();
+  try {
+    mockState.buildings[0].notes = '旧主档';
+    const open = () => render(<AdminQuarterlyEditor year={2026} quarter={4} actorId={workspace.owner}
+      target={null} returnTo={null} lag={false} />);
+    const first = open();
+    const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    await screen.findByLabelText('国贸一期 报价');
+    change('国贸一期 报价', '480');
+    fireEvent.click(screen.getByRole('button', { name: '国贸一期 业主与物业' }));
+    change('国贸一期 业主', '核对后业主');
+    change('国贸一期 物业公司', '核对后物业');
+    change('国贸一期 主档备注', '主档备注单独保存');
+    change('CBD未来地块 报价', '300');
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+    expect(workspace.actions.every(({ input }) => input.module === 'admin')).toBe(true);
+    expect(workspace.saved()).toHaveLength(1);
+    const doc = workspace.first();
+    expect(doc).toMatchObject({ owner_id: workspace.owner, module: 'admin', draft_id: 'override:2026:Q4:all:scope' });
+    expect(JSON.stringify(doc.data)).toContain('主档备注单独保存');
+    expect(JSON.stringify(doc.data)).toContain('核对后物业');
+    expect(mockState.submitMock).not.toHaveBeenCalled();
+    first.unmount();
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(screen.getByLabelText('国贸一期 报价')).toHaveValue(480);
+    expect(screen.getByLabelText('CBD未来地块 报价')).toHaveValue(300);
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 2 栋' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
+    const command = mockState.submitMock.mock.calls[0][1];
+    expect(command.p_draft).toMatchObject({ draft_pk: doc.id, operation_id: command.p_request_id, final: true });
+    expect(command.p_regular_rows[0]).toMatchObject({
+      master: { before: { notes: '旧主档', property_management: '物业甲' }, notes: '主档备注单独保存' },
+      master_expected: { owner: '业主甲', property_management: '物业甲' },
+      property_management: '核对后物业',
+    });
+    expect(command.p_future_rows[0]).toMatchObject({ future_supply_id: 'future-a1', asking_rent: 300 });
+    expect(mockState.drafts).toEqual([]);
+  } finally { cleanup(); workspace.restore(); }
+});
+
+it('范围变化后须明确勾选仅提交可见楼宇，范围外改动不归档', async () => {
+  const workspace = formHarness();
+  try {
+    const open = () => render(<AdminQuarterlyEditor year={2026} quarter={4} actorId={workspace.owner}
+      target={null} returnTo={null} lag={false} />);
+    const first = open();
+    fireEvent.change(await screen.findByLabelText('国贸一期 报价'), { target: { value: '510' } });
+    fireEvent.change(screen.getByLabelText('CBD未来地块 报价'), { target: { value: '417' } });
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+    first.unmount();
+    mockState.futureSupplies = [];
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(await screen.findByText(/已不在当前填报范围/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '仅提交已修改的 2 栋' })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('本次仅提交范围内的 1 栋'));
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
+    const command = mockState.submitMock.mock.calls[0][1];
+    expect(command.p_draft.final).toBe(false);
+    expect(command.p_regular_rows[0]).toMatchObject({ building_id: 'stock-a1', asking_rent: 510 });
+    expect(command.p_future_rows).toEqual([]);
+    await waitFor(() => {
+      const data = JSON.stringify(workspace.first().data.form);
+      expect(data).toContain('417');
+      expect(data).not.toContain('510');
+    }, { timeout: 4000 });
+    expect(workspace.first().status).toBe('active');
+  } finally { cleanup(); workspace.restore(); }
 });

@@ -1,5 +1,9 @@
+import { draftStore } from '@/src/lib/drafts/localStore';
+import * as transfers from '@/src/lib/drafts/attachments';
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackPanel } from '../FeedbackPanel';
 import IssueManager from '../admin/IssueManager';
@@ -82,3 +86,110 @@ it('opens a converted development plan from the feedback details', async () => {
   expect(link).toHaveAttribute('href', '/admin?section=pm&tab=plans&plan=plan-42');
   expect(fixture.convert).toHaveBeenCalledExactlyOnceWith(issue.id);
 });
+
+it.each(['feedback', 'feedbackReply', 'issueReply'] as const)('打开 %s 时只在开始录入后加载私稿，不自动发出', async kind => {
+  const ws = formHarness();
+  const body = '找回尚未提交的文字';
+  try {
+    if (kind === 'feedback') ws.seed(formDraft(kind), { title: '草稿标题', description: body, category: 'data', module: 'map', originals: [] });
+    else ws.seed(kind === 'feedbackReply' ? formDraft(kind, issue.id, 'reply') : formDraft(kind, issue.id), { reply: body, originals: [] });
+    if (kind === 'issueReply') {
+      render(<IssueManager adminEmail="admin@example.test" />);
+      fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
+      await screen.findByText('暂无沟通记录');
+      expect(ws.actions).toHaveLength(0);
+      fireEvent.focus(screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。'));
+    } else {
+      render(<FeedbackPanel userId={ws.owner} userEmail={issue.created_by} userName="隔离用户" />);
+      await screen.findByLabelText('1 条新动态');
+      fireEvent.click(screen.getByRole('button', { name: /问题与建议/ }));
+      if (kind === 'feedback') {
+        fireEvent.click(screen.getByRole('tab', { name: '提交反馈' }));
+        expect(ws.actions).toHaveLength(0);
+        fireEvent.focus(screen.getByRole('textbox', { name: '补充说明' }));
+      } else {
+        fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
+        await screen.findByText('管理员暂未回复');
+        expect(ws.actions).toHaveLength(0);
+        fireEvent.focus(screen.getByPlaceholderText('补充说明或回复管理员…'));
+      }
+    }
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(await screen.findByDisplayValue(body)).toBeVisible();
+    if (kind === 'feedback') expect(screen.getByDisplayValue('草稿标题')).toBeVisible();
+    expect(fixture.reply).not.toHaveBeenCalled();
+    expect(fixture.adminReply).not.toHaveBeenCalled();
+    expect(ws.first().status).toBe('active');
+  } finally { cleanup(); ws.restore(); }
+});
+
+it('同一事项丢回执后重选，管理员必须带同一草稿版本重试', async () => {
+  const ws = formHarness();
+  try {
+    fixture.adminReply.mockRejectedValueOnce(new Error('回执未收到')).mockResolvedValueOnce(undefined);
+    render(<IssueManager adminEmail="admin@example.test" />);
+    const open = await screen.findByRole('button', { name: /隔离反馈/ });
+    fireEvent.click(open);
+    await screen.findByText('暂无沟通记录');
+    const box = screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。');
+    fireEvent.change(box, { target: { value: '确认收到问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
+    const send = screen.getByRole('button', { name: '回复并开始处理' });
+    fireEvent.click(send);
+    await screen.findByText('回执未收到');
+    fireEvent.click(open);
+    expect(box).toHaveValue('确认收到问题');
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
+    fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
+    await waitFor(() => expect(fixture.adminReply).toHaveBeenCalledTimes(2));
+    const first = fixture.adminReply.mock.calls[0][0].draft;
+    expect(first).toBeDefined();
+    expect(fixture.adminReply.mock.calls[1][0].draft).toMatchObject({ id: first.id, version: first.version });
+  } finally { cleanup(); ws.restore(); }
+});
+
+it.each(['', '请看附件'])('用户回复丢回执，回列表再进入需连同原图和正文恢复后再发，正文为 %s', async answer => {
+  const ws = formHarness();
+  try {
+    vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:test'; static revokeObjectURL = vi.fn(); });
+    let saved: File | undefined;
+    const picture = new File(['screenshot'], '反馈.png', { type: 'image/png' });
+    vi.spyOn(draftStore, 'original').mockImplementation(async (_scope, _slot, file) => saved = file ?? saved);
+    vi.spyOn(transfers, 'attachmentTransfer').mockImplementation((scope, file) => async () => {
+      const file_id = crypto.randomUUID();
+      return { file_id, name: file.name, size: file.size, media_type: file.type,
+        object_path: [scope.owner_id, ws.first().id, file_id].join('/') };
+    });
+    fixture.reply.mockRejectedValueOnce(new Error('回执未收到')).mockResolvedValueOnce(undefined);
+    render(<FeedbackPanel userId={ws.owner} userEmail={issue.created_by} userName="隔离用户" />);
+    await screen.findByLabelText('1 条新动态');
+    fireEvent.click(screen.getByRole('button', { name: /问题与建议/ }));
+    const select = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
+      await screen.findByText('管理员暂未回复');
+      return screen.getByPlaceholderText('补充说明或回复管理员…');
+    };
+    const box = await select();
+    if (answer) fireEvent.change(box, { target: { value: answer } });
+    fireEvent.change(box.closest('form')!.querySelector('input[type=file]')!, { target: { files: [picture] } });
+    await screen.findByText(/原件已上云 1\/1/, undefined, { timeout: 4000 });
+    fireEvent.submit(box.closest('form')!);
+    await screen.findByText('回执未收到');
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    const again = await select();
+    const submit = screen.getByRole('button', { name: '补充说明' });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(again.closest('form')!);
+    expect(fixture.reply).toHaveBeenCalledTimes(1);
+    fireEvent.focus(again);
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    expect(await screen.findByRole('img', { name: picture.name })).toBeVisible();
+    expect(again).toHaveValue(answer);
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(fixture.reply).toHaveBeenCalledTimes(2));
+    const first = fixture.reply.mock.calls[0][4];
+    expect(first).toBeDefined();
+    expect(fixture.reply.mock.calls[1][4]).toMatchObject({ id: first.id, version: first.version });
+  } finally { cleanup(); ws.restore(); }
+}, 10000);

@@ -1,7 +1,12 @@
 "use client";
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { snapshotSchema } from './projectAssignments';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { closedPeriod } from './assignmentOwners';
 import { Backfill } from '@/src/app/update/backfill/Backfill';
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail';
 import { directEdit, readEditPeriod } from '@/src/app/update/quarterlyEditLinks';
 import { baselineComparator, baselineGrade, gradeGroups, gradeLabels, type BaselineBuilding } from '@/src/lib/buildings/baselineSort';
 import { overviewRows, ownerProgress, statuses, type Status, type DraftRow } from './submissionOverview';
@@ -106,7 +111,8 @@ interface ExportReads {
   loadUsers: ReturnType<typeof createDirectoryReader>;
 }
 
-function QuarterExport({ period, onImported, reportRef, loadUsers }: ExportReads & {
+function QuarterExport({ actorId, period, onImported, reportRef, loadUsers }: ExportReads & {
+  actorId?: string;
   period: ReturnType<typeof useSubmissionPeriod>;
   onImported?: () => void;
 }) {
@@ -147,6 +153,7 @@ function QuarterExport({ period, onImported, reportRef, loadUsers }: ExportReads
   return (
     <>
       <QuarterlyExcelActions
+        actorId={actorId}
         onExport={handleUnifiedExport}
         exporting={exporting}
         exportDisabled={!period.ready || configured.loading}
@@ -160,12 +167,14 @@ function QuarterExport({ period, onImported, reportRef, loadUsers }: ExportReads
 }
 
 function QuarterBar({
+  actorId,
   period,
   onOpenSort,
   onImported,
   reportRef,
   loadUsers,
 }: ExportReads & {
+  actorId?: string;
   period: ReturnType<typeof useSubmissionPeriod> & { setPeriod: (year: number, quarter: number) => void };
   onOpenSort: () => void;
   onImported?: () => void;
@@ -185,7 +194,11 @@ function QuarterBar({
   const discardPeriod = useAdminDirtyGuard(periodModalOpen && (saving || changed), '放弃尚未确认的开放季度修改？', saving);
 
   async function closePeriod() {
-    if (saving || !await discardPeriod()) return;
+    if (saving || periodDraft.busy || !await discardPeriod()) return;
+    if (periodDraft.cloud.identity) {
+      try { await periodDraft.waitLocal(); }
+      catch { setConfigError('本机草稿未保存，请先导出。'); return; }
+    }
     setCfgYear(undefined);
     setCfgQuarter(undefined);
     setConfigError('');
@@ -201,16 +214,30 @@ function QuarterBar({
   });
   const quarterChangesBlocked = rollout.loading || Boolean(rollout.error) || rollout.data?.quarter_configuration_frozen !== false;
 
+  const periodValue = { year: cfgYear, quarter: cfgQuarter };
+  const periodDraft = useFormDraft({
+    enabled: periodModalOpen && !quarterChangesBlocked && !!configured.data,
+    form: formDraft('submissionPeriod', configured.data?.year ?? 0, configured.data?.quarter ?? 0),
+    value: periodValue, dirty: chosenYear !== undefined || chosenQuarter !== undefined,
+    onRecover: value => { setCfgYear(value.year); setCfgQuarter(value.quarter); },
+  });
+  useDraftEntry('submissionPeriod', target => {
+    if (!configured.data || quarterChangesBlocked || target.draft_id !== formDraft('submissionPeriod', configured.data.year, configured.data.quarter).draftId) return false;
+    setPeriodModalOpen(true);
+    return true;
+  });
   async function handleSaveConfig() {
-    if (quarterChangesBlocked || saving || !configured.data) return;
+    if (quarterChangesBlocked || periodDraft.offered || periodDraft.busy || saving || !configured.data) return;
     setConfigError('');
     setSaving(true);
     try {
+      const revision = await periodDraft.prepare(periodValue);
       const { error } = await supabase.rpc('set_current_submission_period_v2', {
         p_year: cfgYear,
         p_quarter: cfgQuarter,
       });
       if (error) throw error;
+      await periodDraft.complete(revision);
       logAction(undefined, 'CONFIG_CHANGE', {
         config_area: 'quarterly_submission_period',
         config_name: '当前季度填报周期',
@@ -299,7 +326,7 @@ function QuarterBar({
         </div>
 
         <div id={actionsId} data-actions className={`ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:[&_[role=menu]]:left-0! max-sm:[&_[role=menu]]:right-auto! ${showActions ? '' : 'max-sm:hidden'}`}>
-          <QuarterExport reportRef={reportRef} loadUsers={loadUsers} key={year + 'Q' + quarter} period={period} onImported={onImported} />
+          <QuarterExport actorId={actorId} reportRef={reportRef} loadUsers={loadUsers} key={year + 'Q' + quarter} period={period} onImported={onImported} />
           <a
             href={`/update?mode=all&year=${year}&quarter=${quarter}`}
             className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-transparent bg-transparent px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
@@ -351,7 +378,7 @@ function QuarterBar({
             <Button variant="secondary" disabled={saving} onClick={closePeriod}>取消</Button>
             <Button
               onClick={() => void handleSaveConfig()}
-              disabled={saving || configured.loading || !!configured.error || quarterChangesBlocked}
+              disabled={saving || configured.loading || !!configured.error || quarterChangesBlocked || periodDraft.offered || periodDraft.busy}
             >
               {saving ? '保存中…' : '确认切换'}
             </Button>
@@ -359,6 +386,7 @@ function QuarterBar({
         )}
       >
         <div className="space-y-3 text-sm">
+          <FormDraftPanel draft={periodDraft} />
           {configError && <p role="alert" className="text-red-800">{configError}</p>}
           {rollout.data?.quarter_configuration_frozen ? (
             <div role="status" className="rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
@@ -1106,6 +1134,13 @@ function SubmissionDataSection({
     requestKey, result, rows, loading, latestIds } = useVersionRows<MetricRow>('stock', year, quarter, revision);
   const [restoreTarget, setRestoreTarget] = React.useState<MetricRow | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
+  useDraftEntry('quarterlyRestore', target => {
+    if (!isOpenPeriod || loading || restoreTarget || target.parts[2] !== 'stock') return false;
+    const row = rows.find(item => !latestIds.has(String(item.id)) && formDraft('quarterlyRestore', year, quarter, 'stock', item.building_id).draftId === target.draft_id);
+    if (!row) return false;
+    setRestoreTarget(row);
+    return true;
+  });
   const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredRows = React.useMemo(() => {
     if (!normalizedSearch) return rows;
@@ -1321,6 +1356,13 @@ function FutureSupplySubmissionsSection({
     result, rows, loading, latestIds } = useVersionRows<SupplySubmission>('future', year, quarter, revision);
   const [restoreTarget, setRestoreTarget] = React.useState<SupplySubmission | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
+  useDraftEntry('quarterlyRestore', target => {
+    if (!isOpenPeriod || loading || restoreTarget || target.parts[2] !== 'future') return false;
+    const row = rows.find(item => !latestIds.has(String(item.id)) && formDraft('quarterlyRestore', year, quarter, 'future', item.future_supply_id).draftId === target.draft_id);
+    if (!row) return false;
+    setRestoreTarget(row);
+    return true;
+  });
   const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredRows = React.useMemo(() => {
     if (!normalizedSearch) return rows;
@@ -1488,6 +1530,7 @@ function safeUserId(value: string | null) {
 }
 
 export function SubmissionManager() {
+  const actorId = useAdminOperator()?.userId;
   const period = useSelectedQuarter();
   const reportRef = React.useRef<Report | null>(null);
   const [loadUsers] = React.useState(createDirectoryReader);
@@ -1541,6 +1584,7 @@ export function SubmissionManager() {
   return (
     <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto max-md:[&_:is(button,a,summary,select)]:min-h-11! max-md:[&_:is(button,a)]:min-w-11!`}>
       {subTab !== 'backfill' && <QuarterBar
+        actorId={actorId}
         reportRef={reportRef}
         loadUsers={loadUsers}
         period={period}
@@ -1570,7 +1614,7 @@ export function SubmissionManager() {
 
       <div key={subTab} role="tabpanel" className="flex min-h-80 min-w-0 flex-1 flex-col overflow-y-auto p-3 sm:p-5">
         {subTab === 'backfill' && (period.configured.data
-          ? <Backfill key={period.configured.data.year+':'+period.configured.data.quarter} active={period.configured.data} />
+          ? <Backfill key={period.configured.data.year+':'+period.configured.data.quarter} active={period.configured.data} account={actorId} />
           : period.configured.loading ? <p>正在读取填报季度…</p>
           : <ReadError message="无法确认当前填报季度，请先核对季度配置。" retry={period.configured.reload} />)}
         {needsNames && buildingNames.error && <ReadError message={buildingNames.error} retry={buildingNames.reload} />}

@@ -23,5 +23,5 @@ export type TraceJob = {
 export type TraceBoard = {
   summary: { total: number; qa_ms: number | null; ppt_ms: number | null; failure_rate: number | null;
     retry_rate: number | null; models: { selected_model: string | null; calls: number }[] };
-  langfuse_configured: boolean; jobs: TraceJob[]; job_total: number; runs: TraceRun[]; feedback_total: number; feedback: Review[];
+  langfuse_configured: boolean; jobs: TraceJob[]; job_total: number; runs: TraceRun[]; feedback_total: number; feedback_page?: number; feedback: Review[];
 };

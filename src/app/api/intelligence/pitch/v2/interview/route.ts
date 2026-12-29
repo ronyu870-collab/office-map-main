@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { pitchJson, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { runPitchInterview } from '@/src/lib/pitch-v2/interview';
 import { pitchInterviewResponseSchema } from '@/src/lib/pitch-v2/interview-contract';
@@ -6,7 +7,7 @@ import { readPitchInterviewRequest } from '@/src/lib/pitch-v2/interview-upload';
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/interview', withPitchRequest(async context => {
   const request = await readPitchInterviewRequest(context.request);
   if (!request.input) return request.status === 413
     ? pitchJson({ error: '本次上传超过容量。请拆分附件或粘贴关键内容。' }, 413)
@@ -20,4 +21,4 @@ export const POST = withPitchRequest(async context => {
   });
   pitchInterviewResponseSchema.parse(result);
   return pitchJson(result);
-});
+}));

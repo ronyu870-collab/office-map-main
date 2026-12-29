@@ -1,3 +1,5 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
 import { cleanup,fireEvent,render,screen,waitFor,within } from '@testing-library/react';
 import { afterEach,expect,it,vi } from 'vitest';
 import { ControlConfiguration,defaultConfiguration } from './ControlConfiguration';
@@ -86,6 +88,16 @@ it('groups every known tool and stages group changes without affecting other gro
  expect(site.getByRole('checkbox', { name: '楼宇筛选' })).toBeDisabled();
 });
 
+it('restores sparse model budgets without persisting empty objects or deleted model tombstones', async () => {
+ const { mergeDraft }=await import('@/src/lib/drafts/conflictResolver');
+ const { restoredControlConfiguration }=await import('./ControlConfiguration');
+ const draft=mergeDraft({},{config});
+ expect(draft.config).not.toHaveProperty('budget.modelLimits');
+ expect(restoredControlConfiguration(draft.config as typeof config)).toEqual(config);
+ const tombstone=mergeDraft(draft,{config:{budget:{modelLimits:{deleted:null}}}});
+ expect(restoredControlConfiguration(tombstone.config as typeof config).budget.modelLimits).toEqual({});
+ expect(()=>restoredControlConfiguration({} as typeof config)).toThrow();
+});
 it('compares a previously saved draft with live configuration and uses the server validation diff', async () => {
   const initial = { ...config, disabledTools: ['search_buildings'], budget: { ...config.budget, dailyUsd: 3 } };
   const act = vi.fn(async () => ({ expectedRevision: revision,
@@ -188,4 +200,36 @@ it('shows individual settings for the first publication, including inherited dep
   render(<ControlConfiguration initial={config} read={{ ...read, config: null }} act={vi.fn()} busy={false} onDirty={vi.fn()} />);
   expect(screen.getByText('modes.quick.model').closest('tr')).toHaveTextContent('沿用部署设置"synthetic"');
   expect(screen.getByText('budget.dailyUsd').closest('tr')).toHaveTextContent('沿用部署设置1');
+});
+
+it('预算草稿仅保存限额，恢复后重新校验且不沿用路由策略草稿', async () => {
+  const ws = formHarness();
+  const act = vi.fn(async () => ({ diff: [], expectedRevision: revision }));
+  const open = () => render(<ControlConfiguration read={read} initial={config} onDirty={vi.fn()} act={act} busy={false} budgetOnly />);
+  try {
+    const first = open();
+    const reason = screen.getByLabelText('发布原因');
+    expect(ws.actions).toHaveLength(0);
+    fireEvent.focus(reason);
+    fireEvent.change(reason, { target: { value: '复核日预算' } });
+    fireEvent.change(screen.getByLabelText('日预算（USD）'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText(/提醒阈值/), { target: { value: '72，91,' } });
+    await waitFor(() => expect(ws.first()?.data.form).toMatchObject({
+      reason: '复核日预算', thresholds: '72，91,', revision, config: { budget: { dailyUsd: 4 } },
+    }), { timeout: 4000 });
+    expect(ws.first().draft_id).toBe(formDraft('aiControl', 'budget').draftId);
+    expect(ws.first().data.form).not.toHaveProperty('config.disabledTools');
+    expect(ws.first().data.form).not.toHaveProperty('config.modes.quick.model');
+    first.unmount();
+    const second = open();
+    fireEvent.focus(screen.getByLabelText('日预算（USD）'));
+    fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }));
+    await waitFor(() => expect(screen.getByLabelText('发布原因')).toHaveValue('复核日预算'));
+    expect(screen.getByLabelText('日预算（USD）')).toHaveValue(4);
+    expect(screen.getByLabelText(/提醒阈值/)).toHaveValue('72，91,');
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '发布配置' })).toBeDisabled();
+    expect(act).not.toHaveBeenCalled();
+    second.unmount();
+  } finally { ws.restore(); }
 });

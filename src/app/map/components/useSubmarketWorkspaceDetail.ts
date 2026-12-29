@@ -43,7 +43,7 @@ export function useSubmarketWorkspaceDetail(name: string) {
   };
   const cancelEditing = () => { setEditor(null); setSaveError(null); };
   const save = async (draft: SubmarketProfileDraft, publish: boolean) => {
-    if (saving) return;
+    if (saving) return false;
     const parsed = submarketProfileSchema.safeParse(draft);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -51,7 +51,7 @@ export function useSubmarketWorkspaceDetail(name: string) {
       const field = issue.path[0] === 'research' ? groups[String(issue.path[1])] ?? '结构化研究' : '旧版资料';
       const row = typeof issue.path[2] === 'number' ? `第 ${issue.path[2] + 1} 项` : '';
       setSaveError(`${field}${row} · ${issue.code === 'custom' ? issue.message : '请检查必填内容、日期和字段格式。'}`);
-      return;
+      return false;
     }
     setSaving(true); setSaveError(null);
     try {
@@ -64,8 +64,10 @@ export function useSubmarketWorkspaceDetail(name: string) {
         profilePublished: next.profilePublished,
       } } : previous);
       setEditor(null);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : '保存失败');
+      return false;
     } finally { setSaving(false); }
   };
 

@@ -543,3 +543,32 @@ it('旧稿标为内部场景也须核验实际展示的成交与楼宇名称', a
   expect(readTopic).toHaveBeenCalledWith('transactions', [buildingId]);
   expect(mock.render).not.toHaveBeenCalled();
 });
+
+it('已生成的 PDF 在首个来源审计和流取消同时挂起时仍在三秒内拒绝交付', async () => {
+  const { plan, deck } = await pinnedStackingFixture();
+  mock.manage.mockReset().mockResolvedValue(undefined);
+  mock.sourceAccess.mockReset().mockResolvedValue([]);
+  const { withAuditedStackingDelivery } = await vi.importActual<typeof import('@/src/lib/pitch-shared/visual-data/stacking-delivery')>(
+    '@/src/lib/pitch-shared/visual-data/stacking-delivery');
+  const insert = vi.fn(() => new Promise<never>(() => {}));
+  mock.audit.mockImplementationOnce((context, pins, delivery, prepare) => withAuditedStackingDelivery(
+    { ...context, client: { from: () => ({ insert }) } }, pins, delivery, prepare));
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  const attachment = new Response(new ReadableStream({ cancel }), { headers: {
+    'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="fixture.pdf"',
+  } });
+  const render = vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(attachment);
+  vi.useFakeTimers();
+  try {
+    const settled = vi.fn();
+    const result = post(plan, deck).then(settled);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(insert).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledOnce();
+    await result;
+    const response = settled.mock.calls[0][0] as Response;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  } finally { vi.useRealTimers(); render.mockRestore(); }
+});

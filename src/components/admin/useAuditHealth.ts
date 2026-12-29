@@ -6,6 +6,17 @@ export interface AuditHealth {
   storage_history?: { day: string; bytes: number; estimated_rows: number }[];
   pending_sample?: { id: string; action_type: string; target_id?: string; created_at: string }[];
   auth?: { failed_logins: number; inspected: number } | null;
+  drafts?: {
+    open_conflicts: number; pending_files: number; denied_24h: number; failures_24h: number; admin_restores_24h: number;
+    stale_sync?: number; failed_files?: number; pending_submissions?: number;
+    save_attempts?: number; save_successes?: number; save_mean_ms?: number | null;
+    restore_attempts?: number; restore_successes?: number;
+  };
+  outbox?: {
+    pending: number; retrying: number; oldest: string | null;
+    dead_letter_count?: number; oldest_pending_age_seconds?: number | null;
+  };
+  outbox_storage_bytes?: number;
   repeated_operations?: number;
   permission_changes?: number;
   summary: {

@@ -1,3 +1,6 @@
+import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { rememberDraft } from '@/src/lib/drafts/resume';
 import React from 'react'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -214,4 +217,18 @@ it('discovers an unconfigured table from a direct link', async () => {
   history.replaceState({}, '', '/admin?section=database&tab=tables&table=extra_table')
   render(<DatabaseManagerEntry />)
   await waitFor(() => expect(state.discover).toHaveBeenCalledTimes(1))
+})
+
+it('从草稿中心切换表格时，延后至目标表挂载再消费恢复请求', async () => {
+  const ws = formHarness()
+  try {
+    const item = ws.seed(formDraft('gridEdit', 'building_metrics', 'row-id'), { values: {} })
+    history.replaceState({}, '', '/admin?section=database&tab=tables#my-draft')
+    expect(rememberDraft(item)).toBe(true)
+    render(<DatabaseManagerEntry />)
+    await waitFor(() => expect(screen.getByTestId('current')).toHaveTextContent('building_metrics.'))
+    expect(location.hash).toBe('#my-draft')
+    expect(state.discover).not.toHaveBeenCalled()
+    expect(ws.actions).toHaveLength(0)
+  } finally { ws.restore() }
 })

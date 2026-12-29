@@ -3,7 +3,8 @@ import { futureSupplyDate } from '@/src/lib/future-supply-status';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 
 import * as React from 'react';
-import { AppHeader, Button } from '@/src/components/ui';
+import { AppHeader } from '@/src/components/ui/AppHeader';
+import { Button } from '@/src/components/ui/Button';
 import { SearchBar } from '@/src/components/SearchBar';
 import { ChevronDown, ChevronLeft, X } from 'lucide-react';
 import { futureSupplyDisplayLabel, type ActiveFilterChip } from '../model/mapDomain';
@@ -71,7 +72,6 @@ export function FullBuildingList({ active, searchContextKey, buildings, queryKey
   React.useEffect(() => {
     if (previousQuery.current === queryKey) return;
     previousQuery.current = queryKey;
-    if (reading) reading.fullScroll = 0;
     savedScroll.current = 0;
     resetScroll();
   }, [queryKey, resetScroll]);
@@ -113,7 +113,9 @@ export function FullBuildingList({ active, searchContextKey, buildings, queryKey
         </div>
       </div>
       <div className={styles.scroll} ref={scrollRef} data-testid="full-list-scroll" onScroll={event => {
-        if (active) { savedScroll.current = event.currentTarget.scrollTop; if (reading) reading.fullScroll = event.currentTarget.scrollTop; }
+        // useMapReadingScroll persists the shared position and handles layout
+        // changes. This local copy restores the retained list on tab changes.
+        if (active) savedScroll.current = event.currentTarget.scrollTop;
       }}>
         <div className={styles.content}>
           {(moreFilterChips.length > 0 || compareGroupCount > 0 || requirementContext || competitorContext) ? (

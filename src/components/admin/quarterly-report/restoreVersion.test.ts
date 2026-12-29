@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildRestoreOverrideRow,
+  commitRestoreVersion,
   computeLatestRowIds,
   defaultRestoreReason,
   diffRestoreMaster,
@@ -9,6 +10,9 @@ import {
   restoreTabForGrade,
 } from './restoreVersion';
 import type { MetricRow, SupplySubmission } from './model';
+
+const submit = vi.hoisted(() => vi.fn());
+vi.mock('@/src/services/adminSubmission', () => ({ adminSubmission: submit }));
 
 const baseStock = (overrides: Partial<MetricRow> = {}): MetricRow => ({
   id: 'sub-1',
@@ -33,6 +37,17 @@ const baseStock = (overrides: Partial<MetricRow> = {}): MetricRow => ({
 });
 
 describe('single-building historical version restore', () => {
+  it.each([undefined, null, 'invalid', '2026-02-31T09:30:00Z', 17])(
+    '数量正确但缺少有效提交时间时不确认历史恢复 %#', async submitted_at => {
+      const targetRow = baseStock();
+      const options = {
+        kind: 'stock', entityId: targetRow.building_id, tab: 'GradeA', period: { year: 2026, quarter: 3 },
+        targetRow, latest: baseStock({id:'latest',asking_rent:320}), masterArea: 10000, reason: '恢复历史版本',
+      } as const;
+      submit.mockResolvedValueOnce({regular_count:1,future_count:0,submitted_at});
+      await expect(commitRestoreVersion(options)).rejects.toThrow('恢复结果未确认');
+    });
+
   it('computes only genuine field diffs between current latest and historical target', () => {
     const latest = baseStock({
       id: 'sub-2',

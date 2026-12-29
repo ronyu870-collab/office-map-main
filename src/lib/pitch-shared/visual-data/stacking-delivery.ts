@@ -1,3 +1,4 @@
+import { AuditBudget, cancelDelivery, retainBudget } from '../../audit/protectedDelivery';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import type { PitchContext } from '../data/store';
 import type { ProposalAudience } from '../../pitch/integration-contracts';
@@ -26,6 +27,7 @@ export async function withAuditedStackingDelivery(ctx: PitchContext, selectedPin
     references.set(pin.id, pin.versionHash);
     byBuilding.set(buildingId, references);
   }
+  const budget = new AuditBudget();
   const auditedPreparation = [...byBuilding].reduceRight<() => Promise<Response>>((run, [buildingId, references]) => () =>
     withCriticalAudit(ctx.client, {
       user_id: ctx.identity.actorId, action_type: 'STACKING_PLAN_EXPORT', module: 'stacking-plan',
@@ -36,9 +38,13 @@ export async function withAuditedStackingDelivery(ctx: PitchContext, selectedPin
       const response = await run();
       if (response.ok) record({ phase: 'export_authorized', stage: delivery.stage, format: delivery.format });
       return response;
-    }, true), async () => {
+    }, true, budget), async () => {
     const response = await prepare();
-    if (response.ok) await reauthorize();
+    if (response.ok) {
+      try { await reauthorize(); }
+      catch (error) { await cancelDelivery(response, error); throw error; }
+      retainBudget(response, budget);
+    }
     return response;
   });
   return auditedPreparation();

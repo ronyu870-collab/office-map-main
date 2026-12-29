@@ -1,6 +1,12 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { formDraft } from '@/src/lib/drafts/registry';
+import { LongTextArea } from '@/src/components/drafts/LongTextArea';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
+import { containsSensitiveText } from '@/src/lib/drafts/security'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ArrowUpRight, ChevronLeft, ChevronRight, FileText, Search, Upload, X } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
@@ -28,7 +34,7 @@ const sources = {
 } as const
 
 type LedgerStatusFilter = 'all' | 'indexed' | 'pending_index' | 'unlinked' | 'archived'
-type Edit = { item?: Material; filename: string; content: string; building_id: string; dirty: boolean }
+type Edit = { item?: Material; original?: File; filename: string; content: string; building_id: string; dirty: boolean }
 
 function indexAction(item: Material, indexing: string) {
   if (item.original_location !== 'cloud' || item.status !== 'ready' || !item.linked || !item.ai_enabled
@@ -61,6 +67,29 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
     return rawItems.filter(item => (!buildingId || item.building_id === buildingId) &&
       (!q || [item.building_name, item.original_name, item.markdown_filename].join(' ').toLowerCase().includes(q)))
   }, [rawItems, buildingId, term])
+
+  function editLinked(item: Material) {
+    void run(async () => {
+      const detail = await authFetch(ledger + '?id=' + item.id)
+      if (detail.id !== item.id) throw Error('资料已变化，请刷新后核对。')
+      setEdit({ item: detail, content: detail.markdown_inline_content, filename: detail.markdown_filename || '资料.md',
+        building_id: '', dirty: false })
+    })
+  }
+  useDraftEntry('knowledge', request => {
+    if (!scopedItems || edit || busy) return false
+    const [id, kind] = request.parts
+    const item = scopedItems.find(row => row.id === id)
+    if (id === 'new' && kind === (buildingId ?? 'all')) {
+      setEdit({ filename: '资料.md', content: '', building_id: matchingBuilding?.id ?? '', dirty: false })
+    } else if (item && kind === 'edit') {
+      if (item.linked) editLinked(item)
+      else if (item.mime_type === 'application/pdf')
+        setEdit({ item, filename: '资料.md', content: '', building_id: item.building_id, dirty: false })
+      else return false
+    } else return false
+    return true
+  })
 
   const counts = useMemo(() => {
     const items = scopedItems ?? []
@@ -156,6 +185,10 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
               <Upload size={15} aria-hidden="true" />
               上传独立 Markdown 文档
             </button>
+            <button type="button" className={s.inlineActionBtn} disabled={busy}
+              onClick={() => setEdit({ filename: '资料.md', content: '', building_id: matchingBuilding?.id ?? '', dirty: false })}>
+              继续独立文档草稿
+            </button>
           </div>
           <input
             type="file"
@@ -177,7 +210,9 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
                 } catch {
                   throw Error('请将文档另存为 UTF-8 后重传')
                 }
-                setEdit({ item, filename: file.name, building_id: matchingBuilding?.id ?? '', content, dirty: true })
+                if (containsSensitiveText(content)) throw new Error('文档含敏感信息，请移除后再上传。')
+                draftOriginal(file)
+                setEdit({ item, original: file, filename: file.name, building_id: matchingBuilding?.id ?? '', content, dirty: true })
               })
             }}
           />
@@ -315,21 +350,17 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
                               className={s.inlineActionBtn}
                               disabled={busy}
                               onClick={() =>
-                                void run(async () => {
-                                  const detail = await authFetch(ledger + '?id=' + item.id)
-                                  setEdit({
-                                    item: detail,
-                                    content: detail.markdown_inline_content,
-                                    filename: detail.markdown_filename || '资料.md',
-                                    building_id: '',
-                                    dirty: false,
-                                  })
-                                })
+                                editLinked(item)
                               }
                             >
                               查看与编辑
                             </button>
                           )}
+                          {!item.linked && item.mime_type === 'application/pdf' &&
+                            <button type="button" className={s.inlineActionBtn} disabled={busy}
+                              onClick={() => setEdit({ item, filename: '资料.md', content: '', building_id: item.building_id, dirty: false })}>
+                              继续关联草稿
+                            </button>}
                           {(item.linked || item.mime_type === 'application/pdf') && (
                             <button
                               type="button"
@@ -467,69 +498,169 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
           </>
         )}
 
-        {edit && (
-          <Dialog
-            open
-            soft
-            size="lg"
-            title={edit.item ? '查看与编辑 Markdown' : '上传独立 Markdown 文档'}
-            dismissible={!busy}
-            onOpenChange={open => {
-              if (!open && (!edit.dirty || window.confirm('放弃尚未保存的修改？'))) setEdit(undefined)
-            }}
-          >
-            <form
-              className={s.form}
-              onSubmit={e => {
-                e.preventDefault()
-                void run(async () => {
-                  const action = edit.item
-                    ? { action: 'markdown', ...bound(edit.item) }
-                    : { action: 'standalone', building_id: edit.building_id }
-                  await send(ledger, { ...action, filename: edit.filename, content: edit.content }, edit.item ? 'PATCH' : 'POST')
-                  setEdit(undefined)
-                  await refreshLedger(edit.item?.building_id ?? edit.building_id)
-                })
-              }}
-            >
-              {edit.item ? (
-                <strong className={s.dialogSubject}>{edit.item.original_name}</strong>
-              ) : (
-                <label className={s.fieldLabel}>
-                  <span>所属楼宇</span>
-                  <select required value={edit.building_id} onChange={e => setEdit({ ...edit, building_id: e.target.value })}>
-                    <option value="">选择楼宇</option>
-                    {buildings.map(row => (
-                      <option value={row.id} key={row.id}>
-                        {row.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <label className={s.fieldLabel}>
-                <span>{edit.filename}</span>
-                <textarea
-                  required
-                  rows={14}
-                  disabled={busy}
-                  value={edit.content}
-                  onChange={e => setEdit({ ...edit, dirty: true, content: e.target.value })}
-                />
-              </label>
-              {edit.item?.linked && edit.dirty && (
-                <p className={s.helperNote}>保存会替换现有正文并移除旧切片，请重新入库。</p>
-              )}
-              {warning && <p className={s.alertBanner} role="alert">{warning}</p>}
-              <div className={s.formFooterActions}>
-                <button className={s.primaryBtn} disabled={busy || !edit.dirty || !edit.content.trim()}>
-                  {busy ? '正在保存…' : '保存 Markdown'}
-                </button>
-              </div>
-            </form>
-          </Dialog>
-        )}
+        {edit && <KnowledgeEditor key={edit.item?.id ?? 'new'} edit={edit} setEdit={setEdit}
+          buildingId={buildingId} buildings={buildings} busy={busy} warning={warning} run={run} refresh={() => refreshLedger(edit.item?.building_id ?? edit.building_id)} />}
       </div>
     </section>
+  )
+}
+
+// Larger UTF-8 bodies can exceed the 2 MiB JSONB envelope even though a ledger
+// accepts 3 MB. Keep an editable copy separate from the unmodified import.
+const inlineLimit = 320_000
+function KnowledgeEditor({ edit, setEdit, buildingId, buildings, busy, warning, run, refresh }: {
+  edit: Edit; setEdit: (value?: Edit) => void; buildingId?: string | null; buildings: Building[]
+  busy: boolean; warning: string; run: (task: () => Promise<void>) => Promise<void>; refresh: () => Promise<unknown>
+}) {
+  const [initial] = useState(() => edit.original ? [draftOriginal(edit.original)] : [])
+  const [base, setBase] = useState(edit.item?.revision ?? null)
+  const [operationId, setOperationId] = useState<string>(() => crypto.randomUUID())
+  const [bodySlot, setBodySlot] = useState(initial[0] && edit.content.length > inlineLimit ? initial[0].slot : '')
+  const [originalSlot, setOriginalSlot] = useState(initial[0]?.slot ?? '')
+  const [reading, setReading] = useState('')
+  const [problem, setProblem] = useState('')
+  const [pendingBody, setPendingBody] = useState('')
+  const [closing, setClosing] = useState(false)
+  const stale = base !== (edit.item?.revision ?? null)
+  const draft = useFileFormDraft({
+    form: formDraft('knowledge', edit.item?.id ?? 'new', edit.item ? 'edit' : buildingId ?? 'all'),
+    initial, paused: !!reading || busy || !!problem || !!pendingBody, value: { filename: edit.filename, building_id: edit.building_id,
+      content: edit.content.length > inlineLimit ? '' : edit.content, bodySlot, originalSlot, base, operationId },
+    dirty: edit.dirty,
+    onRecover: (value, sources) => {
+      if (value.bodySlot && !sources.some(source => source.slot === value.bodySlot)) throw new Error('找不到完整正文。')
+      if (value.operationId) setOperationId(value.operationId)
+      setBase(value.base); setOriginalSlot(value.originalSlot || ''); setBodySlot(value.bodySlot || '')
+      setReading(value.bodySlot || ''); setProblem(''); setPendingBody('')
+      setEdit({ item: edit.item, content: value.content ?? '', building_id: value.building_id ?? '',
+        filename: value.filename, dirty: true })
+    },
+  })
+  const largeFile = reading && draft.items.find(source => source.slot === reading)?.file
+  useEffect(() => {
+    if (!largeFile) return
+    let live = true
+    void largeFile.arrayBuffer().then(bytes => {
+      if (!live) return
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      setEdit({ ...edit, content }); setReading('')
+    }).catch(() => { if (live) setProblem('正文解码失败，请从原设备重试。') })
+    return () => { live = false }
+  }, [largeFile, edit, setEdit])
+  const { setItems: setBodyFiles } = draft
+  // Wait for a pause before minting a new immutable upload for a large body.
+  // The original import remains distinct even after editing back below the limit.
+  useEffect(() => {
+    if (!pendingBody || !draft.cloud.identity) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    const stage = () => {
+      const body = draftOriginal(new File([pendingBody], '编辑正文.md', { type: 'text/markdown' }))
+      setBodyFiles(current => [...current.filter(source => source.slot === originalSlot), body])
+      setBodySlot(body.slot)
+      setPendingBody('')
+    }
+    const hidden = () => { if (document.visibilityState === 'hidden') stage() }
+    const timer = window.setTimeout(stage, closing ? 0 : 750)
+    window.addEventListener('beforeunload', warn)
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('beforeunload', warn)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [pendingBody, draft.cloud.identity, setBodyFiles, originalSlot, closing])
+  useEffect(() => {
+    if (!closing || pendingBody) return
+    let live = true
+    void draft.waitLocal().then(() => { if (live) setEdit() }).catch(() => {
+      if (live) { setClosing(false); setProblem('本机未能保存，请保留页面重试。') }
+    })
+    return () => { live = false }
+  }, [closing, pendingBody, draft, setEdit])
+  function change(content: string) {
+    const sensitive = containsSensitiveText(content)
+    setProblem(sensitive ? '正文含敏感信息，本次内容不会写入草稿。' : '')
+    if (!sensitive) {
+      const large = !!draft.cloud.identity && content.length > inlineLimit
+      setPendingBody(large ? content : '')
+      if (!large && bodySlot) {
+        draft.setItems(current => current.filter(source => source.slot === originalSlot))
+        setBodySlot('')
+      }
+    } else setPendingBody('')
+    setEdit({ ...edit, dirty: true, content })
+  }
+  const blocked = busy || closing || !!pendingBody || draft.busy || draft.offered || !!draft.progress.missing || stale || !!problem || !!reading
+  return (
+    <Dialog
+      open
+      soft
+      size="lg"
+      title={edit.item ? '查看与编辑 Markdown' : '上传独立 Markdown 文档'}
+      dismissible={!busy}
+      onOpenChange={open => {
+        if (open) return
+        if (draft.cloud.identity && !problem) setClosing(true)
+        else if (!edit.dirty || window.confirm('放弃尚未保存的修改？')) setEdit()
+      }}
+    >
+      <FormDraftPanel draft={draft} />
+      {stale && <p role="alert">台账版本已更新，请核对新正文后再决定是否替换。
+        <button className={s.inlineActionBtn} onClick={() => setBase(edit.item?.revision ?? null)}>已核对最新版本</button></p>}
+      {problem && <p role="alert">{problem}</p>}
+      {!!pendingBody && <p role="status">正在整理长文…</p>}
+      <form
+        className={s.form}
+        onSubmit={e => {
+          e.preventDefault()
+          if (blocked) return
+          void run(async () => {
+            const revision = await draft.prepare()
+            const action = edit.item
+              ? { action: 'markdown', ...bound(edit.item) }
+              : { action: 'standalone', building_id: edit.building_id, operation_id: operationId }
+            await send(ledger, { ...action, filename: edit.filename, content: edit.content }, edit.item ? 'PATCH' : 'POST')
+            await draft.complete(revision)
+            setEdit()
+            await refresh()
+          })
+        }}
+      >
+        {edit.item ? (
+          <strong className={s.dialogSubject}>{edit.item.original_name}</strong>
+        ) : (
+          <label className={s.fieldLabel}>
+            <span>所属楼宇</span>
+            <select required disabled={busy} value={edit.building_id} onChange={e => setEdit({ ...edit, dirty: true, building_id: e.target.value })}>
+              <option value="">选择楼宇</option>
+              {buildings.map(row => (
+                <option value={row.id} key={row.id}>
+                  {row.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className={s.fieldLabel}>
+          <span>{edit.filename}</span>
+          <LongTextArea
+            required
+            rows={14}
+            disabled={busy || closing || !!reading}
+            value={edit.content}
+            onValue={change}
+          />
+        </label>
+        {edit.item?.linked && edit.dirty && (
+          <p className={s.helperNote}>保存会替换现有正文并移除旧切片，请重新入库。</p>
+        )}
+        {warning && <p className={s.alertBanner} role="alert">{warning}</p>}
+        <div className={s.formFooterActions}>
+          <button className={s.primaryBtn} disabled={blocked || !edit.dirty || !edit.content.trim()}>
+            {busy ? '正在保存…' : '保存 Markdown'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   )
 }

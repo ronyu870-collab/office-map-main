@@ -33,6 +33,7 @@ beforeEach(() => {
 describe('shared grid write session', () => {
   it('revises by stable ID and voids only with a reason, preserving the original row', async () => {
     const { result, refresh } = setup(undefined, { ...config, table: 'lease_transactions',
+      beforeSave: values => ({ ...values, industry: '', sub_industry: '旧分类' }),
       cols: [{ key: 'remarks', label: '备注', type: 'text' }] })
     act(() => result.current.startEdit(row))
     act(() => result.current.setEditBuf({ ...row, remarks: '已核实' }))
@@ -40,10 +41,10 @@ describe('shared grid write session', () => {
     await act(async () => { expect(await result.current.saveEdit()).toBe(true) })
     await act(async () => { expect(await result.current.deleteRow('row-2', undefined, '  ')).toBe(false) })
     expect(state.traces).toHaveLength(1)
-    await act(async () => { expect(await result.current.deleteRow('row-2', undefined, ' 重复 ')).toBe(true) })
+    await act(async () => { expect(await result.current.deleteRow('row-2', undefined, ' 重复 ', 'attempt')).toBe(true) })
     expect(state.traces).toEqual([
       ['rpc', 'revise_lease_transaction_v1', { p_source_id: row.id, p_expected_updated_at: row.updated_at, p_patch: { remarks: '已核实' }, p_request_id: expect.any(String) }],
-      ['rpc', 'void_lease_transaction_v1', { p_id: 'row-2', p_reason: '重复', p_request_id: expect.any(String) }],
+      ['rpc', 'void_lease_transaction_v1', { p_id: 'row-2', p_reason: '重复', p_request_id: 'attempt' }],
     ])
     expect(refresh).toHaveBeenCalledTimes(2)
   })

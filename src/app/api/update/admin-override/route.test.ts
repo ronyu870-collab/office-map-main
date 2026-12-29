@@ -72,3 +72,18 @@ it('requires a checked latest brochure or explicit absence only for a stock prop
     expected_id: 'latest', property_management: '历史物业' }] }
   expect((await send(future)).status).toBe(200)
 })
+
+it('protects master changes even when no draft could be saved and never reroutes a restore', async () => {
+  const row = { building_id: project, expected_id: 'v1', owner: '新业主', master_expected: snapshot,
+    master: { before: { owner: '当前业主', notes: '旧备注' }, notes: '新备注' } }
+  const direct = { ...period, p_request_id: project, p_regular_rows: [row], p_future_rows: [] }
+  expect((await send(direct)).status).toBe(200)
+  expect(rpc).toHaveBeenCalledWith('submit_quarterly_admin_override_draft_v1', { ...direct, p_draft: null })
+  const p_draft = { draft_pk: project, version: 3, operation_id: project, final: false }
+  expect((await send({ ...direct, p_draft })).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('submit_quarterly_admin_override_draft_v1', { ...direct, p_draft })
+  expect((await send({ ...direct, p_regular_rows: [{ ...row, master_expected: undefined }], p_draft })).status).toBe(400)
+  expect((await send({ ...restore, p_draft })).status).toBe(400)
+  expect((await send({ ...restore, p_regular_rows: [{ ...restore.p_regular_rows[0], master: row.master }] })).status).toBe(400)
+  expect(rpc).toHaveBeenCalledTimes(2)
+})

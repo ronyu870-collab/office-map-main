@@ -1,5 +1,6 @@
 'use client';
 import { formatLeaseStartMonth } from '../leaseEntryModel';
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
@@ -147,7 +148,7 @@ export default function LeaseHistoryPage() {
   const [manager,setManager]=React.useState<{id:string;name:string}|null>(null);
   const [voided,setVoided]=React.useState(false);
   useDocumentTitle(voided ? ['已作废', '成交库'] : ['成交数据库']);
-  const [voidRow,setVoidRow]=React.useState<LeaseReadRecord|null>(null);
+  const [voidRow,setVoidRow]=React.useState<Pick<LeaseReadRecord, 'read_id' | 'company'> | null>(null);
   const [editing,setEditing]=React.useState<LeaseTransaction|null>(null);
   const [editError,setEditError]=React.useState('');
   const [selectedRecord, setSelectedRecord] = React.useState<LeaseReadRecord | null>(null);
@@ -432,6 +433,18 @@ export default function LeaseHistoryPage() {
     }
   };
   const canManage=manager && canReadHistory && !getImpersonationTargetUserId();
+  useDraftEntry('leaseVoid', target => {
+    const id = target.parts[0];
+    if (!canManage || manager?.id !== target.owner_id || !/^[a-f\d-]{36}$/i.test(id)) return false;
+    // This read verifies the original row even when it moved off the first page.
+    // Only the reason editor opens. The actual void still needs a separate click.
+    void leaseVersions(id).then(rows => {
+      const row = rows.find(item => item.id === id && item.record_status === 'active');
+      if (row) setVoidRow({ read_id: 'live:' + id, company: row.company ?? '' });
+      else setEditError('这条成交已变化，请先查看最新版本。');
+    }).catch(() => setEditError('暂时无法核对原成交，请刷新后重试。'));
+    return true;
+  });
   const refresh=()=>{
     knownCount.current=null;
     setSelectedRecord(null);setRecords([]);

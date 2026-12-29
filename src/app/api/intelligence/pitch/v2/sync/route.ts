@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { syncDeckWithCandidates } from '@/src/lib/pitch-v2/deck-sync';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
@@ -15,7 +16,7 @@ const syncSchema = z.object({
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-export const POST = withPitchRequest(async context => {
+export const POST = withAuditOutcome('intelligence/pitch/v2/sync', withPitchRequest(async context => {
   const parsed = syncSchema.safeParse(await context.request.json().catch(() => null));
   if (!parsed.success) return pitchJson({ error: '请至少选择 1 栋获权楼宇后再同步方案。' }, 400);
   const previous = readPitchSourceReceipt(parsed.data.deck, context.actor.actorId);
@@ -36,4 +37,4 @@ export const POST = withPitchRequest(async context => {
     candidates: rows.map(row => ({ ...row, matchStatus: 'pinned' as const, matchReason: '工作台已同步楼宇。' })),
     summary: synced.summary,
   });
-});
+}));

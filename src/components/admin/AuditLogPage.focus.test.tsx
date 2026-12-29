@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { AuditLogPage } from './AuditLogPage';
 import { AdminEditProtection } from './AdminEditProtection';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const fixture = vi.hoisted(() => ({
+  actor: 'synthetic-admin',
   longPage: false, failPage: false,
   objectQueries: [] as string[], countQueries: [] as string[], predicates: [] as unknown[][], rpc: vi.fn(), aiList: vi.fn(),
   holdRows: null as null | { term: string; until: Promise<void> }, rowSignals: new Map<string, AbortSignal>(),
@@ -35,7 +37,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { rpc: fixture.rpc, 
     then(resolve: (value: unknown) => unknown) {
       const names = fixture.longPage ? Array.from({ length: 51 }, (_, i) => `测试楼宇 ${i}`) : ['Alpha 东楼', 'Alpha 西楼', 'Alps 楼'];
       const rows = names.map((target_name, index) => ({
-        id: index + 1, user_id: 'synthetic-admin', actor_kind: 'user', actor_name: '测试管理员',
+        id: index + 1, user_id: fixture.actor, actor_kind: 'user', actor_name: '测试管理员',
         action_type: 'BUILDING_PHOTO_IMPORT', target_name, created_at: '2026-11-05T10:00:00Z',
         details: { photo_count: 1 },
       })).filter(row => row.target_name.includes(objectQuery));
@@ -65,6 +67,7 @@ const health = {
   retention: { ordinary_days: 90, automatic_cleanup: false }, storage_bytes: 1024, estimated_rows: 40,
 };
 beforeEach(() => {
+  fixture.actor = 'synthetic-admin';
   fixture.objectQueries = []; fixture.countQueries = []; fixture.holdRows = null; fixture.rowSignals.clear();
   fixture.predicates = [];
   fixture.longPage = false;
@@ -252,6 +255,36 @@ test('exports the advanced filters through the protected audit export route', as
   });
 });
 
+test('links business and authentication evidence by account in a bounded interval without exposing authentication details', async () => {
+  const actor = fixture.actor = '00000000-0000-4000-8000-000000000123';
+  const anchor = '2026-11-05T10:00:00.000Z';
+  const login = '2026-11-05T09:58:09.123Z';
+  fixture.rpc.mockImplementation((name: string) => ({
+    abortSignal: async () => ({ data: name === 'admin_audit_health' ? health : name === 'admin_auth_timeline' ? [{
+      id: 'event-1', user_id: actor, action: 'login', created_at: login, result: 'success',
+      metadata: { context_source: 'auth_audit', private_detail: 'not-for-display' },
+    }] : [], error: null }),
+  }));
+  render(<AuditLogPage />);
+  const row = (await screen.findByText('Alpha 东楼')).closest('article')!;
+  fireEvent.click(row.querySelector('button[aria-expanded]')!);
+  fireEvent.click(await screen.findByText('查看前后 30 分钟的登录记录'));
+  const auth = await screen.findByRole('button', { name: '登录' });
+  expect(fixture.rpc).toHaveBeenCalledWith('admin_auth_timeline', {
+    p_user_id: actor, p_at: anchor, p_limit: 51, p_offset: 0,
+  });
+  expect(screen.getByText(/可能涉及多次登录/)).toBeVisible();
+  fireEvent.click(auth);
+  expect(document.body.textContent).not.toContain('not-for-display');
+  fixture.predicates = [];
+  fireEvent.click(screen.getByText('查看前后 30 分钟的业务操作'));
+  await waitFor(() => expect(fixture.predicates).toEqual(expect.arrayContaining([
+    ['in', 'user_id', [actor]], ['gte', 'occurred_at', '2026-11-05T09:28:09.123Z'],
+    ['lte', 'occurred_at', '2026-11-05T10:28:09.123Z'],
+  ])));
+  expect(screen.getByText('查看该账号全部操作')).toBeVisible();
+});
+
 function loginRows(count: number, failNext = false) {
   fixture.rpc.mockImplementation((name: string, options: { p_limit: number; p_offset: number }) => ({
     abortSignal: async () => {
@@ -377,6 +410,34 @@ test('业务日志翻页失败后清空旧计数、更新时间和游标，重�
   fixture.failPage = false;
   fireEvent.click(screen.getByRole('button', { name: '重试读取' }));
   expect(await screen.findByText('第 1 页')).toBeInTheDocument();
+});
+
+test('在系统健康编辑保留天数时保持焦点，切回访问轨迹搜索后保留焦点和光标', async () => {
+  const user = userEvent.setup();
+  render(<AdminEditProtection><AuditLogPage initialView="health" /></AdminEditProtection>);
+  const days = await screen.findByRole('spinbutton', { name: '普通事件建议保留天数' });
+  await user.clear(days);
+  await user.keyboard('9');
+  expect(days).toBeInvalid();
+  expect(days).toHaveFocus();
+  await user.keyboard('0');
+  expect(days).toHaveValue(90);
+  expect(days).toBeValid();
+  expect(days).toHaveFocus();
+
+  await user.click(screen.getByRole('button', { name: '访问轨迹' }));
+  await screen.findByText('Alpha 西楼');
+  const input = screen.getByRole<HTMLInputElement>('searchbox', { name: '关键词' });
+  await user.type(input, 'Alpa 东');
+  await screen.findByText('没有符合条件的日志');
+  expect(input).toHaveFocus();
+  input.setSelectionRange(3, 3);
+  await user.keyboard('h');
+  await screen.findByText('Alpha 东楼');
+  expect(screen.queryByText('Alpha 西楼')).not.toBeInTheDocument();
+  expect(input).toHaveValue('Alpha 东');
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(4);
 });
 
 test('保留策略验证整数天数，只在真的修改后拦截审计页签切换', async () => {

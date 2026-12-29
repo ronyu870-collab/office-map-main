@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { configClient } from '@/src/lib/system-config/service';
 import { hasImpersonationHeaders, IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER } from '@/src/services/impersonationHeaders';
@@ -47,5 +48,5 @@ async function handle(request: Request, update: boolean) {
 }
 
 export async function GET(request: Request) { return handle(request,false); }
-export async function PATCH(request: Request) { return handle(request,true); }
-export async function POST(request: Request) { return handle(request,true); }
+export const PATCH = withAuditOutcome('notifications', async function (request: Request) { return handle(request,true); });
+export const POST = withAuditOutcome('notifications', async function (request: Request) { return handle(request,true); });

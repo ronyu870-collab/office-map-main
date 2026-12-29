@@ -1,3 +1,5 @@
+import { AuditBudget } from '@/src/lib/audit/protectedDelivery';
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { managementClient } from '@/src/app/api/admin/managementAccess';
@@ -53,20 +55,34 @@ async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId:
 }
 
 async function control(token: string, action: 'binding' | 'current' | 'directory' | 'start' | 'switch' | 'end' | 'cancel',
-  target: string | null, sessionId: string | null, operation?: { seq: number; id: string }) {
-  const { data, error } = await configClient(token).rpc('impersonation_control_v1', {
+  target: string | null, sessionId: string | null, operation?: { seq: number; id: string; actor: string }) {
+  const request = configClient(token).rpc('impersonation_control_v1', {
     p_action: action, p_target: target, p_session: sessionId,
     ...(operation && { p_operation_seq: operation.seq, p_operation_id: operation.id }),
   });
+  const { data, error } = await new AuditBudget().wait(async signal =>
+    typeof request.abortSignal === 'function' ? request.abortSignal(signal) : request);
   if (error?.code === '40001' || error?.code === '23505') return failed('模拟会话已变化，请刷新后再试。', 409);
   if (error?.message === 'LOGIN_REVOKED') return failed('当前设备登录已失效，请重新登录后再模拟。', 403);
   if (error?.code === '42501') return failed('模拟权限已变化、账号不可用或会话已到期。', 403);
   if (error?.code === '22023') return failed('请选择其他可用员工。', 400);
   if (error || !data) return unavailable();
+  // The binding and the audit rows are committed by the same transaction.
+  // Never acknowledge a missing, unrelated or malformed transaction result.
+  if (action === 'start' || action === 'switch') {
+    if (!operation || data.active !== true || !isUuid(data.session_id) || data.session_id === sessionId
+      || data.admin_user_id !== operation.actor || data.user_id !== target
+      || data.operation_seq !== operation.seq) return unavailable();
+  }
+  if (action === 'end' && (data.ended !== true || data.session_id !== sessionId)) return unavailable();
+  if (action === 'cancel' && (!operation || data.ended !== true || data.operation_id !== operation.id)) return unavailable();
+  if (action === 'current' && target && (data.active !== true || data.session_id !== sessionId || data.user_id !== target)) {
+    return failed('模拟会话已变化，请刷新后再试。', 409);
+  }
   return reply(data);
 }
 
-export async function GET(req: NextRequest) {
+export const GET = withAuditOutcome('admin/impersonate', async function (req: NextRequest) {
   try {
     const view = req.nextUrl.searchParams.get('view');
     // Recovery discloses only the two ids tied to this verified Auth login.
@@ -98,9 +114,9 @@ export async function GET(req: NextRequest) {
     return reply({ user_id: profile.user_id, email: profile.email, role: profile.role,
       displayName: profile.chinese_name || profile.full_name || profile.email?.split('@')[0] });
   } catch { return unavailable(); }
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withAuditOutcome('admin/impersonate', async function (req: NextRequest) {
   if (!isQuerySameOrigin(req)) return failed('请求来源无效。', 403);
   try {
     const login = await verifyLogin(req);
@@ -111,7 +127,7 @@ export async function POST(req: NextRequest) {
       : body?.action === 'impersonate_end' ? 'end' : body?.action === 'impersonate_cancel' ? 'cancel' : null;
     const target = body?.target_user_id;
     const sid = body?.session_id ?? null;
-    const operation = action === 'end' ? undefined : { seq: body?.operation_seq, id: body?.operation_id };
+    const operation = action === 'end' ? undefined : { seq: body?.operation_seq, id: body?.operation_id, actor: caller.id };
     if (operation && (!Number.isSafeInteger(operation.seq) || operation.seq <= 0 || !isUuid(operation.id))) {
       return failed('模拟操作已过期，请刷新后重试。', 409);
     }
@@ -153,4 +169,4 @@ export async function POST(req: NextRequest) {
     // status and target again in the same transaction as both audit receipts.
     return await control(token, action, target, sid, operation);
   } catch { return unavailable(); }
-}
+});

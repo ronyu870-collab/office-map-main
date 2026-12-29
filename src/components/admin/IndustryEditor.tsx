@@ -24,7 +24,13 @@ function aliasConflict(text: string, name: string, owners: AliasOwner[]) {
   return ''
 }
 
-function Aliases({ name, values, change, owners, report }: {
+export type IndustryInput = {
+  group: string; add: string; sub: string
+  pendingAliases?: Record<string, string>
+}
+function Aliases({ name, values, change, owners, report, text, setText }: {
+  text: string | null
+  setText: (value: string | null) => void
   name: string
   values: string[]
   change: (values: string[]) => void
@@ -32,7 +38,6 @@ function Aliases({ name, values, change, owners, report }: {
   report: (id: string, message: string) => void
 }) {
   const id = useId()
-  const [text, setText] = useState<string | null>(null)
   const conflict = text == null ? '' : aliasConflict(text, name, owners)
   // A conflict leaves the owner's stored aliases intact. Do not apply the
   // blocked value implicitly if the other owner is edited later.
@@ -56,7 +61,9 @@ function Aliases({ name, values, change, owners, report }: {
   </div>
 }
 
-export function IndustryEditor({ data, change, onConflictChange, onPendingChange }: {
+export function IndustryEditor({ data, change, onConflictChange, onPendingChange, input, setInput }: {
+  input?: IndustryInput
+  setInput?: (next: IndustryInput) => void
   data: Dictionary
   change: (next: Dictionary) => void
   onConflictChange?: (message: string) => void
@@ -64,9 +71,25 @@ export function IndustryEditor({ data, change, onConflictChange, onPendingChange
 }) {
   const { rows, config } = data
   const groups = [...new Set(rows.map(row => row.industry_level1))]
-  const [group, setGroup] = useState('')
-  const [add, setAdd] = useState('')
-  const [sub, setSub] = useState('')
+  const [local, setLocal] = useState<IndustryInput>({ group: '', add: '', sub: '' })
+  const form = input ?? local
+  const updateInput = setInput ?? setLocal
+  const { group, add, sub } = form
+  const setGroup = (group: string) => updateInput({ ...form, group })
+  // Even a rejected alias is user input. Persist it separately from the
+  // validated dictionary so recovery cannot silently transfer ownership.
+  function aliasInput(key: string) {
+    const value = form.pendingAliases?.[key]
+    return {
+      text: typeof value === 'string' ? value : null,
+      setText: (value: string | null) => {
+        const pendingAliases = { ...form.pendingAliases }
+        if (value === null) delete pendingAliases[key]
+        else pendingAliases[key] = value
+        updateInput({ ...form, pendingAliases })
+      },
+    }
+  }
   const pending = !!(add.trim() || sub.trim())
   useEffect(() => { onPendingChange?.(pending) }, [pending, onPendingChange])
   const update = (patch: Partial<typeof config>) => change({ ...data, config: { ...config, ...patch } })
@@ -103,12 +126,12 @@ export function IndustryEditor({ data, change, onConflictChange, onPendingChange
       <option value="">全部行业</option>{groups.map(name => <option key={name}>{name}</option>)}
     </select>
     <div className="flex flex-wrap gap-3">
-      {!group && <input className={field} aria-label="新增行业名称" placeholder="行业名称" value={add} onChange={e => setAdd(e.target.value)} />}
-      <input className={field} aria-label="新增子行业名称" placeholder="子行业名称" value={sub} onChange={e => setSub(e.target.value)} />
+      {!group && <input className={field} aria-label="新增行业名称" placeholder="行业名称" value={add} onChange={e => updateInput({ ...form, add: e.target.value })} />}
+      <input className={field} aria-label="新增子行业名称" placeholder="子行业名称" value={sub} onChange={e => updateInput({ ...form, sub: e.target.value })} />
       <Button variant="secondary" disabled={!!warning || !!aliasInUse || !groupName || !sub.trim() || rows.some(row => row.industry_level1 === groupName && row.sub_industry === sub.trim())}
         onClick={() => {
           reorder([...rows, { id: crypto.randomUUID(), industry_level1: groupName, sub_industry: sub.trim(), is_active: true, sort_order: rows.length, aliases: [] }])
-          setGroup(groupName); setAdd(''); setSub('')
+          updateInput({ ...form, group: groupName, add: '', sub: '' })
         }}>添加子行业</Button>
       {aliasInUse && <p role="alert" className="text-sm text-[var(--cd-color-danger)]">该名称已作为“{aliasInUse}”的别名使用，请更换名称。</p>}
     </div>
@@ -117,13 +140,13 @@ export function IndustryEditor({ data, change, onConflictChange, onPendingChange
       render={row => <>
         <label className="flex min-h-11 min-w-11 items-center gap-2"><input type="checkbox" checked={row.is_active}
           onChange={event => patch(row, { is_active: event.target.checked })} />{row.sub_industry || group}</label>
-        <Aliases report={report} owners={subOwners} name={row.sub_industry || group} values={row.aliases} change={aliases => patch(row, { aliases })} />
+        <Aliases report={report} owners={subOwners} {...aliasInput('sub:' + row.id)} name={row.sub_industry || group} values={row.aliases} change={aliases => patch(row, { aliases })} />
       </>} /> :
       <SettingsOrder rows={groups} label={name => name} change={next => reorder(next.flatMap(name => rows.filter(row => row.industry_level1 === name)))}
         render={name => <>
           <label className="flex min-h-11 min-w-11 items-center gap-2"><input type="checkbox" checked={rows.some(row => row.industry_level1 === name && row.is_active)}
             onChange={e => reorder(rows.map(row => row.industry_level1 === name ? { ...row, is_active: e.target.checked } : row))} />{name}</label>
-          <Aliases report={report} owners={groupOwners} name={name} values={Object.keys(config.aliases).filter(key => config.aliases[key] === name)} change={values => {
+          <Aliases report={report} owners={groupOwners} {...aliasInput('group:' + name)} name={name} values={Object.keys(config.aliases).filter(key => config.aliases[key] === name)} change={values => {
             const aliases = Object.fromEntries(Object.entries(config.aliases).filter(([, value]) => value !== name))
             update({ aliases: { ...aliases, ...Object.fromEntries(values.map(alias => [alias, name])) } })
           }} />
@@ -136,7 +159,7 @@ export function IndustryEditor({ data, change, onConflictChange, onPendingChange
         return <>
           <label className="flex min-h-11 min-w-11 items-center gap-2"><input type="checkbox" checked={item.enabled}
             onChange={e => changeItem({ enabled: e.target.checked })} />{item.name}</label>
-          <Aliases report={report} owners={demands} name={item.name} values={item.aliases} change={aliases => changeItem({ aliases })} />
+          <Aliases report={report} owners={demands} {...aliasInput('demand:' + item.name)} name={item.name} values={item.aliases} change={aliases => changeItem({ aliases })} />
         </>
       }} />
   </div>

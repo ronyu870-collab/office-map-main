@@ -6,7 +6,9 @@ import type { DictBundle, TableConfig } from '../../types'
 import type { useXlsxImport } from '../useXlsxImport'
 
 type Import = ReturnType<typeof useXlsxImport>
-type Props = Pick<Import, 'cancelImport' | 'confirmImport' | 'uploading'> & {
+type Props = Pick<Import, 'confirmImport' | 'uploading'> & {
+  cancelImport: () => void
+  children?: React.ReactNode; blocked?: boolean
   preview: NonNullable<Import['preview']>; config: TableConfig; dicts: DictBundle
 }
 type Row = Record<string, unknown>
@@ -52,7 +54,7 @@ function ErrorSummary({ errors }: { errors: string[] }) {
   </section>
 }
 
-export function ImportPreviewModal({ preview, config, dicts, uploading, cancelImport, confirmImport }: Props) {
+export function ImportPreviewModal({ children, blocked, preview, config, dicts, uploading, cancelImport, confirmImport }: Props) {
   const { entries, invalid, reviews, quarters } = preview
   const [reviewLimit, setReviewLimit] = useState(30)
   const lock = config.table === 'building_metrics' && !invalid && quarters.length > 0
@@ -61,11 +63,12 @@ export function ImportPreviewModal({ preview, config, dicts, uploading, cancelIm
     onOpenChange={open => { if (!open && !uploading) cancelImport() }}
     footer={<>
       <Button variant="secondary" disabled={uploading} onClick={cancelImport}>取消</Button>
-      <Button disabled={!entries.length || uploading} onClick={confirmImport}>
+      <Button disabled={!entries.length || uploading || blocked} onClick={confirmImport}>
         {lock ? `导入 ${entries.length} 条并锁定 ${quarters.length} 个季度` : `仅导入通过校验的 ${entries.length} 条`}
       </Button>
     </>}>
     <div className="space-y-4 break-words text-sm leading-6 text-slate-800">
+      {children}
       <p className="rounded-lg bg-blue-50 px-3 py-2 font-medium">
         将新增 {preview.inserted} 条、更新 {preview.updated} 条，跳过 {invalid} 行
       </p>

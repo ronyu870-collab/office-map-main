@@ -74,7 +74,7 @@ export function useGridFilters(
       if (buildingCol) {
         result = result.filter(r => {
           const bid = r[buildingCol.sourceKey ?? buildingCol.key]
-          return bid && dicts.active_building_ids![bid]
+          return bid && dicts.active_building_ids![String(bid)]
         })
       }
     }
@@ -94,7 +94,7 @@ export function useGridFilters(
             return raw.includes(kw) || label.includes(kw)
           }
           if (c.foreignKey && dicts[c.foreignKey]) {
-            const name = (dicts[c.foreignKey][lookupVal] ?? '').toLowerCase()
+            const name = (dicts[c.foreignKey][String(lookupVal)] ?? '').toLowerCase()
             return raw.includes(kw) || name.includes(kw)
           }
           return raw.includes(kw)
@@ -122,7 +122,7 @@ export function useGridFilters(
             : label.includes(kw) || String(lookupVal ?? '').toLowerCase().includes(kw)
         }
         if (col?.foreignKey && dicts[col.foreignKey]) {
-          const name = (dicts[col.foreignKey][lookupVal] ?? String(lookupVal ?? '')).toLowerCase()
+          const name = (dicts[col.foreignKey][String(lookupVal)] ?? String(lookupVal ?? '')).toLowerCase()
           return exact ? name === kw : name.includes(kw)
         }
         return exact

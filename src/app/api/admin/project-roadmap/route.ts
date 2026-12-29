@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { projectRoadmapWithActivity, roadmapOverride, roadmapOverrideInput, roadmapRead } from '@/src/lib/admin/roadmapUpdates';
 import { getProjectRoadmapData } from '@/src/lib/admin/projectRoadmapData';
 import { authorizePitch, pitchDependencies, pitchRpc, type PitchDependencies } from '@/src/lib/pitch-shared/data/store';
@@ -77,10 +78,10 @@ async function handleRoadmap(request: Request, update: boolean): Promise<Respons
   }
 }
 
-export function GET(request: Request) {
+export const GET = withAuditOutcome('admin/project-roadmap', function (request: Request) {
   return handleRoadmap(request, false);
-}
+});
 
-export function PATCH(request: Request) {
+export const PATCH = withAuditOutcome('admin/project-roadmap', function (request: Request) {
   return handleRoadmap(request, true);
-}
+});

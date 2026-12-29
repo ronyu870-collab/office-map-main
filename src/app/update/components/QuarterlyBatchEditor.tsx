@@ -1,14 +1,18 @@
 'use client';
 
 import * as React from 'react';
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
+import { useFormDraft } from '@/src/hooks/useFormDraft';
+import { formDraft, type FormDraft } from '@/src/lib/drafts/registry';
 import { Button, Dialog, Input } from '@/src/components/ui';
 import { BATCH_COLUMNS, planQuarterlyBatch, serializeQuarterlyTsv } from '../quarterlyBatch';
 
 type Change = ReturnType<typeof planQuarterlyBatch>[number];
 
-export function QuarterlyBatchEditor({ rows, initial, onClose, onApply }: {
+export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: {
+  form?: FormDraft;
   rows: { name: string; values: string[] }[];
-  initial: { row: number; column: number; text: string };
+  initial: { projectKeys?: string[]; row: number; column: number; text: string };
   onClose: () => void;
   onApply: (changes: Change[]) => string | void;
 }) {
@@ -19,6 +23,48 @@ export function QuarterlyBatchEditor({ rows, initial, onClose, onApply }: {
   const [preview, setPreview] = React.useState<Change[]>();
   const [error, setError] = React.useState('');
   const [showCopy, setShowCopy] = React.useState(false);
+  const [applying, setApplying] = React.useState(false);
+  const projectKeys = initial.projectKeys ?? [];
+  const draft = useFormDraft({
+    form: form ?? formDraft('quarterPaste'), enabled: !!form,
+    value: { text, row, column, repeat, projectKeys, previewed: !!preview },
+    dirty: !!text || !!preview || repeat !== '1' || row !== initial.row || column !== initial.column,
+    onRecover: saved => {
+      const changed = saved.projectKeys.length !== projectKeys.length ||
+        projectKeys.some((key, index) => key !== saved.projectKeys[index]);
+      const anchor = projectKeys.indexOf(saved.projectKeys[saved.row]);
+      setText(saved.text);
+      setRepeat(saved.repeat);
+      setRow(changed ? Math.max(0, anchor) : saved.row);
+      setColumn(saved.column);
+      setError(changed ? '项目分配或顺序发生变化，请核对起点并重新预览。' : '');
+      setPreview(!changed && saved.previewed
+        ? planQuarterlyBatch(saved.text, saved.row, saved.column, rows.length, Number(saved.repeat)) : undefined);
+    },
+  });
+  const close = async () => {
+    if (applying) return;
+    if (draft.cloud.identity) {
+      try { await draft.waitLocal(); } catch { setError('请先保存或导出未同步的粘贴内容。'); return; }
+    }
+    onClose();
+  };
+  const apply = async () => {
+    if (!preview || applying) return;
+    const problem = onApply(preview);
+    if (problem) { setError(problem); return; }
+    if (draft.cloud.identity) {
+      setApplying(true);
+      try {
+        // The parent has persisted the entire range synchronously. Keep the
+        // preview recoverable if its cloud revision is still unconfirmed.
+        await draft.waitLocal();
+        const state = draft.cloud.snapshot?.();
+        if (state?.phase === 'saved' && state.cloud && !draft.offered) void draft.complete(state.cloud);
+      } catch { setError('已写入季度草稿，预览尚未暂存。'); setApplying(false); return; }
+    }
+    onClose();
+  };
   const clear = () => { setPreview(undefined); setError(''); };
   const run = () => {
     try {
@@ -30,13 +76,11 @@ export function QuarterlyBatchEditor({ rows, initial, onClose, onApply }: {
       setError(cause instanceof Error ? cause.message : '无法读取粘贴数据。');
     }
   };
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title="批量填写" size="lg"
+  return <Dialog open onOpenChange={open => { if (!open) void close(); }} title="批量填写" size="lg"
     description={`当前分类共 ${rows.length} 个项目，按表格顺序填写。空白格会清空对应字段。`}
-    footer={<><Button variant="secondary" onClick={onClose}>取消</Button><Button onClick={preview ? () => {
-      const problem = onApply(preview);
-      if (problem) setError(problem);
-      else onClose();
-    } : run}>{preview ? '写入草稿' : '预览填写'}</Button></>}>
+    footer={<><Button disabled={applying} variant="secondary" onClick={close}>取消</Button>
+      <Button disabled={applying || draft.cloud.phase === 'conflict'} onClick={preview ? apply : run}>{preview ? '写入草稿' : '预览填写'}</Button></>}>
+    <FormDraftPanel draft={draft} />
     <div className="grid gap-3 text-sm sm:grid-cols-2">
       <label>从项目开始<select className="mt-1 block min-h-11 w-full rounded-md border px-2" value={row} onChange={event => { setRow(Number(event.target.value)); clear(); }}>
         {rows.map((item, index) => <option key={index} value={index}>{index + 1}. {item.name}</option>)}

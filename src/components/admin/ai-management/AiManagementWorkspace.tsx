@@ -1,5 +1,7 @@
 'use client';
 
+import { useDraftEntry } from '@/src/hooks/useDraftTarget';
+import { businessKeyPart } from '@/src/lib/drafts/registry'
 import * as React from 'react';
 import {
   AlertOctagon,
@@ -713,6 +715,27 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     });
   }
 
+  useDraftEntry(['aiControl', 'aiModel', 'aiAlert', 'aiSimulation', 'aiEvaluation', 'aiTrace', 'aiRollback', 'aiEmergency'], target => {
+    if (!read) return false;
+    const destinations: Partial<Record<NonNullable<typeof target.form>, Tab>> = {
+      aiControl: target.parts[0] === 'budget' ? '用量与预算' : '路由策略', aiModel: '模型管理',
+      aiAlert: '故障诊断', aiSimulation: '评估测试', aiEvaluation: '评估测试',
+      aiTrace: '追踪与差评复盘', aiRollback: '配置记录', aiEmergency: '运行总览',
+    };
+    const next = target.form && destinations[target.form];
+    if (!next) return false;
+    if (isModelTab(next)) setModelTab(next);
+    setTab(next);
+    if (target.form === 'aiRollback') {
+      if (!history) return false;
+      const version = history.versions.find(row => businessKeyPart(row.version) === target.parts[0]);
+      if (version && read.capabilities.includes('models:write')) setRollback(version.version);
+    }
+    if (target.form === 'aiEmergency' && read.capabilities.includes('emergency:write')) {
+      setEmergency(true);
+    }
+    return true;
+  });
   const caps = read?.capabilities ?? [];
   const ops = caps.includes('operations:read');
   const canSetBudgets = caps.includes('budgets:write');

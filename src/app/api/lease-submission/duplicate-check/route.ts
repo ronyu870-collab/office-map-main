@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod';
 import { configClient } from '@/src/lib/system-config/service';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
@@ -8,7 +9,7 @@ const schema = z.strictObject({
   p_area:z.number().positive(), p_exclude_family_id:z.uuid().nullish(),
 });
 
-export async function POST(request: Request) {
+export const POST = withAuditOutcome('lease-submission/duplicate-check', async function (request: Request) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token) return Response.json({error:'请先登录'},{status:401});
   if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) return Response.json({error:'请切回本人账号'},{status:403});
@@ -23,4 +24,4 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({error:'暂时无法检查相似成交'},{status:503});
   }
-}
+});

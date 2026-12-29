@@ -8,7 +8,9 @@ vi.mock('next/server', () => ({ after: (callback: () => Promise<void>) => lifecy
 function clientReturning(result: unknown): SupabaseClient {
   return {
     from: vi.fn(() => ({
-      insert: vi.fn(async () => result),
+      insert: vi.fn((row: Record<string, unknown>) => Object.assign(Promise.resolve(result), {
+        select: async () => ({data:[{...row, state:'pending'}], ...result as object}),
+      })),
     })),
   } as unknown as SupabaseClient;
 }
@@ -43,10 +45,8 @@ describe('writeAuditBestEffort', () => {
     } as unknown as SupabaseClient;
 
     await expect(writeAuditBestEffort(client, { action_type: 'TEST_ACTION' }, 'test')).resolves.toBe(false);
-    expect(errorSpy).toHaveBeenCalledWith('[audit][server] write threw', expect.objectContaining({
-      context: 'test',
-      message: 'network down',
-    }));
+    expect(errorSpy).toHaveBeenCalledWith('[audit][server] write threw', { context: 'test' });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('network down');
   });
 });
 
@@ -83,4 +83,29 @@ it('withholds sensitive file bytes if terminal persistence fails and carries act
  const response=await withCriticalAudit(client,{action_type:'AUDIT_EXPORT',user_id:'actor'},'test',async record=>{record({outcome:'partial',stats:{copied:1,deleted:0}});return new Response('sensitive bytes');},true);
  expect(response.status).toBe(503);expect(await response.text()).not.toContain('sensitive bytes');
  expect(client.rpc).toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_details:{outcome:'partial',stats:{copied:1,deleted:0}}}));
+});
+
+it.each(['CREATE_USER','OSS_FILE_DOWNLOAD','AUDIT_EXPORT','IMPERSONATE_USER'])(
+  'cannot downgrade mandatory evidence on %s', async action_type => {
+    const run = vi.fn(async () => Response.json({success:true}));
+    const response = await withCriticalAudit(clientReturning({error:{code:'offline'}}),
+      {action_type, module:'oss',target_table:'oss_objects'}, 'oss/move', run, 'after-response');
+    expect(response.status).toBe(503);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+it('ordinary outcome serialization cannot invalidate a successful save or replay it', async () => {
+  lifecycle.callbacks = [];
+  const client = clientReturning({error:null});
+  const original = Response.json({saved:true});
+  const diff = vi.fn(() => { throw new Error('stale metadata'); });
+  const response = await withCriticalAudit(client,
+    {action_type:'ADMIN_DATA_OPERATION',module:'map',target_table:'map_submarket_profiles'},
+    'map/submarket', async record => { record(diff); return original; }, 'after-response');
+  expect(response).toBe(original);
+  expect(client.from).not.toHaveBeenCalled();
+  expect(diff).not.toHaveBeenCalled();
+  await lifecycle.callbacks[0]();
+  expect(diff).toHaveBeenCalledOnce();
+  expect(await response.json()).toEqual({saved:true});
 });

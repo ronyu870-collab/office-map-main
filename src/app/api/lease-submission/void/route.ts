@@ -1,3 +1,4 @@
+import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { z } from 'zod'
 import { managementClient } from '@/src/app/api/admin/managementAccess'
 import { mutationResult, unavailable } from '@/src/app/api/lease-submission/adminResult'
@@ -7,7 +8,7 @@ const schema = z.strictObject({
   p_id:z.uuid(),
 })
 
-export async function POST(request:Request) {
+export const POST = withAuditOutcome('lease-submission/void', async function (request:Request) {
   try {
     const client=await managementClient(request)
     if (!client) return Response.json({error:'需要管理员身份'},{status:403})
@@ -16,4 +17,4 @@ export async function POST(request:Request) {
     const {data,error}=await client.rpc('void_lease_transaction_v1', input.data)
     return mutationResult(data,error,'void')
   } catch { return unavailable() }
-}
+});
