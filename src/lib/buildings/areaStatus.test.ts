@@ -16,7 +16,9 @@ it('keeps quarterly reporting separate from profile health in the migrated queri
   try {
     await db.exec(definition('20261227040200_building_assignment_guards', 'admin_buildings_read_v1'))
     await db.exec(definition('20261217120000_quarterly_reporting_scope', 'admin_health_v1'))
-    await db.exec(sql('20261230010000_building_area_status'))
+    const migration = sql('20261230010000_building_area_status')
+    await db.exec(migration)
+    await db.exec(migration)
     // Exercise the changed projections independently of the unrelated assignment and audit tables.
     const { rows } = await db.query<{ proname: string; prosrc: string }>(
       "select proname, prosrc from pg_proc where proname in ('admin_buildings_read_v1','admin_health_v1')")

@@ -14,6 +14,10 @@ declare
         order by record_year desc,record_quarter desc,id desc limit 1
     ) m on true$old$;
 begin
+  if strpos(directory, 'latest.total_area, latest.latest_report_quarter') > 0
+     and strpos(health, '(coalesce(b.leasable_area,0)<=0) as area') > 0 then
+    return;
+  end if;
   if strpos(directory, old_area) = 0 or strpos(directory, old_source) = 0
      or strpos(health, old_gap) = 0 or strpos(health, old_join) = 0 then
     raise exception 'Unexpected building directory or health definition';

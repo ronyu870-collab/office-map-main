@@ -145,9 +145,12 @@ async function testMigrations() {
   assert.equal(all[mainMigrationCount - 1], mainMigrationTip);
   assert.deepEqual(all.slice(mainMigrationCount), workspaceMigrations);
   assert.equal(new Set(all.map(file => file.slice(0,14))).size, all.length);
-  // This minimal schema lacks the historical revision and AI readers. The
-  // native replay applies the ninth (revision) fix twice on top of all 266 files.
-  const migrations = workspaceMigrations.slice(0, -1);
+  // This minimal schema lacks revision, AI and building directory readers.
+  // Both later fixes are exercised twice by the full native replay.
+  const migrations = workspaceMigrations.filter(file => ![
+    '20261229021000_lease_start_compatibility.sql',
+    '20261230010000_building_area_status.sql',
+  ].includes(file));
   let previousIds;
   for (let i=0;i<2;i++) {
     let concurrent=0;

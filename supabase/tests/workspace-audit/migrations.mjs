@@ -11,6 +11,7 @@ export const workspaceMigrations = [
   '20261229015500_p1_pitch_drafts_indexes_concurrent.sql',
   '20261229020000_p2_workspace_editors.sql',
   '20261229021000_lease_start_compatibility.sql',
+  '20261230010000_building_area_status.sql',
 ];
 
 // Audit only the new filenames. Historical versions are immutable even if
