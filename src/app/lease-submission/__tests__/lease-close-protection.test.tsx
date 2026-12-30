@@ -796,7 +796,7 @@ it('keeps the pasted message focused and preserves its selection when a correcte
     .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveNew = resolve; }));
 
   openForm(); await ready();
-  await user.click(screen.getByText('AI 成交识别'));
+  expect(screen.getByText('AI 成交识别').closest('button')).toHaveAttribute('aria-expanded', 'true');
   const message = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' });
   await user.click(message);
   await user.paste('企业：青岸科技；面积：1200㎡');
@@ -837,7 +837,6 @@ it('keeps the pasted message focused and preserves its selection when a correcte
 it('shows paste differences and writes only selected values with their original rent unit', async () => {
   openForm(); await ready();
   fireEvent.change(company(), { target: { value: '保留原企业' } });
-  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；楼宇：Synthetic Tower；面积：1,200㎡；有效租金：5 元/㎡/日' } });
   fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
   const review = await screen.findByRole('group', { name: '核对后填入' });
@@ -887,7 +886,6 @@ it.each([
 
 it('recovers an unreviewed pasted message only for its operator, before any field is applied', async () => {
   openForm(); await ready();
-  fireEvent.click(screen.getByText('AI 成交识别'));
   const label = '粘贴一条消息或一行成交数据，可附表头';
   fireEvent.change(screen.getByLabelText(label), {target:{value:'企业：尚未核对'}});
   cleanup(); openForm(); await ready();
@@ -897,13 +895,11 @@ it('recovers an unreviewed pasted message only for its operator, before any fiel
   fireEvent.click(backdrop());
   fireEvent.click(await screen.findByRole('button',{name:'放弃修改并关闭'}));
   cleanup(); openForm(); await ready();
-  fireEvent.click(screen.getByText('AI 成交识别'));
   expect(screen.getByLabelText(label)).toHaveValue('');
 });
 
 it('requires a fresh decision if a selected pasted field changed after preview', async () => {
   openForm(); await ready();
-  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '面积：1200㎡' } });
   fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
   const apply = await screen.findByRole('button', { name: /填入所选/ });
@@ -918,7 +914,6 @@ it('requires a fresh decision if a selected pasted field changed after preview',
 it('requires confirmation after editing an uncertain daily price and honours the explicit company override', async () => {
   openForm(); await ready();
   fireEvent.change(company(), { target: { value: '原企业' } });
-  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；一天八块五' } });
   fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
   const review = within(await screen.findByRole('group', { name: '核对后填入' }));
@@ -1005,6 +1000,7 @@ describe('独立成交草稿', () => {
     } });
     state.submit.mockResolvedValueOnce({success:true,data:record});
     open();
+    fireEvent.click(await screen.findByRole('button', { name: '草稿管理' }));
     fireEvent.click(await screen.findByRole('button', { name: '载入旧版草稿' }));
     await saved();
     fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
@@ -1033,6 +1029,7 @@ describe('独立成交草稿', () => {
       },
     } });
     open();
+    fireEvent.click(await screen.findByRole('button', { name: '草稿管理' }));
     fireEvent.click(await screen.findByRole('button', { name: '载入旧版草稿' }));
     expect(company()).toHaveValue('较早的记录');
     await saved();
@@ -1099,7 +1096,6 @@ describe('独立成交草稿', () => {
     fireEvent.change(company(), { target: { value: '编辑待核对企业' } });
     const registry = screen.getByLabelText('疑似企业全称');
     fireEvent.change(registry, { target: { value: '测试样本企业' } });
-    fireEvent.click(screen.getByText('AI 成交识别'));
     const paste = '企业名称及面积待核对，约 1500 平。';
     fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: paste } });
     await saved();
@@ -1126,9 +1122,8 @@ describe('独立成交草稿', () => {
 it('模板只填空白输入，原文与引导同时保留，洽谈阶段禁止预选', async () => {
   openForm();
   await ready();
-  fireEvent.click(screen.getByText('AI 成交识别'));
   const area = screen.getByLabelText<HTMLTextAreaElement>('粘贴一条消息或一行成交数据，可附表头');
-  const template = screen.getByRole('button', { name: '按项填写模板' });
+  const template = screen.getByRole('button', { name: '插入模板' });
   fireEvent.click(template);
   expect(area.value).toContain('楼层：');
   const text = '企业：星河科技，面积1500平，还在谈';
@@ -1144,7 +1139,6 @@ it('模板只填空白输入，原文与引导同时保留，洽谈阶段禁止�
 });
 
 async function recognizePaste(text:string) {
-  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'),{target:{value:text}});
   fireEvent.click(screen.getByRole('button',{name:'开始识别'}));
   return within(await screen.findByRole('group',{name:'核对后填入'}));
@@ -1152,7 +1146,6 @@ async function recognizePaste(text:string) {
 
 it('本地多笔阻断正确标注来源',async()=>{
   openForm(); await ready();
-  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'),{target:{value:'星河新租800平，远洋续租900平'}});
   fireEvent.click(screen.getByRole('button',{name:'开始识别'}));
   expect(await screen.findByText(/本地规则 · 0 项/)).toBeVisible();
@@ -1169,4 +1162,19 @@ it('编辑楼名后不再显示旧候选',async()=>{
     fireEvent.change(group.getByRole('textbox'),{target:{value:'长河大厦'}});
     expect(group.queryByRole('button',{name:'Synthetic Plaza'})).toBeNull();
   } finally { buildings.pop(); }
+});
+
+it('keeps guidance, examples and optional inputs out of the way until requested', async () => {
+  openForm();
+  await ready();
+  const guide = screen.getByRole('button', { name: '填写指南' });
+  expect(guide).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(guide);
+  expect(screen.getByText('面积与租金')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '查看示例' }));
+  expect(screen.getByText('续租', { selector: 'b' })).toBeVisible();
+  const extra = screen.getByLabelText('租期 (月)').closest('details')!;
+  expect(extra.open).toBe(false);
+  fireEvent.click(extra.querySelector('summary')!);
+  expect(screen.getByLabelText('租期 (月)')).toBeVisible();
 });

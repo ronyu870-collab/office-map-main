@@ -5,7 +5,7 @@ import { formDraft } from '@/src/lib/drafts/registry';
 import { useFormDraft } from '@/src/hooks/useFormDraft';
 import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2, Reply } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
 import { CommunicationComposer } from '@/src/components/CommunicationComposer';
 import {
@@ -523,8 +523,31 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
     });
   }, [fullscreen, scheduleFrame, targetId]);
 
-  const visibleMessages = fullscreen ? messages : messages.slice(-4);
+  const visibleMessages = fullscreen ? messages : messages.slice(-7);
   const rows = fullscreen && linkedMessage ? [linkedMessage, ...visibleMessages] : visibleMessages;
+
+  const [authors, setAuthors] = useState<Record<number, string>>({});
+  // Resolve only visible signatures and their direct quotes. Never send an email list.
+  const authorIds = [...new Set(rows.flatMap(row => [row.id, row.reply_to_id])
+    .filter((id): id is number => !!id && !authors[id]))].join(',');
+  useEffect(() => {
+    if (!authorIds || readOnly) return;
+    const controller = new AbortController();
+    async function resolveAuthors() {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session || controller.signal.aborted || isImpersonationReadOnly()) return;
+      const result = await fetch('/api/communication?view=authors&ids=' + authorIds, {
+        headers: { Authorization: 'Bearer ' + session.access_token },
+        cache: 'no-store', signal: controller.signal,
+      });
+      if (!result.ok) return;
+      const { names } = await result.json();
+      if (!controller.signal.aborted && names) setAuthors(previous => ({ ...previous, ...names }));
+    }
+    void resolveAuthors().catch(() => { /* Original signatures stay visible when offline. */ });
+    return () => controller.abort();
+  }, [authorIds, readOnly]);
+  const author = (row: Parent) => authors[row.id] || row.user_name || '同事';
 
   const boardContent = (
     <>
@@ -585,17 +608,10 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
             const parent = msg.reply_to_id ? messages.find(item => item.id === msg.reply_to_id)
               ?? (linkedMessage?.id === msg.reply_to_id ? linkedMessage : parents.find(item => item.id === msg.reply_to_id))
               : null;
-            return (
-              <div key={msg.id} data-target={fullscreen && targetId === msg.id} className={`data-[target=true]:bg-[var(--cd-color-brand-soft)] border-b border-[var(--cd-color-border)] px-3.5 py-3 last:border-b-0 ${fullscreen && isMe ? 'bg-[var(--cd-color-brand-soft)]/35' : 'bg-[var(--cd-color-surface)]'}`}>
-                <div className="flex min-w-0 items-baseline justify-between gap-3">
-                  <span className="min-w-0 truncate text-xs font-medium text-[var(--cd-color-text-secondary)]"><MaskedText>{msg.user_name}</MaskedText></span>
-                  <span className="shrink-0 text-xs tabular-nums text-[var(--cd-color-text-muted)]">{formatMessageTime(msg.created_at)}</span>
-                </div>
-                
-                {parent ? <div className="mt-1 border-l-2 border-[var(--cd-color-border)] pl-2 text-xs text-[var(--cd-color-text-secondary)]">
-                  回复 <MaskedText>{parent.user_name || '同事'}</MaskedText>：{parent.content.slice(0, 55)}
-                </div> : msg.reply_to_id ? <div className="mt-1 text-xs text-[var(--cd-color-text-muted)]">回复较早消息</div> : null}
-                <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-5 text-[var(--cd-color-text-primary)] [overflow-wrap:anywhere]">
+            const compact = !msg.reply_to_id && msg.content.length <= 12 && !msg.content.includes('\n');
+            const inline = compact && msg.content.length <= 6 && author(msg).length <= 14;
+            const body = (
+                <p className="min-w-0 whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">
                   {segments && segmentText(segments) === msg.content ? segments.map((part, index) => (
                     <span key={index} className={`${part.bold ? 'font-bold' : ''} ${part.mentionUserId || part.everyone ? 'rounded-[3px] bg-[var(--cd-color-brand-soft)] px-0.5' : ''}`}
                       style={part.color === 'blue' ? { color: '#003e7e' } : part.color === 'red' ? { color: '#c9362b' } : part.color === 'green' ? { color: '#16855b' } : part.mentionUserId || part.everyone ? { color: '#003e7e' } : undefined}>
@@ -603,16 +619,28 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
                     </span>
                   )) : msg.content}
                 </p>
+            );
+            return (
+              <div key={msg.id} data-target={fullscreen && targetId === msg.id} className={`@container data-[target=true]:bg-[var(--cd-color-brand-soft)] border-b border-[var(--cd-color-border)] px-4 py-2 last:border-b-0 ${fullscreen && isMe ? 'bg-[var(--cd-color-brand-soft)]/35' : 'bg-[var(--cd-color-surface)]'}`}>
+                <div className={`grid grid-cols-[fit-content(38%)_auto_minmax(0,1fr)_auto] items-center gap-x-2 ${inline ? '@max-[310px]:grid-cols-[minmax(0,1fr)_auto_auto]' : '@max-[480px]:grid-cols-[minmax(0,1fr)_auto_auto]'}`}>
+                  <span className="truncate text-[13px] font-semibold text-[var(--cd-color-brand)]"><MaskedText>{author(msg)}</MaskedText></span>
+                  <time dateTime={msg.created_at} className="whitespace-nowrap text-xs tabular-nums text-[var(--cd-color-text-secondary)]">{formatMessageTime(msg.created_at)}</time>
+                  {compact && <div className={`min-w-0 border-slate-200 ${inline ? '@max-[310px]:col-span-full @max-[310px]:row-start-2 @min-[310px]:border-l @min-[310px]:pl-2' : '@max-[480px]:col-span-full @max-[480px]:row-start-2 @min-[480px]:border-l @min-[480px]:pl-3'}`}>{body}</div>}
                 {!readOnly && (
                   <button type="button" onClick={() => {
                     setEditing(true); setReplyToId(msg.id);
                     // Replies need their context and optional rich tools in the full editor.
                     if (!fullscreenRef.current) openFullscreen();
                   }}
-                    className="mt-1 inline-flex min-h-8 items-center rounded-[var(--cd-radius-sm)] px-1 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25">
-                    回复
+                    className="col-start-[-2] row-start-1 ml-auto inline-flex min-h-7 shrink-0 items-center gap-1 pointer-coarse:min-h-10 rounded-[var(--cd-radius-sm)] px-1 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25">
+                    <Reply size={14} aria-hidden="true" />回复
                   </button>
                 )}
+                </div>
+                {parent ? <div className="my-1 truncate border-l-2 border-blue-300 bg-slate-50 px-2 py-1 text-xs text-slate-600">
+                  回复 <MaskedText>{author(parent)}</MaskedText>：{parent.content.slice(0, 55)}
+                </div> : msg.reply_to_id ? <div className="mt-1 text-xs text-[var(--cd-color-text-muted)]">回复较早消息</div> : null}
+                {!compact && body}
               </div>
             );
           })}
@@ -648,7 +676,7 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
             sendError={sendError}
             reply={replyToId === null ? null : (() => {
               const message = messages.find(item => item.id === replyToId) ?? (linkedMessage?.id === replyToId ? linkedMessage : null);
-              return message ? { id: message.id, name: message.user_name || '同事', content: message.content } : null;
+              return message ? { id: message.id, name: author(message), content: message.content } : null;
             })()}
             onClearReply={() => setReplyToId(null)}
           />

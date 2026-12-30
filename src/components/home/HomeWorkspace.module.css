@@ -115,10 +115,10 @@
 }
 
 .page {
-  padding-block: 34px calc(36px + env(safe-area-inset-bottom));
+  padding-block: 20px calc(24px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 
 .topRow {
@@ -148,10 +148,10 @@
 
 /* Deep Royal Navy full-width Map Banner */
 .mapBanner {
-  min-height: 84px;
+  min-height: 70px;
   border-radius: var(--home-radius);
   background: linear-gradient(100deg, #002e63 0%, #00478f 100%);
-  padding: 16px 30px;
+  padding: 12px 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -241,7 +241,7 @@
   background: #ffffff;
   border: 1px solid #dce5f0;
   border-radius: var(--home-radius);
-  padding: 14px 24px;
+  padding: 10px 18px;
   display: flex;
   align-items: center;
   gap: 15px;
@@ -303,7 +303,7 @@
   background: #ffffff;
   border: 1px solid #dfe8f2;
   border-radius: 9px;
-  padding: 12px 20px;
+  padding: 9px 16px;
   display: flex;
   align-items: center;
   gap: 13px;
@@ -374,7 +374,7 @@
   background: #ffffff;
   border: 1px solid #dce5f0;
   border-radius: var(--home-radius);
-  padding: 22px 24px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
 }
@@ -392,7 +392,7 @@
 }
 
 .communicationCard > section > div:first-child {
-  padding: 18px 24px 12px;
+  padding: 6px 14px;
   border-bottom: 1px solid #eaf0f6;
 }
 
@@ -408,17 +408,17 @@
 
 .communicationCard > section > div:nth-child(2) > div {
   height: auto;
-  max-height: 228px;
+  max-height: clamp(240px, 32dvh, 360px);
 }
 
 .communicationCard > section > div:nth-child(2) > div > div {
-  padding: 12px 24px;
+  padding: 8px 16px;
   border-bottom-color: #edf2f7;
 }
 
 .communicationCard > section > div:nth-child(2) p {
-  font-size: 14.5px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
   color: #162436;
 }
 
@@ -440,7 +440,7 @@
 }
 
 .mapSkeleton {
-  min-height: 84px;
+  min-height: 70px;
   border-radius: var(--home-radius);
   background: #dde7f2;
 }
@@ -549,13 +549,13 @@
     padding: 16px 18px;
   }
   .communicationCard > section > div:first-child {
-    padding: 14px 16px 10px;
+    padding: 4px 10px;
   }
   .communicationCard > section > div:nth-child(2) > div {
     max-height: 186px;
   }
   .communicationCard > section > div:nth-child(2) > div > div {
-    padding: 10px 16px;
+    padding: 6px 12px;
   }
 }
 

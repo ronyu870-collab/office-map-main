@@ -92,3 +92,22 @@ it.each([true, false])('commits exactly once, returning the row when available (
   expect(mock.from).toHaveBeenCalledExactlyOnceWith('messages');
   expect(eq.mock.calls).toEqual([['id', 42], ['is_hidden', false]]);
 });
+
+it('limits author names to visible messages without exposing email or directory data', async () => {
+  mock.identity.mockResolvedValue({ identity: normal });
+  const visible = vi.fn().mockResolvedValue({ data: [{ id: 2, user_email: 'a@example.test' }] });
+  mock.config.mockReturnValue({ from: () => ({ select: () => ({ in: visible }) }) });
+  const profiles = vi.fn().mockResolvedValue({ data: [{ email: 'a@example.test', full_name: 'Lily Liu' }] });
+  mock.from.mockReturnValue({ select: () => ({ in: profiles }) });
+  const res = await GET(request('?view=authors&ids=1,2'));
+  expect(visible).toHaveBeenCalledWith('id', [1, 2]);
+  expect(profiles).toHaveBeenCalledWith('email', ['a@example.test']);
+  expect(await res.json()).toEqual({ names: { 2: 'Lily Liu' } });
+});
+
+it('rejects author lookups in simulation and malformed requests before querying profiles', async () => {
+  expect((await GET(request('?view=authors&ids=1'))).status).toBe(403);
+  mock.identity.mockResolvedValue({ identity: normal });
+  expect((await GET(request('?view=authors&ids=bad'))).status).toBe(400);
+  expect(mock.from).not.toHaveBeenCalled();
+});

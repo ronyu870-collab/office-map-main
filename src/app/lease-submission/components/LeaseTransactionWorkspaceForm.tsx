@@ -57,14 +57,15 @@ interface LeaseTransactionFormProps {
 }
 
 interface SectionProps {
+  action?: React.ReactNode;
   title: string;
   children: React.ReactNode;
 }
 
-function Section({ title, children }: SectionProps) {
+function Section({ title, children, action }: SectionProps) {
   return (
-    <section className="border-b border-[var(--cd-color-border)] bg-slate-50 px-4 py-4 sm:px-5">
-      <h3 className="mb-3 text-sm font-semibold text-[var(--cd-color-text-primary)]">{title}</h3>
+    <section className="border-b border-[var(--cd-color-border)] bg-white px-3 py-3 sm:px-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-1"><h3 className="text-sm font-semibold text-[var(--cd-color-text-primary)]">{title}</h3>{action}</div>
       {children}
     </section>
   );
@@ -234,6 +235,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const { industry_dictionary: industryConfig } = useSystemConfig();
   const demandOptions = industryConfig.demand_types?.filter(row => row.enabled).map(row => row.name) ?? [...demandNames];
   const [brokers, setBrokers] = React.useState<Array<{ user_id: string; name: string }>>([]);
+  const [draftMenu, setDraftMenu] = React.useState(false);
   const [isOnBehalf, setIsOnBehalf] = React.useState(false);
   const [behalfUserId, setBehalfUserId] = React.useState('');
   const [manualBuilding, setManualBuilding] = React.useState(false);
@@ -331,6 +333,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const submarkets = React.useMemo(() => Array.from(new Set((buildings ?? []).map((building) => building.submarket).filter((value): value is string => Boolean(value)))).sort(), [buildings]);
   const canApplySuggestion = (_field: 'sub_market', value: string) =>
     !buildingLocked && !selectedSubMarket && submarkets.includes(value);
+  const supplement = React.useRef<HTMLDetailsElement>(null);
+  const additional = useWatch({ control, name: ['lease_term_months', 'fit_out_months', 'rent_free_months', 'remarks'] });
+  const hasAdditional = additional.some(value => typeof value === 'number' ? Number.isFinite(value) : !!value);
+  const additionalError = !!(errors.lease_term_months || errors.fit_out_months || errors.rent_free_months || errors.remarks);
+  React.useEffect(() => {
+    if (supplement.current && (hasAdditional || additionalError)) supplement.current.open = true;
+  }, [hasAdditional, additionalError]);
   const [startMonth, startUnknown] = useWatch({ control, name: ['lease_start_month', 'is_lease_start_unknown'] });
   const errorCount = Object.keys(errors).length;
   const dirtyCount = Object.keys(dirtyFields).length;
@@ -1083,6 +1092,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const invalidSubmit = (formErrors: typeof errors) => {
     const first = Object.entries(formErrors)[0];
     const fieldName = first?.[0];
+    if (fieldName && ['lease_term_months', 'fit_out_months', 'rent_free_months', 'remarks'].includes(fieldName) && supplement.current) {
+      supplement.current.open = true;
+    }
     if (fieldName) window.requestAnimationFrame(() => document.getElementById(fieldName)?.focus());
     setSubmitState('error');
     setSubmitErrorMessage('存在未通过校验的字段。错误已显示在对应字段附近。');
@@ -1102,7 +1114,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       <>
         <div className="fixed inset-0 z-[45] bg-slate-950/35" aria-hidden="true" />
         <aside className="fixed inset-y-0 right-0 z-[var(--cd-z-drawer)] flex w-full max-w-xl flex-col border-l border-[#d9e0e8] bg-[#eef2f6] shadow-2xl" aria-label="租赁成交填报结果">
-          <div className="flex items-center justify-between border-b border-slate-200 bg-[#f8fafc] px-4 py-3 sm:px-5">
+          <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-1.5 sm:px-4">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><CheckCircle2 size={17} className="text-emerald-700" aria-hidden="true" />{mode === 'edit' ? '修改已保存' : '成交已提交'}</h2>
             <button type="button" onClick={onClose} className="flex size-9 shrink-0 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-secondary)] max-sm:size-11 pointer-coarse:size-11 transition hover:bg-[var(--cd-color-surface-alt)]" aria-label="返回记录列表"><X size={17} /></button>
           </div>
@@ -1130,25 +1142,28 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     <>
       <div className="fixed inset-0 z-[45] bg-slate-950/35" onClick={requestClose} aria-hidden="true" />
       <aside className="fixed inset-y-0 right-0 z-[var(--cd-z-drawer)] flex w-full max-w-3xl flex-col border-l border-[#d9e0e8] bg-[#eef2f6] shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="lease-entry-title" aria-busy={busy} inert={showLeaveConfirmation || showDuplicate || Boolean(pendingEdit)}>
-        <div className="shrink-0 border-b border-slate-200 bg-[#f8fafc] px-4 py-3 sm:px-5">
+        <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-1.5 sm:px-4">
           <div className="flex items-center justify-between gap-3">
-            <h2 id="lease-entry-title" className="shrink-0 text-sm font-semibold text-slate-900">{mode === 'edit' ? '编辑成交记录' : '新增成交记录'}</h2>
+            <h2 id="lease-entry-title" className="shrink-0 text-[15px] font-semibold text-slate-900">{mode === 'edit' ? '编辑成交记录' : '新增成交记录'}</h2>
             <div className="flex min-h-9 min-w-0 items-center gap-2">
+              {cloudEnabled && mode === 'create' && <button type="button" aria-expanded={draftMenu}
+                className="flex min-h-9 items-center gap-1 text-[13px] font-medium text-[#003e7e] pointer-coarse:min-h-11"
+                onClick={() => setDraftMenu(!draftMenu)}>草稿管理<ChevronRight size={14} className={draftMenu ? '-rotate-90' : 'rotate-90'} /></button>}
               {draftHydrated && !cloudEnabled && <LeaseSaveStatus state={submitState} savedAt={draftSavedAt} />}
               <button type="button" onClick={requestClose} disabled={busy} className="flex size-9 shrink-0 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-secondary)] max-sm:size-11 pointer-coarse:size-11 transition hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50" aria-label="关闭填报"><X size={17} /></button></div>
           </div>
         </div>
 
-        {cloudEnabled && <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-1 text-sm">
+        {cloudEnabled && <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-1 text-sm [&:not(:has(button,span,[role]))]:border-0 [&:not(:has(button,span,[role]))]:py-0">
           <FormDraftPanel draft={live}>
-            {mode === 'create' && <>
+            {mode === 'create' && draftMenu && <>
               <Button type="button" size="sm" variant="secondary" disabled={busy}
                 onClick={() => void chooseTask(newTask()).catch(() => setSubmitErrorMessage('本机保存失败，请先导出草稿。'))}>另开一笔</Button>
               <DraftPicker label="继续其他成交" prefix={formDraft('leaseNew')} disabled={busy}
                 onSelect={id => chooseTask({ id, checkLegacy: false })} />
             </>}
           </FormDraftPanel>
-          {legacy && <Button type="button" size="sm" variant="secondary" disabled={dirty || busy || live.offered}
+          {legacy && (draftMenu || mode !== 'create') && <Button type="button" size="sm" variant="secondary" disabled={dirty || busy || live.offered}
             onClick={importLegacy}>载入旧版草稿</Button>}
           {stale && initialData && <div role="alert" className="w-full text-amber-900">
             这份草稿保存后，正式成交已更新。仅带入你改过的字段，请核对后再提交。
@@ -1227,16 +1242,12 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
               }
               return undefined;
             }} />}
-            {mode === 'create' && (
-              <div className="border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
-                <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700"><input type="checkbox" checked={isOnBehalf} onChange={(event) => { setIsOnBehalf(event.target.checked); if (!event.target.checked) setBehalfUserId(''); }} className="h-3.5 w-3.5 rounded border-slate-300 text-[#003e7e]" />代他人填报</label>
-                {isOnBehalf && <div className="mt-2 max-w-xs"><label htmlFor="behalf-user" className="mb-1 block text-sm font-medium text-zinc-600">被代报人<RequiredMark /></label><SearchableSelect id="behalf-user" value={behalfUserId} onChange={setBehalfUserId} options={brokers.map((broker) => ({ value: broker.user_id, label: broker.name }))} placeholder="选择被代报人" /></div>}
-              </div>
-            )}
-
-            <Section title="企业信息与需求类型">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div className="min-w-0 sm:col-span-2">
+            <Section title="企业信息与需求类型" action={mode === 'create' && (
+                <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-slate-700"><input type="checkbox" checked={isOnBehalf} onChange={(event) => { setIsOnBehalf(event.target.checked); if (!event.target.checked) setBehalfUserId(''); }} className="h-3.5 w-3.5 rounded border-slate-300 text-[#003e7e]" />代他人填报</label>
+            )}>
+                {isOnBehalf && <div className="mb-2 max-w-xs"><label htmlFor="behalf-user" className="mb-1 block text-sm font-medium text-zinc-600">被代报人<RequiredMark /></label><SearchableSelect id="behalf-user" value={behalfUserId} onChange={setBehalfUserId} options={brokers.map((broker) => ({ value: broker.user_id, label: broker.name }))} placeholder="选择被代报人" /></div>}
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2 md:grid-cols-3 [&>*:nth-child(2)]:max-md:col-span-full">
+                <div className="min-w-0 col-span-2">
                   {mode === 'create' ? (
                     <LeaseCompanyField key={restored.serial} initial={restored.company} onMatch={cloudEnabled ? setCompany : undefined} control={control} enabled={draftHydrated || cloudEnabled}
                       canApplySuggestion={canApplySuggestion}
@@ -1255,9 +1266,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             </Section>
 
             <Section title="交易楼宇信息">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div className="sm:col-span-2 lg:col-span-1"><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="new_building">交易楼宇<RequiredMark /></label>{buildingsLoading ? <div className="min-h-9 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-sm text-zinc-400">正在加载楼宇列表…</div> : manualBuilding ? <input {...register('new_building')} id="new_building" className="min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" placeholder="手动输入楼宇名称" /> : <SearchableSelect id="new_building" listPlacement="inline" value={uniqueNamedBuilding(buildings ?? [], selectedBuilding || '')?.id || ''} onChange={(value) => selectBuilding(value)} options={buildingOptions} matches={matchesBuildingChoice} locked={buildingLocked} onClear={() => clearBuilding()} placeholder="搜索楼宇名称…" />}{!manualBuilding ? <button type="button" onClick={() => enableManual()} className="mt-1 text-sm font-medium text-[#003e7e]">未匹配到？手动录入</button> : <button type="button" onClick={() => clearBuilding()} className="mt-1 text-sm font-medium text-[#003e7e]">返回实体选择</button>}{errors.new_building && <p className="mt-1 text-sm text-rose-600">{errors.new_building.message}</p>}</div>
-                {recentBuildings.length > 0 && !manualBuilding && !buildingLocked && <div className="sm:col-span-2 lg:col-span-2"><span className="mb-1 block text-sm font-medium text-zinc-400">最近使用</span><div className="flex flex-wrap gap-1">{recentBuildings.filter(name => uniqueNamedBuilding(buildings ?? [], name)).map((name) => <button key={name} type="button" onClick={() => { const match = uniqueNamedBuilding(buildings ?? [], name); if (match) selectBuilding(match.id); }} className="max-w-52 truncate rounded-[4px] border border-zinc-200 bg-zinc-50 px-2 py-1 text-sm text-zinc-600 hover:border-[#003e7e]/30 hover:text-[#003e7e]">{name}</button>)}</div></div>}
+              <div className="grid grid-cols-1 gap-x-3 gap-y-2 min-[370px]:grid-cols-2 md:grid-cols-3 [&>*]:min-w-0">
+                <div className="col-span-full md:col-span-1"><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="new_building">交易楼宇<RequiredMark /></label>{buildingsLoading ? <div className="min-h-9 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-sm text-zinc-400">正在加载楼宇列表…</div> : manualBuilding ? <input {...register('new_building')} id="new_building" className="min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" placeholder="手动输入楼宇名称" /> : <SearchableSelect id="new_building" listPlacement="inline" value={uniqueNamedBuilding(buildings ?? [], selectedBuilding || '')?.id || ''} onChange={(value) => selectBuilding(value)} options={buildingOptions} matches={matchesBuildingChoice} locked={buildingLocked} onClear={() => clearBuilding()} placeholder="搜索楼宇名称…" />}{!manualBuilding ? <button type="button" onClick={() => enableManual()} className="mt-1 text-sm font-medium text-[#003e7e]">未匹配到？手动录入</button> : <button type="button" onClick={() => clearBuilding()} className="mt-1 text-sm font-medium text-[#003e7e]">返回实体选择</button>}{errors.new_building && <p className="mt-1 text-sm text-rose-600">{errors.new_building.message}</p>}</div>
+                {recentBuildings.length > 0 && !manualBuilding && !buildingLocked && <div className="col-span-full md:col-span-2"><span className="mb-1 block text-sm font-medium text-zinc-600">最近使用</span><div className="flex flex-wrap gap-1">{recentBuildings.filter(name => uniqueNamedBuilding(buildings ?? [], name)).map((name) => <button key={name} type="button" onClick={() => { const match = uniqueNamedBuilding(buildings ?? [], name); if (match) selectBuilding(match.id); }} className="max-w-52 truncate rounded-[4px] border border-zinc-200 bg-zinc-50 px-2 py-1 text-sm text-zinc-600 hover:border-[#003e7e]/30 hover:text-[#003e7e]">{name}</button>)}</div></div>}
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">子市场<RequiredMark /></label>{buildingLocked ? <input {...register('sub_market')} id="sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={selectedSubMarket || ''} onChange={(value) => setValue('sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}{errors.sub_market && <p className="mt-1 text-sm text-rose-600">{errors.sub_market.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">区域<RequiredMark /></label><input {...register('district')} id="district" readOnly={buildingLocked} className={`min-h-9 w-full rounded-md border px-2.5 text-sm outline-none focus:border-[#003e7e] ${buildingLocked ? 'border-zinc-200 bg-zinc-50 text-zinc-600' : 'border-zinc-300 bg-white'}`} placeholder="如：朝阳区" />{errors.district && <p className="mt-1 text-sm text-rose-600">{errors.district.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">楼宇等级<RequiredMark /></label>{buildingLocked ? <input {...register('building_grade')} id="building_grade" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={selectedBuildingGrade || ''} onChange={(value) => setValue('building_grade', value as LeaseTransactionFormData['building_grade'], { shouldDirty: true, shouldValidate: true })} options={['甲级','乙级','产业园','其他']} placeholder="请选择" />}{errors.building_grade && <p className="mt-1 text-sm text-rose-600">{errors.building_grade.message}</p>}</div>
@@ -1266,7 +1277,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
               </div>
             </Section>
 
-            {demandType === '搬迁' && <Section title="原址信息"><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {demandType === '搬迁' && <Section title="原址信息"><div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 md:grid-cols-4">
               <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="old_address">原址楼宇<RequiredMark /></label>{oldAddressUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : manualOldBuilding ? <input {...register('old_address')} id="old_address" className="min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm" placeholder="手动输入原址楼宇" /> : <SearchableSelect id="old_address" listPlacement="inline" value={uniqueNamedBuilding(buildings ?? [], selectedOldBuilding || '')?.id || ''} onChange={(value) => selectBuilding(value, true)} options={buildingOptions} matches={matchesBuildingChoice} locked={oldBuildingLocked} onClear={() => clearBuilding(true)} placeholder="搜索原址楼宇…" />}<div className="mt-1 flex items-center justify-between gap-2"><button type="button" disabled={oldAddressUnknown} onClick={() => manualOldBuilding ? clearBuilding(true) : enableManual(true)} className="text-sm font-medium text-[#003e7e] disabled:text-zinc-300">{manualOldBuilding ? '返回实体选择' : '手动录入'}</button><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldAddressUnknown} onChange={(event) => { const checked = event.target.checked; setOldAddressUnknown(checked); setValue('old_address', checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); if (checked && !getValues('old_district')) { setOldDistrictUnknown(true); setValue('old_district', '未知', { shouldDirty: true }); } }} />未知</label></div>{errors.old_address && <p className="mt-1 text-sm text-rose-600">{errors.old_address.message}</p>}</div>
               <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址子市场<RequiredMark /></label>{oldSubmarketUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : oldBuildingLocked ? <input {...register('old_sub_market')} id="old_sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : <SearchableSelect value={selectedOldSubMarket || ''} onChange={(value) => setValue('old_sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}<label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldSubmarketUnknown} onChange={(event) => { setOldSubmarketUnknown(event.target.checked); setValue('old_sub_market', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label>{errors.old_sub_market && <p className="mt-1 text-sm text-rose-600">{errors.old_sub_market.message}</p>}</div>
               <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址区域<RequiredMark /></label><div className="flex gap-1.5"><input {...register('old_district')} id="old_district" disabled={oldDistrictUnknown} readOnly={oldBuildingLocked} className="min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2.5 text-sm disabled:bg-zinc-100" placeholder="如：朝阳区" /><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldDistrictUnknown} onChange={(event) => { setOldDistrictUnknown(event.target.checked); setValue('old_district', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label></div>{errors.old_district && <p className="mt-1 text-sm text-rose-600">{errors.old_district.message}</p>}</div>
@@ -1274,18 +1285,15 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             </div></Section>}
 
             <Section title="成交核心数据">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 md:grid-cols-3">
                 <FormField name="area_sqm" label="租赁面积 (㎡)" type="number" placeholder="如：500" register={register} error={errors.area_sqm} required />
                 <div><div className="flex items-end gap-1.5"><div className="min-w-0 flex-1"><FormField name="face_rent" label={`表面租金 (元/㎡/${faceRentUnit === 'daily' ? '天' : '月'})`} type="number" placeholder={faceRentUnit === 'daily' ? '如：5' : '如：150'} register={register} error={errors.face_rent} required /></div><button type="button" onClick={() => setFaceRentUnit((unit) => unit === 'daily' ? 'monthly' : 'daily')} className="mb-[1px] min-h-9 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-sm font-semibold text-zinc-600">{faceRentUnit === 'daily' ? '日' : '月'} ⇄</button></div><label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" {...register('is_face_rent_estimated')} />预估值</label></div>
                 <div><div className="flex items-end gap-1.5"><div className="min-w-0 flex-1"><FormField name="effective_rent" label={`有效租金 (元/㎡/${effectiveRentUnit === 'daily' ? '天' : '月'})`} type="number" placeholder={effectiveRentUnit === 'daily' ? '如：4.5' : '如：135'} register={register} error={errors.effective_rent} required /></div><button type="button" onClick={() => setEffectiveRentUnit((unit) => unit === 'daily' ? 'monthly' : 'daily')} className="mb-[1px] min-h-9 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-sm font-semibold text-zinc-600">{effectiveRentUnit === 'daily' ? '日' : '月'} ⇄</button></div><label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" {...register('is_effective_rent_estimated')} />预估值</label></div>
-                <FormField name="lease_term_months" label="租期 (月)" type="number" placeholder="如：36" register={register} error={errors.lease_term_months} />
-                <FormField name="fit_out_months" label="装修期 (月)" type="number" placeholder="如：2" register={register} error={errors.fit_out_months} />
-                <FormField name="rent_free_months" label="免租期 (月)" type="number" placeholder="如：1" register={register} error={errors.rent_free_months} />
               </div>
             </Section>
 
-            <Section title="时间与备注">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Section title="成交与起租时间">
+              <div className="grid grid-cols-1 gap-x-3 gap-y-2 min-[370px]:grid-cols-2 md:grid-cols-4 [&>*]:min-w-0">
                 <label className="block text-sm font-medium text-zinc-700">成交日期
                   <input type="date" className="mt-1 block min-h-10 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2" aria-invalid={!!errors.transaction_date} {...register('transaction_date')}/>
                   {errors.transaction_date && <span role="alert" className="text-sm text-rose-700">{errors.transaction_date.message}</span>}
@@ -1297,9 +1305,19 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                     setValue('is_lease_start_unknown', unknown, { shouldDirty: true });
                     setValue('lease_start_month', month, { shouldDirty: true, shouldValidate: true });
                   }} />
-                <div className="col-span-full"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
               </div>
             </Section>
+            <details ref={supplement} className="bg-white px-3 sm:px-4">
+              <summary className="cursor-pointer py-3 text-sm font-semibold text-slate-800">
+                补充信息 <span className="ml-1 text-xs font-normal text-slate-600">租期、免租期、装修期及备注</span>
+              </summary>
+              <div className="grid grid-cols-1 gap-x-3 gap-y-2 pb-3 min-[370px]:grid-cols-3">
+                <FormField name="lease_term_months" label="租期 (月)" type="number" placeholder="如：36" register={register} error={errors.lease_term_months} />
+                <FormField name="fit_out_months" label="装修期 (月)" type="number" placeholder="如：2" register={register} error={errors.fit_out_months} />
+                <FormField name="rent_free_months" label="免租期 (月)" type="number" placeholder="如：1" register={register} error={errors.rent_free_months} />
+                <div className="col-span-full"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
+              </div>
+            </details>
 
             </fieldset>
           </div>

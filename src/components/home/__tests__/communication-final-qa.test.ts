@@ -17,7 +17,7 @@ describe('Home collaboration structural contract', () => {
     expect(communication).toContain('const MAX_MESSAGES = 50');
     expect(communication).toContain('.limit(MAX_MESSAGES)');
     expect(communication).toContain('.slice(-MAX_MESSAGES)');
-    expect(communication).toContain("const visibleMessages = fullscreen ? messages : messages.slice(-4)");
+    expect(communication).toContain("const visibleMessages = fullscreen ? messages : messages.slice(-7)");
     expect(communication).toContain('最近 {MAX_MESSAGES} 条');
     expect(communication).not.toContain('全部历史');
     expect(communication).not.toContain('Load More');

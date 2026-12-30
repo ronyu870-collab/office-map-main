@@ -148,6 +148,15 @@ describe('market communication on homepage', () => {
     expect(state.loadParents).toHaveBeenCalledExactlyOnceWith('id', [older.id]);
   });
 
+  it('uses verified signatures for historical posts and replies without editing their content', async () => {
+    state.loadResult.data = [reply, { ...older, user_email: 'other@example.test', created_at: '2026-01-01' }];
+    state.fetch.mockResolvedValue(Response.json({ names: { 1: 'Lily Liu', 52: 'Alex Chen' } }));
+    render(<CommunicationBoard userEmail="me@example.test" userName="Me" />);
+    expect(await screen.findByText('Alex Chen')).toBeVisible();
+    expect(screen.getByText('Lily Liu')).toBeVisible();
+    expect(screen.getByText(/回复 Lily Liu/)).toHaveTextContent('历史原帖');
+  });
+
   it.each([true, false])('echoes the confirmed send before realtime and de-duplicates it (readback %s)', async readback => {
     const user = userEvent.setup();
     const row = { ...reply, user_name: '我', user_email: 'me@example.test', reply_to_id: null,
@@ -160,7 +169,7 @@ describe('market communication on homepage', () => {
     expect(await screen.findByText(row.content)).toBeVisible();
     await act(async () => { state.realtimeHandler?.({ new: row }); });
     expect(screen.getAllByText(row.content)).toHaveLength(1);
-    expect(state.fetch).toHaveBeenCalledTimes(1);
+    expect(state.fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
   });
 
   it('opens the specific post from an inbox link, even when it is not the last message', async () => {
