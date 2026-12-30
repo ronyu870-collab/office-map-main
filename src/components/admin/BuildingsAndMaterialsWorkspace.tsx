@@ -329,7 +329,7 @@ function BuildingDirectoryWorkspace({
     : [
         { id: '', label: '全部在跟', count: summary.total },
         { id: 'missing_coords', label: '缺坐标', count: summary.missingCoords, warn: summary.missingCoords > 0 },
-        { id: 'missing_area', label: '缺面积', count: summary.missingArea, warn: summary.missingArea > 0 },
+        { id: 'missing_area', label: '缺可租面积', count: summary.missingArea, warn: summary.missingArea > 0 },
         { id: 'unassigned', label: '未分配负责人', count: summary.unassigned, warn: summary.unassigned > 0 },
         { id: 'exempt', label: '免填报', count: summary.exempt },
       ]
@@ -568,7 +568,6 @@ function BuildingDirectoryWorkspace({
           building={activeBuilding}
           feedback={message}
           people={data.people}
-          gap={gap}
           initialSection={drawerInitialSection}
           onClose={closeDrawer}
           onSave={saved}

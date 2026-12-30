@@ -13,9 +13,11 @@ import {
   enrichmentRoot,
   grades,
   hasMissingArea,
+  quarterlyAreaStatus,
   hasValidCoords,
   isQuarterlyExempt,
   ledgerHref,
+  submissionHref,
   send,
   useOperation,
 } from './model'
@@ -30,7 +32,6 @@ const sections: { id: BuildingFormSection; label: string; icon: typeof Building2
 export function BuildingDetailDrawer({
   building,
   people,
-  gap,
   initialSection = 'basic',
   onClose,
   onSave,
@@ -40,7 +41,6 @@ export function BuildingDetailDrawer({
 }: {
   building: Building
   people: Directory['people']
-  gap: string
   initialSection?: BuildingFormSection
   onClose: () => void
   feedback?: string
@@ -110,7 +110,7 @@ export function BuildingDetailDrawer({
   const exempt = isQuarterlyExempt(building)
   const missingCoords = !hasValidCoords(building)
   const missingArea = hasMissingArea(building)
-  const missingQuarterlyTotal = gap === 'missing_area' && !exempt && !(Number(building.total_area) > 0)
+  const quarterlyStatus = quarterlyAreaStatus(building)
   const enrichmentSummary = summarizeBuildingEnrichment(building)
 
   return (
@@ -143,7 +143,8 @@ export function BuildingDetailDrawer({
                     : '尚未分配负责人'}
               </span>
               {missingCoords && <span className={s.pillWarn}>缺坐标</span>}
-              {missingArea && <span className={s.pillWarn}>缺面积</span>}
+              {missingArea && <span className={s.pillWarn}>缺可租面积</span>}
+              {quarterlyStatus && <span className={s.pillNeutral}>{quarterlyStatus}</span>}
               {enrichmentSummary.pendingFields.length > 0 && (
                 <span className={s.pillWarn}>{enrichmentSummary.pendingFields.length} 项待核验</span>
               )}
@@ -152,6 +153,11 @@ export function BuildingDetailDrawer({
               <Link className={s.drawerLedgerLink} href={ledgerHref(building.id)}>
                 查看本楼资料与招商附件台账 →
               </Link>
+              {quarterlyStatus === '季度面积待补' && (
+                <Link className={s.drawerLedgerLink} href={submissionHref(building)}>
+                  前往填报管理核对 {building.latest_report_quarter} 总面积 →
+                </Link>
+              )}
               {enrichmentSummary.missingAiFields.length > 0 && (
                 <button
                   type="button"
@@ -208,9 +214,6 @@ export function BuildingDetailDrawer({
         </nav>
 
         <div className={s.drawerBody}>
-          {missingQuarterlyTotal && (
-            <p className={s.warnBanner}>最近一期总面积缺失，请到填报管理核对季度数据。</p>
-          )}
           {aiNotice && (
             <p className={s.statusBanner} role="status" style={{ marginBottom: 14 }}>
               {aiNotice}

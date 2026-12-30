@@ -8,6 +8,7 @@ import {
   formatArea,
   grades,
   hasMissingArea,
+  quarterlyAreaStatus,
   hasValidCoords,
   isQuarterlyExempt,
   ledgerHref,
@@ -21,13 +22,15 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100] as const
 function BuildingRowStatus({ row }: { row: Building }) {
   const missingCoords = !hasValidCoords(row)
   const missingArea = hasMissingArea(row)
-  if (!missingCoords && !missingArea) {
+  const quarterlyStatus = quarterlyAreaStatus(row)
+  if (!missingCoords && !missingArea && !quarterlyStatus) {
     return <span className={s.pillGood}>完整</span>
   }
   return (
     <span className={s.gapPills}>
       {missingCoords && <span className={s.pillWarn}>缺坐标</span>}
-      {missingArea && <span className={s.pillWarn}>缺面积</span>}
+      {missingArea && <span className={s.pillWarn}>缺可租面积</span>}
+      {quarterlyStatus && <span className={s.pillNeutral}>{quarterlyStatus}</span>}
     </span>
   )
 }
