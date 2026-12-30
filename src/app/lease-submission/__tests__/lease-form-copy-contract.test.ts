@@ -24,7 +24,7 @@ describe('租赁成交填报文案连续性', () => {
     expect(form).toContain('title="交易楼宇信息"');
     expect(form).toContain('title="原址信息"');
     expect(form).toContain('title="成交核心数据"');
-    expect(form).toContain('title="时间与备注"');
+    expect(form).toContain('title="成交与起租时间"');
 
     expect(form).not.toContain('title="企业与需求"');
     expect(form).not.toContain('title="成交楼宇"');

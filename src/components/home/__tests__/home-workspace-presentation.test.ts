@@ -95,7 +95,7 @@ describe('Home workspace presentation contract', () => {
     expect(communication).not.toContain('bg-[#003e7e]');
     expect(communication).not.toContain('animate-ping');
     expect(communication).not.toContain('实时更新');
-    expect(communication).toContain('messages.slice(-4)');
+    expect(communication).toContain('messages.slice(-7)');
     expect(communication).toContain('MAX_MESSAGES = 50');
     expect(communication).toContain("fullscreen ? '退出' : '查看交流'");
 

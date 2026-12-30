@@ -110,7 +110,7 @@ function periodLabel(row: LeaseReadRecord) {
 
 function DetailItem({ label, value, numeric = false }: { label: string; value: React.ReactNode; numeric?: boolean }) {
   return (
-    <div className="border-b border-[var(--cd-color-border)]/70 py-3 last:border-b-0">
+    <div className="border-b border-[var(--cd-color-border)]/70 py-2 last:border-b-0">
       <div className="text-[13px] text-[var(--cd-color-text-secondary)]">{label}</div>
       <div className={`mt-1 text-[13px] font-medium text-[var(--cd-color-text-primary)] ${numeric ? 'tabular-nums' : ''}`}>{value || '—'}</div>
     </div>
@@ -481,7 +481,7 @@ export default function LeaseHistoryPage() {
         {back && <a href={back} className="inline-flex min-h-11 items-center px-4 text-sm text-[var(--cd-color-brand)] underline">返回来源</a>}
       </header>
 
-      <main className="mx-auto max-w-[1800px] px-4 py-4 sm:px-6 sm:py-5">
+      <main className="mx-auto max-w-[1800px] px-3 py-3 sm:px-5 sm:py-4">
         {canManage && <div className="mb-2 mr-3 inline-flex flex-wrap items-center gap-3 text-sm">
           <Button variant="secondary" onClick={()=>setVoided(v=>!v)}>{voided?'返回当前生效':'已作废'}</Button>
           {editError&&<p role="alert" className="text-red-800">{editError}</p>}
@@ -648,7 +648,7 @@ export default function LeaseHistoryPage() {
             </div>
           ) : null}
 
-          <div className="flex flex-col gap-1.5 border-b border-[var(--cd-color-border)] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-1.5 border-b border-[var(--cd-color-border)] px-3.5 py-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-baseline gap-2">
               <h2 className="text-[13px] font-semibold text-[var(--cd-color-text-primary)]">成交记录</h2>
               {count !== null ? (
@@ -667,17 +667,17 @@ export default function LeaseHistoryPage() {
           {loading ? (
             <div className="p-6"><LoadingState label="正在读取成交记录" rows={6} /></div>
           ) : error ? (
-            <div className="flex min-h-64 flex-col items-center justify-center gap-3 p-8 text-center">
+            <div className="flex min-h-44 flex-col items-center justify-center gap-3 p-5 text-center">
               <div className="text-[13px] font-medium text-[var(--cd-color-danger)]">成交数据暂时无法读取</div>
               <div className="max-w-lg text-[13px] leading-5 text-[var(--cd-color-text-secondary)]">{error}</div>
               <Button size="sm" variant="secondary" onClick={() => void load(page, appliedFilters)}>重新加载</Button>
             </div>
           ) : records.length === 0 ? (
-            <div className="flex min-h-64 flex-col items-center justify-center p-8 text-center">
+            <div className="flex min-h-44 flex-col items-center justify-center p-5 text-center">
               <Database className="mb-3 h-7 w-7 text-[var(--cd-color-text-secondary)]" aria-hidden="true" />
               <div className="text-[13px] font-medium">没有符合条件的成交记录</div>
               <div className="mt-1 text-[13px] text-[var(--cd-color-text-secondary)]">可调整年份、面积、公司或楼宇条件。</div>
-              <Button className="mt-4" size="sm" variant="secondary" onClick={clearFilters}>恢复默认条件</Button>
+              <Button className="mt-2" size="sm" variant="secondary" onClick={clearFilters}>恢复默认条件</Button>
             </div>
           ) : (
             <div className="min-w-0">
@@ -714,32 +714,32 @@ export default function LeaseHistoryPage() {
                       }}
                       className="grid cursor-pointer grid-cols-2 gap-x-3 gap-y-1.5 border-b border-[var(--cd-color-border)]/60 px-3.5 py-3 outline-none transition-colors last:border-b-0 hover:bg-[#f8fafc] focus-visible:bg-[var(--cd-color-brand-soft)] md:table-row"
                     >
-                      <td className="order-2 min-w-0 text-right align-top md:px-3.5 md:py-3.5 md:text-left">
+                      <td className="order-2 min-w-0 text-right align-top md:px-3.5 md:py-2.5 md:text-left">
                         <div className="flex flex-wrap items-baseline justify-end gap-x-2 tabular-nums md:justify-start">
                           <span>{periodLabel(row)}</span>
                           {!effectiveSource && <span className="text-[var(--cd-color-text-secondary)]">{sourceLabel(row.record_source)}</span>}
                         </div>
                         <div className="text-[var(--cd-color-text-secondary)]">起租 {formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown)}</div>
                       </td>
-                      <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3.5">
+                      <td className="order-1 min-w-0 align-top md:px-3.5 md:py-2.5">
                         <div className="[overflow-wrap:anywhere] font-semibold text-[var(--cd-color-text-primary)]">{row.company || '—'}</div>
                         {canManage && row.record_source==='live' && row.read_id.startsWith('live:') && <div className="flex flex-wrap gap-x-3 text-sm font-medium text-[#003e7e] [&_button]:min-h-9 max-md:[&_button]:min-h-11">
                           <button onClick={event=>{event.stopPropagation();void editRecord(row)}}>编辑</button>
                           <button className="text-red-800" onClick={event=>{event.stopPropagation();setVoidRow(row)}}>作废 / 删除</button>
                         </div>}
                       </td>
-                      <td className="order-3 col-span-2 min-w-0 align-top md:px-3.5 md:py-3.5">
+                      <td className="order-3 col-span-2 min-w-0 align-top md:px-3.5 md:py-2.5">
                         <div className="[overflow-wrap:anywhere] text-[var(--cd-color-text-primary)]">{row.new_building || '—'}</div>
                         {(row.sub_market || row.district) && <div className="text-[var(--cd-color-text-secondary)]">{row.sub_market || row.district}</div>}
                       </td>
-                      <td className="order-6 col-span-2 min-w-0 align-top md:px-3.5 md:py-3.5">
+                      <td className="order-6 col-span-2 min-w-0 align-top md:px-3.5 md:py-2.5">
                         <div className="[overflow-wrap:anywhere] text-[var(--cd-color-text-secondary)]">{row.industry || '—'}</div>
                       </td>
-                      <td className="order-4 min-w-0 align-top tabular-nums md:px-3.5 md:py-3.5 md:text-right">
+                      <td className="order-4 min-w-0 align-top tabular-nums md:px-3.5 md:py-2.5 md:text-right">
                         <span className="font-medium text-[var(--cd-color-text-primary)]">{fmtNumber(row.area_sqm, 0)}</span>
                         <span className="ml-1 text-[13px] text-[var(--cd-color-text-secondary)]">㎡</span>
                       </td>
-                      <td className="order-5 min-w-0 [overflow-wrap:anywhere] text-right align-top tabular-nums md:px-3.5 md:py-3.5">
+                      <td className="order-5 min-w-0 [overflow-wrap:anywhere] text-right align-top tabular-nums md:px-3.5 md:py-2.5">
                         <div className="font-medium text-[var(--cd-color-text-primary)]"><span className="font-normal text-[var(--cd-color-text-secondary)] md:hidden">表面租金 </span>{formatLeaseRent(row.face_rent)}</div>
                       </td>
                     </tr>
@@ -811,7 +811,7 @@ export default function LeaseHistoryPage() {
 
             <div className="min-h-0 flex-1 overflow-y-auto">
               {canManage&&selectedRecord.record_source==='live'&&selectedRecord.read_id.startsWith('live:')&&<LeaseVersions key={selectedRecord.read_id} sourceId={selectedRecord.read_id.slice(5)}/>}
-              <div className="border-b border-[var(--cd-color-border)] px-5 py-5">
+              <div className="border-b border-[var(--cd-color-border)] px-4 py-3">
                 <div className="text-[17px] font-semibold tracking-[-0.02em]">{selectedRecord.company || '未标注公司'}</div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[13px] text-[var(--cd-color-text-secondary)]">
                   <span>{selectedRecord.new_building || '未标注楼宇'}</span>
@@ -819,7 +819,7 @@ export default function LeaseHistoryPage() {
                   {selectedRecord.building_match_scope === 'project' && <span>仅到项目</span>}
                   {selectedRecord.building_match_scope === 'reference' && <span>历史楼宇</span>}
                 </div>
-                <div className="mt-4 grid grid-cols-2 gap-x-4 border-t border-[var(--cd-color-border)]">
+                <div className="mt-3 grid grid-cols-2 gap-x-4 border-t border-[var(--cd-color-border)]">
                   <DetailItem label="成交面积" value={`${fmtNumber(selectedRecord.area_sqm, 0)} ㎡`} numeric />
                   <DetailItem label="起租时间" value={formatLeaseStartMonth(selectedRecord.lease_start_month, selectedRecord.is_lease_start_unknown)} />
                   <DetailItem label="租期" value={selectedRecord.lease_term_months == null ? '—' : `${fmtNumber(selectedRecord.lease_term_months, 0)} 个月`} numeric />
@@ -828,7 +828,7 @@ export default function LeaseHistoryPage() {
                 </div>
               </div>
 
-              <div className="px-5 py-5">
+              <div className="px-4 py-3">
                 <div className="mb-1 text-[13px] font-semibold text-[var(--cd-color-text-primary)]">市场与需求</div>
                 <DetailItem label="商圈 / 行政区" value={[selectedRecord.sub_market, selectedRecord.district].filter(Boolean).join(' · ') || '—'} />
                 <DetailItem label="行业 / 子行业" value={[selectedRecord.industry, selectedRecord.sub_industry].filter(Boolean).join(' · ') || '—'} />

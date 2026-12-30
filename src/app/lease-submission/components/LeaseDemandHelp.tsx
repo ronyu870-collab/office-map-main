@@ -61,7 +61,7 @@ export function LeaseDemandHelp() {
     <button ref={trigger} type="button" aria-label="新租定义" aria-expanded={open}
       aria-controls={open ? id : undefined} aria-describedby={open ? id : undefined}
       onClick={() => setOpen(value => !value)}
-      className="flex size-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200 max-sm:size-11 pointer-coarse:size-11">
+      className="-my-0.5 flex size-6 max-sm:-my-3 pointer-coarse:-my-3 items-center justify-center rounded text-slate-600 hover:bg-slate-200 max-sm:size-11 pointer-coarse:size-11">
       <CircleHelp size={16} aria-hidden="true" />
     </button>
     {open && createPortal(<span ref={panel} id={id} role="tooltip"

@@ -2,7 +2,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .header {
@@ -10,7 +10,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 12px;
+  padding-bottom: 8px;
   border-bottom: 1px solid #eaf0f6;
 }
 
@@ -26,7 +26,7 @@
   padding-left: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .list::before {
@@ -87,7 +87,7 @@
 }
 
 .expand {
-  min-height: 44px;
+  min-height: 32px;
   min-width: 44px;
   padding: 4px 6px;
   font-size: 14px;
@@ -98,4 +98,8 @@
 
 .expand:hover {
   text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .expand { min-height: 44px; }
 }

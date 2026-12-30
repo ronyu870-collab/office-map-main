@@ -119,12 +119,12 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
 
   return <div className="min-h-dvh bg-[var(--cd-color-canvas)]">
     <header className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"><AppHeader title="统一搜索" homeHref="/" className={`mx-auto w-full ${contentWidth}`} /></header>
-    <main className={`mx-auto w-full px-4 py-5 sm:px-5 lg:py-8 ${contentWidth}`}>
-      <div className="max-w-3xl">
-        <label htmlFor="broker-search" className="mb-2 block text-sm font-medium">楼宇、项目或企业</label>
+    <main className={`mx-auto w-full px-4 py-3 sm:px-5 lg:py-4 ${contentWidth}`}>
+      <div className="grid max-w-3xl items-center gap-1 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-3">
+        <label htmlFor="broker-search" className="text-sm font-medium">楼宇、项目或企业</label>
         <Input id="broker-search" value={input} maxLength={200} placeholder="输入名称或曾用名" onChange={event => updateInput(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} />
       </div>
-      {query && <div className={`mt-5 grid gap-5 lg:gap-10 ${companyAccess ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
+      {query && <div className={`mt-3 grid gap-4 lg:gap-6 ${companyAccess ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
         <section className="min-w-0" aria-label="楼宇与项目">
           <h2 className="text-sm font-semibold">楼宇与项目</h2>
           <div className="text-sm text-[var(--cd-color-text-secondary)]">

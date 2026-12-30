@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ChevronDown, Loader2, ScanText } from 'lucide-react';
+import { BookOpen, ChevronDown, FileText, Loader2, ScanText } from 'lucide-react';
 import { Button } from '@/src/components/ui';
 import { useSystemConfig } from '@/src/lib/system-config/client';
 import {
@@ -68,7 +68,9 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
   }, [saved]);
   const { demand_types: demands } = useSystemConfig().industry_dictionary;
   const context = { buildings, demands };
-  const [open, setOpen] = React.useState(Boolean(text));
+  const [open, setOpen] = React.useState(true);
+  const [guide, setGuide] = React.useState(false);
+  const [examples, setExamples] = React.useState(false);
   const [original, setOriginal] = React.useState(initialReview?.original ?? true);
   const [review, setReview] = React.useState<Review | null>(initialReview?.review ?? null);
   const [selected, setSelected] = React.useState<Field[]>(initialReview?.selected ?? []);
@@ -172,23 +174,28 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
     toggle(row.field, false);
   };
   return (
-    <section className="border-b border-slate-200 bg-white px-4 text-sm text-[#172033] sm:px-5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => {
-          cancel();
-          setOpen(!open);
-        }}
-        className="flex min-h-12 w-full items-center gap-2 py-2 text-left text-[#003e7e]"
-      >
-        <ScanText size={18} className="shrink-0" />
-        <span className="shrink-0 font-semibold">AI 成交识别</span>
-        <span className="text-xs text-slate-600 sm:text-sm">聊天消息、语音转写或表格</span>
-        <ChevronDown size={16} className={'ml-auto shrink-0 transition-transform ' + (open ? 'rotate-180' : '')} />
-      </button>
+    <section className="border-b border-slate-200 bg-gradient-to-b from-blue-50/70 to-slate-50 px-3 text-sm text-[#172033] sm:px-4">
+      <div className="flex items-center justify-between gap-1 py-1">
+        <button type="button" aria-expanded={open} onClick={() => { cancel(); setOpen(!open); }}
+          className="flex min-h-9 items-center gap-1.5 text-[#003e7e] pointer-coarse:min-h-11">
+          <ScanText size={17} />
+          <span className="font-semibold">AI 成交识别</span>
+          <ChevronDown size={14} className={open ? 'rotate-180' : ''} />
+        </button>
+        <span className="mr-auto text-xs text-slate-600">每次限 1 笔成交。</span>
+        {open && <button type="button" aria-expanded={guide} onClick={() => setGuide(!guide)}
+          className="flex min-h-9 items-center gap-1 text-xs font-medium text-[#003e7e] pointer-coarse:min-h-11">
+          填写指南 <ChevronDown size={14} className={guide ? 'rotate-180' : ''} />
+        </button>}
+      </div>
       {open && (
-        <div className="space-y-3 pb-4">
+        <div className="space-y-2 pb-3">
+          {guide && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pb-1 text-[13px] leading-relaxed text-slate-700 [&_dt]:font-semibold">
+            <dt>企业与位置</dt><dd>企业名称、性质（国企、外企、民企）、楼宇、楼座和楼层</dd>
+            <dt>面积与租金</dt><dd>面积、面租或有效租金，注明日租或月租</dd>
+            <dt>成交与起租</dt><dd>新租、续租、扩租或搬迁，成交时间和起租月。搬迁请补充原址和面积变化。</dd>
+            <dt>选填</dt><dd>租期、免租期、装修期和备注</dd>
+          </dl>}
           {review && (
             <button
               type="button"
@@ -200,36 +207,16 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
               <ChevronDown size={15} className={'inline transition-transform ' + (original ? 'rotate-180' : '')} />
             </button>
           )}
-          {(!review || original) && (
-            <div className="space-y-1 leading-relaxed text-slate-700">
-              <p><strong className="font-medium text-slate-900">每次限 1 笔成交。</strong> 写明企业和性质（国企、外企、民企）、楼宇、楼座楼层、面积，以及面租或有效租金，注明日租或月租。</p>
-              <p>说明新租、续租、扩租或搬迁，补充成交时间和起租月。搬迁请加上原址和面积变化。</p>
-              <p className="text-slate-600">选填租期、免租期、装修期和备注。</p>
-              <div className="flex flex-wrap items-start gap-x-2">
-                <button type="button" className={control} onClick={() => {
-                  if (text.trim()) return setMessage('已有内容，已保留原文。清空后可插入模板。');
-                  setText(template);
-                  setMessage('');
-                  area.current?.focus();
-                  requestAnimationFrame(() => area.current?.setSelectionRange(3, 3));
-                }}>按项填写模板</button>
-                <details className="min-w-0 flex-1">
-                  <summary className={control + ' flex cursor-pointer items-center gap-1'}>口语示例参考 <ChevronDown size={14} /></summary>
-                  <p className="py-1">新租 · 外企云帆商贸在星河中心新租 800 平，合同租金每月 210 元，签了三年。</p>
-                  <p className="py-1">搬迁 · {example}</p>
-                </details>
-              </div>
-            </div>
-          )}
+          <div hidden={!!review && !original} className="rounded-lg border border-[#b8cde3] bg-white focus-within:border-[#1766aa]">
           <textarea
             ref={area}
             hidden={!!review && !original}
-            rows={text.includes('\n') ? 9 : 6}
+            rows={text.includes('\n') ? 6 : 3}
             maxLength={12000}
             value={text}
             aria-label="粘贴一条消息或一行成交数据，可附表头"
-            className={input}
-            placeholder={'可粘贴微信聊天、单行表格，或用微信输入法语音转文字。\n例如，' + example}
+            className="block w-full resize-y rounded-t-lg border-0 bg-transparent px-3 pt-2 text-sm leading-relaxed placeholder:text-slate-500 focus:outline-none focus:ring-0 max-sm:text-base"
+            placeholder="粘贴聊天记录、语音转写或单行表格…"
             onChange={(e) => {
               cancel();
               setReview(null);
@@ -238,8 +225,18 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
             }}
           />
           {!review && (
-            <div className="flex items-center gap-2">
-              <Button type="button" disabled={!text.trim() || pending} onClick={() => void preview()}>
+            <div className="flex flex-wrap items-center gap-x-1 px-1.5 pb-1.5 text-xs text-[#003e7e] [&_button]:pointer-coarse:min-h-11">
+              <button type="button" className="flex min-h-8 items-center gap-1 rounded px-1 hover:bg-blue-50" onClick={() => {
+                if (text.trim()) return setMessage('已有内容，已保留原文。清空后可插入模板。');
+                setText(template);
+                setMessage('');
+                area.current?.focus();
+                requestAnimationFrame(() => area.current?.setSelectionRange(3, 3));
+              }}><FileText size={15} />插入模板</button>
+              <button type="button" aria-expanded={examples} onClick={() => setExamples(!examples)}
+                className="flex min-h-8 items-center gap-1 rounded px-1 hover:bg-blue-50"><BookOpen size={15} />查看示例</button>
+              <span className="flex-1" />
+              <Button size="sm" type="button" disabled={!text.trim() || pending} onClick={() => void preview()}>
                 {pending ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
@@ -256,6 +253,13 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply, init
               )}
             </div>
           )}
+          </div>
+          {!review && examples && <div className="space-y-1.5 text-[13px] leading-relaxed text-slate-700">
+            <p><b>新租</b>　外企云帆商贸在星河中心新租 800 平，合同租金每月 210 元，签了三年。</p>
+            <p><b>续租</b>　启明咨询在云桥大厦续租 950 平，面租每天 8 元。</p>
+            <p><b>扩租</b>　远辰科技在星河中心扩租 500 平，面租每天 9 元。</p>
+            <p><b>搬迁</b>　{example}</p>
+          </div>}
           {review && (
             <>
               <p role="status" className="font-medium">

@@ -32,10 +32,39 @@ async function validContext(request: NextRequest, purpose: 'identity' | 'busines
   return { client, identity: context.identity };
 }
 
+// Callers supply only IDs already returned by the reader's RLS query.
+async function authorNames(client: SupabaseClient, visible: { id: number; user_email: string }[]) {
+  const emails = [...new Set(visible.map(row => row.user_email).filter(Boolean))];
+  if (!emails.length) return {};
+  const { data, error } = await client.from('user_roles').select('email,full_name').in('email', emails);
+  if (error) return {};
+  const names = new Map<string, string>();
+  for (const row of data ?? []) {
+    const name = row.full_name?.trim().replace(/\s+/g, ' ');
+    if (name && /^\p{Script=Latin}[\p{Script=Latin}\p{M} .’'-]*$/u.test(name)) names.set(row.email, name);
+  }
+  return Object.fromEntries(visible.flatMap(row => {
+    const name = names.get(row.user_email);
+    return name ? [[row.id, name]] : [];
+  }));
+}
+
 export async function GET(request: NextRequest) {
   try {
     const context = await validContext(request, 'business-read');
     if ('response' in context) return context.response;
+
+    if (request.nextUrl.searchParams.get('view') === 'authors') {
+      const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+      if (!token || context.identity.isImpersonating) return response({ names: {} }, 403);
+      const ids = (request.nextUrl.searchParams.get('ids') ?? '').split(',').map(Number);
+      if (ids.length > 102 || ids.some(id => !Number.isSafeInteger(id) || id < 1)) {
+        return response({ names: {} }, 400);
+      }
+      const { data, error } = await configClient(token).from('messages').select('id,user_email').in('id', ids);
+      if (error || !data) return response({ names: {} }, 503);
+      return response({ names: await authorNames(context.client, data) });
+    }
 
     if (request.nextUrl.searchParams.get('view') === 'board') {
       const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
