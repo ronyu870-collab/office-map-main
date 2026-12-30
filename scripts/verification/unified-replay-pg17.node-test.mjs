@@ -259,7 +259,7 @@ async function replay(impersonation = false) {
           // new statement triggers and both Pitch writer paths installed.
           verifyReadOnlyRules();
           await preflight(socket, wasm);
-          console.log(`Native workspace upgrade ${round}: ${workspaceMigrations.length}/9, ${all.length} total, 7 valid concurrent indexes`);
+          console.log(`Native workspace upgrade ${round}: ${workspaceMigrations.length}/10, ${all.length} total, 7 valid concurrent indexes`);
         }
       }
       return;

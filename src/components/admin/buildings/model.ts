@@ -6,7 +6,7 @@ import { evaluatePermission } from '@/src/lib/permissions'
 import type { FieldProvenanceMap } from '@/src/lib/buildings/enrichment'
 import { useAdminEditProtection } from '../AdminEditProtection'
 import { authFetch } from '../adminRequest'
-import { adminHref } from '../adminNavigation'
+import { adminDestination, adminHref } from '../adminNavigation'
 
 export const root = '/api/admin/buildings'
 export const enrichmentRoot = '/api/admin/buildings/enrichment'
@@ -24,6 +24,7 @@ export type Building = {
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
   quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
+  latest_report_quarter?: string | null
   gfa_total?: number | null
   brochure_revision: string | null; address: string | null; city: string | null
   developer?: string | null; owner?: string | null; property_management?: string | null
@@ -48,7 +49,21 @@ export function hasValidCoords(b: Building): boolean {
 }
 
 export function hasMissingArea(b: Building): boolean {
-  return !(Number(b.leasable_area) > 0) || (b.quarterly_reporting_enabled !== false && !(Number(b.total_area) > 0))
+  return !(Number(b.leasable_area) > 0)
+}
+
+export function quarterlyAreaStatus(b: Building) {
+  if (isQuarterlyExempt(b) || b.project_type === 'future' || b.project_type === 'entering') return null
+  // An older directory response cannot distinguish an absent report from a null area.
+  if (b.latest_report_quarter === undefined) return null
+  if (b.latest_report_quarter === null) return '尚未填报'
+  return Number(b.total_area) > 0 ? null : '季度面积待补'
+}
+
+export function submissionHref(b: Building) {
+  const params = new URLSearchParams({ q: b.name })
+  if (b.latest_report_quarter) params.set('quarter', b.latest_report_quarter)
+  return adminDestination('submissions', 'overview') + '&' + params.toString()
 }
 
 export function isQuarterlyExempt(b: Building): boolean {

@@ -71,7 +71,7 @@ export function AdminHealthCheckCard({ filter, quarter }: { filter?: string | nu
   }
   const issues = data && [
     ['缺地图坐标', data.coordinates.length, 'buildings-materials&tab=buildings&filter=missing_coords'],
-    ['面积缺失', data.area.length, 'buildings-materials&tab=buildings&filter=missing_area'],
+    ['可租面积缺失', data.area.length, 'buildings-materials&tab=buildings&filter=missing_area'],
     ['未分配负责人', data.unassigned, 'submissions&tab=assign&filter=unassigned'],
     ['超180天未登录', data.dormant, 'users&filter=dormant'],
   ] as const
@@ -139,13 +139,12 @@ export function BuildingHealthList({ filter }: { filter: string | null }) {
     {error ? <button className={link} onClick={() => void mutate()}>无法读取，重新检查</button> : !data ? <p>正在核对楼宇…</p> :
       (['coordinates', 'area'] as const).filter(key => category !== 'coordinates' && category !== 'area' || key === category).map(key =>
         <div key={key} className="mt-5">
-          <h3 className="mb-3 font-semibold">{key === 'coordinates' ? '缺地图坐标' : '缺可租面积或最近季度总面积'} · {data[key].length} 栋</h3>
+          <h3 className="mb-3 font-semibold">{key === 'coordinates' ? '缺地图坐标' : '缺可租面积'} · {data[key].length} 栋</h3>
           <ul className="divide-y divide-slate-200">{data[key].map(row => {
             const name = '&name=' + encodeURIComponent(row.name)
             return <li key={row.id} className="flex flex-wrap items-center gap-x-3 py-2">
               <span className="mr-auto break-all">{row.name}</span>
               <Link className={link} href={repair + 'buildings' + name}>{key === 'coordinates' ? '补坐标' : '补可租面积'}</Link>
-              {key === 'area' && <Link className={link} href={repair + 'building_metrics' + name}>补季度总面积</Link>}
             </li>
           })}</ul>
         </div>)}

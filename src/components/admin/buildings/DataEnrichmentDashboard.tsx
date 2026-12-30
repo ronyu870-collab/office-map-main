@@ -1033,7 +1033,6 @@ export function DataEnrichmentDashboard({
           key={activeBuilding.id}
           building={activeBuilding}
           people={people}
-          gap=""
           initialSection={drawerSection}
           onClose={closeDrawer}
           onSave={async () => {

@@ -68,7 +68,7 @@ beforeEach(() => {
     if (path.includes('photos')) return { photos: [] }
     if (path.includes('knowledge-ledger')) return path.includes('?id=') ? material : { items: [material] }
     return {
-      buildings: [row, { ...row, id: 'second', name: '中心楼', location_lng: 116, location_lat: 39, total_area: null }],
+      buildings: [row, { ...row, id: 'second', name: '中心楼', location_lng: 116, location_lat: 39, leasable_area: null }],
       people: [{ name: '张经理', id: 'owner' }],
     }
   })
@@ -89,7 +89,7 @@ it('keeps health filters, browser history and reset in sync without clearing unr
       history.replaceState(null, '', base + '&filter=missing_area#health')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    expect(screen.getByRole('button', { name: /缺面积/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /缺可租面积/ })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('button', { name: /中环大厦/ })).toBeNull()
     expect(search).toHaveValue('中')
     fireEvent.click(screen.getByRole('button', { name: '重置' }))
@@ -403,6 +403,7 @@ it('treats quarterly-exempt buildings as non-reporting without flagging missing 
           ...row,
           id: 'exempt-1',
           name: '四季慧谷数字产业园',
+          latest_report_quarter: null,
           grade: 'BP',
           submarket: '四季青',
           leasable_area: 2400,
@@ -415,6 +416,7 @@ it('treats quarterly-exempt buildings as non-reporting without flagging missing 
           ...row,
           id: 'normal-missing',
           name: '待补面积楼',
+          leasable_area: null,
           location_lng: 116.4,
           location_lat: 39.9,
           total_area: null,
@@ -433,6 +435,7 @@ it('treats quarterly-exempt buildings as non-reporting without flagging missing 
   fireEvent.click(within(statusGroup).getByRole('button', { name: /全部在跟/ }))
   fireEvent.click(await screen.findByRole('button', { name: /四季慧谷数字产业园/ }))
   const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.queryByText('尚未填报')).toBeNull()
   expect(drawer.getByText('不参与季度填报')).toBeVisible()
   expect(drawer.getByLabelText('填报负责人')).toBeDisabled()
 })
@@ -705,7 +708,7 @@ it('batch review keeps cleared suggestions pending, edited values explicit, and 
 it('keeps the original edit revision and values if a late AI refresh changes the directory', async () => {
   const form = (building: Building) => (
     <AdminEditProtection>
-      <BuildingDetailDrawer building={building} people={[{ id:'second', name:'替换负责人' }]} gap="" onClose={vi.fn()} onDirtyChange={vi.fn()} onSave={vi.fn()} />
+      <BuildingDetailDrawer building={building} people={[{ id:'second', name:'替换负责人' }]} onClose={vi.fn()} onDirtyChange={vi.fn()} onSave={vi.fn()} />
     </AdminEditProtection>
   )
   const initial = { ...pendingRow, assignment_version: '17' }
@@ -834,4 +837,25 @@ it('新生成的待核验建议不加载相同楼宇的旧版人工值', async (
     expect(mock.fetch).not.toHaveBeenCalled()
     view.unmount()
   } finally { ws.restore() }
+})
+
+it.each([
+  [null, '尚未填报'],
+  ['2026Q3', '季度面积待补'],
+] as const)('keeps a valid profile out of area gaps for latest report %s', async (period, label) => {
+  const building = { ...row, name: '测试商务楼', project_type: 'stock', quarterly_reporting_enabled: true,
+    location_lng: 116.4, location_lat: 39.9, leasable_area: 12000, gfa_total: 16000,
+    latest_report_quarter: period, total_area: null }
+  mock.fetch.mockResolvedValue({ buildings: [building], people: [], photos: [], items: [] })
+  workspace('buildings')
+  expect(await screen.findByText(label)).toBeVisible()
+  expect(screen.getByRole('button', { name: /缺可租面积\s*0/ })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /测试商务楼/ }))
+  const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.getByText(label)).toBeVisible()
+  expect(drawer.queryByText(/缺可租面积|最近一期总面积缺失/)).toBeNull()
+  const link = drawer.queryByRole('link', { name: /前往填报管理/ })
+  if (period) {
+    expect(link).toHaveAttribute('href', '/admin?section=submissions&tab=overview&q=' + encodeURIComponent(building.name) + '&quarter=' + period)
+  } else expect(link).toBeNull()
 })

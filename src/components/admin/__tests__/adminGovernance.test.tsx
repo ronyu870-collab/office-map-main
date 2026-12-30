@@ -244,7 +244,7 @@ it('removes only the selected health filter and keeps the reporting quarter', as
   mount(<AdminHealthCheckCard filter="coordinates" quarter="2026Q3" />)
   expect(await screen.findByRole('link', { name: /缺地图坐标.*取消筛选/ })).toHaveAttribute('href',
     '/admin?section=buildings-materials&tab=buildings&quarter=2026Q3')
-  expect(screen.getByRole('link', { name: /面积缺失/ })).toHaveAttribute('href',
+  expect(screen.getByRole('link', { name: /可租面积缺失/ })).toHaveAttribute('href',
     '/admin?section=buildings-materials&tab=buildings&filter=missing_area&quarter=2026Q3')
 })
 

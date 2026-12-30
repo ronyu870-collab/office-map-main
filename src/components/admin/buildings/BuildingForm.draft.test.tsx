@@ -62,7 +62,7 @@ it('新增楼宇各自保存名称和点位，选择旧草稿后一起恢复', a
 it('抽屉只读当前分区，同时修改基础、硬件和坐标后关闭，重开核对并分别归档', async () => {
   const close = vi.fn()
   const save = vi.fn()
-  const open = () => render(<BuildingDetailDrawer building={row} people={[]} gap=""
+  const open = () => render(<BuildingDetailDrawer building={row} people={[]}
     onClose={close} onSave={save} onDirtyChange={vi.fn()} />)
   const first = open()
   await waitFor(() => expect(workspace.actions.map(item => item.action)).toEqual(['get']))
