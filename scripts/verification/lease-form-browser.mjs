@@ -94,6 +94,10 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     await page.keyboard.press('Tab');
     assert.equal(await demandType.evaluate(input => input === document.activeElement), true);
     await select(demandType, '新租');
+    const leaseTerm = page.locator('#lease_term_months');
+    assert.equal(await leaseTerm.isVisible(), false);
+    await page.locator('summary').filter({ hasText: '补充信息' }).click();
+    await leaseTerm.waitFor({ state: 'visible' });
     for (const [field, value] of Object.entries({ floor_info: '合成A座', floor: '8', area_sqm: '100', face_rent: '100', effective_rent: '90', lease_term_months: '3' })) await page.locator('#' + field).fill(value);
     // Explicitly clear optional numbers: duplicate confirmation must preserve schema normalization.
     for (const field of ['fit_out_months', 'rent_free_months']) { await page.locator('#' + field).fill('1'); await page.locator('#' + field).fill(''); }
@@ -114,7 +118,9 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     await page.goto(app + '/lease-submission');
     await personalRecord.getByRole('button', { name: '编辑', exact: true }).click();
     assert.equal(await page.locator('#lease_start_month').inputValue(), '2027-03');
-    await page.locator('#lease_term_months').fill('4');
+    await leaseTerm.waitFor({ state: 'visible' });
+    assert.equal(await leaseTerm.inputValue(), '3');
+    await leaseTerm.fill('4');
     await page.getByRole('button', { name: '更新记录', exact: true }).click();
     await page.getByRole('button', { name: '仍要继续提交', exact: true }).click();
     const confirmEdit = page.getByRole('dialog', { name: '确认保存修改？', exact: true });
