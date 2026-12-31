@@ -21,13 +21,14 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
   const [column, setColumn] = React.useState(initial.column);
   const [repeat, setRepeat] = React.useState('1');
   const [preview, setPreview] = React.useState<Change[]>();
+  const [skipBlanks, setSkipBlanks] = React.useState(false);
   const [error, setError] = React.useState('');
   const [showCopy, setShowCopy] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
   const projectKeys = initial.projectKeys ?? [];
   const draft = useFormDraft({
     form: form ?? formDraft('quarterPaste'), enabled: !!form,
-    value: { text, row, column, repeat, projectKeys, previewed: !!preview },
+    value: { text, row, column, repeat, projectKeys, skipBlanks, previewed: !!preview },
     dirty: !!text || !!preview || repeat !== '1' || row !== initial.row || column !== initial.column,
     onRecover: saved => {
       const changed = saved.projectKeys.length !== projectKeys.length ||
@@ -35,6 +36,7 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
       const anchor = projectKeys.indexOf(saved.projectKeys[saved.row]);
       setText(saved.text);
       setRepeat(saved.repeat);
+      setSkipBlanks(saved.skipBlanks === true);
       setRow(changed ? Math.max(0, anchor) : saved.row);
       setColumn(saved.column);
       setError(changed ? '项目分配或顺序发生变化，请核对起点并重新预览。' : '');
@@ -49,9 +51,13 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
     }
     onClose();
   };
+  // Skip only after matching columns so an empty middle cell cannot shift later fields.
+  const writes = skipBlanks ? preview?.filter(item => item.value.trim() !== '') : preview;
+  const before = (item: Change) => rows[item.row]?.values[BATCH_COLUMNS.findIndex(col => col.field === item.field)] ?? '';
+  const clears = (item: Change) => !item.value.trim() && !!before(item);
   const apply = async () => {
-    if (!preview || applying) return;
-    const problem = onApply(preview);
+    if (!writes?.length || applying) return;
+    const problem = onApply(writes);
     if (problem) { setError(problem); return; }
     if (draft.cloud.identity) {
       setApplying(true);
@@ -77,9 +83,9 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
     }
   };
   return <Dialog open onOpenChange={open => { if (!open) void close(); }} title="批量填写" size="lg"
-    description={`当前分类共 ${rows.length} 个项目，按表格顺序填写。空白格会清空对应字段。`}
+    description={`当前分类共 ${rows.length} 个项目，按表格顺序填写。默认清空空白格对应的字段。`}
     footer={<><Button disabled={applying} variant="secondary" onClick={close}>取消</Button>
-      <Button disabled={applying || draft.cloud.phase === 'conflict'} onClick={preview ? apply : run}>{preview ? '写入草稿' : '预览填写'}</Button></>}>
+      <Button disabled={applying || draft.cloud.phase === 'conflict' || writes?.length === 0} onClick={preview ? apply : run}>{preview ? '写入草稿' : '预览填写'}</Button></>}>
     <FormDraftPanel draft={draft} />
     <div className="grid gap-3 text-sm sm:grid-cols-2">
       <label>从项目开始<select className="mt-1 block min-h-11 w-full rounded-md border px-2" value={row} onChange={event => { setRow(Number(event.target.value)); clear(); }}>
@@ -93,10 +99,21 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
       <p className="sm:col-span-2">列顺序：{BATCH_COLUMNS.map(({ label }) => label).join('、')}。</p>
     </div>
     {error && <p role="alert" className="mt-3 text-sm text-[var(--cd-color-danger)]">{error}</p>}
-    {preview && <div className="mt-3 text-sm">
-      <p className="font-medium">{new Set(preview.map(item => item.row)).size} 个项目、{preview.length} 个单元格，清空 {preview.filter(item => !item.value).length} 格</p>
+    {preview && writes && <div className="mt-3 text-sm">
+      {preview.some(item => !item.value.trim()) && <label className="flex min-h-11 cursor-pointer items-center gap-2">
+        <input type="checkbox" className="size-4" disabled={applying} checked={skipBlanks}
+          onChange={event => { setSkipBlanks(event.target.checked); setError(''); }} />
+        跳过空白格，保留原内容（0 仍写入）
+      </label>}
+      <p role="status" className="font-medium">
+        {new Set(writes.map(item => item.row)).size} 个项目、{writes.length} 个单元格，
+        {writes.length < preview.length ? `已跳过 ${preview.length - writes.length} 个空白格` : `清空 ${writes.filter(clears).length} 格`}
+      </p>
       <ul className="mt-2 max-h-48 overflow-auto divide-y divide-[var(--cd-color-border)]">
-        {preview.map(item => <li key={`${item.row}:${item.field}`} className="break-words py-1.5">{rows[item.row]?.name ?? '项目已移出'} · {item.label}：{rows[item.row]?.values[BATCH_COLUMNS.findIndex(col => col.field === item.field)] || '空'} → {item.value || '空'}</li>)}
+        {writes.map(item => <li key={`${item.row}:${item.field}`} className="break-words py-1.5">
+          {rows[item.row]?.name ?? '项目已移出'} · {item.label}：{before(item) || '空'} → {item.value || '空'}
+          {clears(item) && <span className="ml-2 font-medium text-amber-800">将清空</span>}
+        </li>)}
       </ul>
     </div>}
     <div className="mt-2 text-sm">

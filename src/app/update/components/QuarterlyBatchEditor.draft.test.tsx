@@ -30,3 +30,61 @@ it('恢复批量预览时核对排序并定位原楼宇，不能把旧预览直�
     ]);
   } finally { cleanup(); workspace.restore(); }
 });
+
+it('只统计真正会清空的格子，跳过空白保留原内容，零值和后续字段仍落在原位置', () => {
+  const onApply = vi.fn();
+  render(<QuarterlyBatchEditor
+    rows={[{ name: '甲楼', values: ['320', '0', '', '1', '530', '旧备注'] }]}
+    initial={{ text: '350\t\t\t3\t0\t', row: 0, column: 0 }} onClose={vi.fn()} onApply={onApply} />);
+  fireEvent.click(screen.getByText('预览填写'));
+  expect(screen.getByText(/清空 2 格/)).toBeVisible();
+  expect(screen.getByText(/物业费：0 → 空/)).toBeVisible();
+  expect(screen.getByText(/备注：旧备注 → 空/)).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: /跳过空白格/ }));
+  expect(screen.getByText(/已跳过 3 个空白格/)).toBeVisible();
+  expect(screen.queryByText(/备注：旧备注 → 空/)).toBeNull();
+  expect(screen.getByText(/空置面积：530 → 0/)).toBeVisible();
+  fireEvent.click(screen.getByText('写入草稿'));
+  expect(onApply).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ field: 'qQuote', value: '350' }),
+    expect.objectContaining({ field: 'qFree', value: '3' }),
+    expect.objectContaining({ field: 'qVacArea', value: '0' }),
+  ]);
+});
+
+it('默认仍可清空，跳过后没有可写内容时不写草稿', () => {
+  const onApply = vi.fn();
+  render(<QuarterlyBatchEditor rows={[{ name: '甲楼', values: ['80'] }]}
+    initial={{ text: '""', row: 0, column: 0 }} onClose={vi.fn()} onApply={onApply} />);
+  fireEvent.click(screen.getByText('预览填写'));
+  const skip = screen.getByRole('checkbox', { name: /跳过空白格/ });
+  expect(skip).not.toBeChecked();
+  fireEvent.click(skip);
+  expect(screen.getByText('写入草稿')).toBeDisabled();
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.click(skip);
+  fireEvent.click(screen.getByText('写入草稿'));
+  expect(onApply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ field: 'qQuote', value: '' })]);
+});
+
+it('恢复批量预览时沿用跳过空白的选择，避免重新打开后清掉旧值', async () => {
+  const workspace = formHarness();
+  const onApply = vi.fn();
+  const open = () => render(<QuarterlyBatchEditor form={formDraft('quarterPaste', 2026, 'Q4', 'GradeA')}
+    rows={[{ name: '甲楼', values: ['100', '20'] }]}
+    initial={{ text: '', row: 0, column: 0, projectKeys: ['甲楼'] }} onClose={vi.fn()} onApply={onApply} />);
+  try {
+    const first = open();
+    fireEvent.change(screen.getByLabelText('粘贴表格内容'), { target: { value: '300\t' } });
+    fireEvent.click(screen.getByText('预览填写'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /跳过空白格/ }));
+    await screen.findByText(/已保存到云端/, {}, { timeout: 4000 });
+    expect(workspace.first().data.form).toMatchObject({ previewed: true, skipBlanks: true });
+    first.unmount();
+    open();
+    fireEvent.click(await screen.findByText('继续编辑'));
+    expect(screen.getByRole('checkbox', { name: /跳过空白格/ })).toBeChecked();
+    fireEvent.click(screen.getByText('写入草稿'));
+    expect(onApply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ field: 'qQuote', value: '300' })]);
+  } finally { cleanup(); workspace.restore(); }
+});
