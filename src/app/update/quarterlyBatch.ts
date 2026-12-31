@@ -83,7 +83,8 @@ export function planQuarterlyBatch(input: string, startRow: number, startColumn:
   }
   return rows.flatMap((row, offset) => row.map((raw, column) => {
     const { field, label } = BATCH_COLUMNS[startColumn + column];
-    const value = field === 'qRemark' ? raw : raw.trim();
+    const trimmed = raw.trim();
+    const value = field === 'qRemark' && trimmed ? raw : trimmed;
     if (field !== 'qRemark' && value && !/^\d+(?:\.\d+)?$/.test(value)) {
       throw new Error(`第 ${offset + 1} 行的${label}不是有效的非负数。`);
     }

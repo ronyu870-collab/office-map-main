@@ -52,9 +52,9 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
     onClose();
   };
   // Skip only after matching columns so an empty middle cell cannot shift later fields.
-  const writes = skipBlanks ? preview?.filter(item => item.value.trim() !== '') : preview;
+  const writes = skipBlanks ? preview?.filter(item => item.value !== '') : preview;
   const before = (item: Change) => rows[item.row]?.values[BATCH_COLUMNS.findIndex(col => col.field === item.field)] ?? '';
-  const clears = (item: Change) => !item.value.trim() && !!before(item);
+  const clears = (item: Change) => item.value === '' && before(item).trim() !== '';
   const apply = async () => {
     if (!writes?.length || applying) return;
     const problem = onApply(writes);
@@ -100,7 +100,7 @@ export function QuarterlyBatchEditor({ rows, initial, form, onClose, onApply }: 
     </div>
     {error && <p role="alert" className="mt-3 text-sm text-[var(--cd-color-danger)]">{error}</p>}
     {preview && writes && <div className="mt-3 text-sm">
-      {preview.some(item => !item.value.trim()) && <label className="flex min-h-11 cursor-pointer items-center gap-2">
+      {preview.some(item => item.value === '') && <label className="flex min-h-11 cursor-pointer items-center gap-2">
         <input type="checkbox" className="size-4" disabled={applying} checked={skipBlanks}
           onChange={event => { setSkipBlanks(event.target.checked); setError(''); }} />
         跳过空白格，保留原内容（0 仍写入）

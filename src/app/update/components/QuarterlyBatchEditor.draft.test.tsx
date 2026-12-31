@@ -88,3 +88,18 @@ it('恢复批量预览时沿用跳过空白的选择，避免重新打开后清�
     expect(onApply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ field: 'qQuote', value: '300' })]);
   } finally { cleanup(); workspace.restore(); }
 });
+
+it('纯空白备注按预览清空，有正文的备注保留格式', () => {
+  const onApply = vi.fn();
+  render(<QuarterlyBatchEditor
+    rows={['甲楼', '乙楼'].map(name => ({ name, values: ['', '', '', '', '1', '已有备注'] }))}
+    initial={{ text: '0\t   \n1\t 留下空格 ', row: 0, column: 4 }} onClose={vi.fn()} onApply={onApply} />);
+  fireEvent.click(screen.getByText('预览填写'));
+  expect(screen.getByText(/清空 1 格/)).toBeVisible();
+  expect(screen.getByText(/甲楼 · 备注：已有备注 → 空/)).toBeVisible();
+  fireEvent.click(screen.getByText('写入草稿'));
+  expect(onApply.mock.calls[0][0]).toMatchObject([
+    { row: 0, field: 'qVacArea', value: '0' }, { row: 0, field: 'qRemark', value: '' },
+    { row: 1, field: 'qVacArea', value: '1' }, { row: 1, field: 'qRemark', value: ' 留下空格 ' },
+  ]);
+});
