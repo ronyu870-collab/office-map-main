@@ -8,12 +8,12 @@ import {
   buildReport, formatNumber, formatRate, latestRows, snapshotLabel, type MetricRow, type ReportInput,
 } from '@/src/components/admin/quarterly-report/model'
 
-const grades = { GradeA: 'A', GradeB: 'B', BP: 'BP' } as const
+export const grades = { GradeA: 'A', GradeB: 'B', BP: 'BP' } as const
 type Tab = keyof typeof grades
 const labels = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' }
-type Patch = { id: string; expected: string | null; fields: Partial<MetricRow> }
+export type Patch = { id: string; expected: string | null; fields: Partial<MetricRow> }
 type Props = {
-  open: boolean
+  report: ReturnType<typeof useMarketReport>
   year: number
   quarter: number
   mobile: boolean
@@ -43,42 +43,48 @@ export function previewMarkets(input: ReportInput, patches: Patch[], config: Sys
 
 async function fetchBase(year: number, quarter: number, config: SystemConfig) {
   let input: ReportInput | undefined
-  const report = await loadReport({ year, quarter }, config, undefined, source => { input = source })
+  const report = await loadReport({ year, quarter }, config, undefined, source => { input = source }, 'formal')
   if (!input) throw new Error('缺少汇总数据')
   return { input, markets: report.markets }
 }
 
 type Base = Awaited<ReturnType<typeof fetchBase>>
 
-export function SubmarketSummaryDialog(props: Props) {
-  // The editor remounts on actor, period or submission refresh. Never cache across sessions.
-  const cache = React.useRef<{ expires: number; request: Promise<Base> } | null>(null)
-  const { year, quarter, config } = props
-  const getBase = React.useCallback((force = false) => {
-    if (force || !cache.current || cache.current.expires <= Date.now()) {
-      const request = fetchBase(year, quarter, config)
-      cache.current = { expires: Date.now() + 30000, request }
-      request.catch(() => { if (cache.current?.request === request) cache.current = null })
+// One snapshot for the pinned row and the dialog. Opening either can refresh
+// an expired snapshot, but typing never issues another report request.
+export function useMarketReport(year: number, quarter: number, config: SystemConfig,
+  scope: string, selected: string, open: boolean) {
+  const cache = React.useRef<{ scope: string; expires: number; request: Promise<Base> } | null>(null)
+  const [result, setResult] = React.useState<{ scope: string; data: Base | null }>()
+  const [retry, setRetry] = React.useState(0)
+  const refresh = () => {
+    cache.current = null
+    setResult(undefined)
+    setRetry(n => n + 1)
+  }
+  React.useEffect(() => {
+    if (!open && !selected) return
+    let active = true
+    if (cache.current?.scope !== scope || cache.current.expires <= Date.now()) {
+      cache.current = { scope, expires: Date.now() + 30000, request: fetchBase(year, quarter, config) }
     }
-    return cache.current.request
-  }, [year, quarter, config])
-  if (!props.open) return null
-  return <Summary {...props} getBase={getBase} />
+    const entry = cache.current
+    entry.request.then(data => {
+      if (active) setResult({ scope, data })
+    }, () => {
+      if (cache.current === entry) cache.current = null
+      if (active) setResult({ scope, data: null })
+    })
+    return () => { active = false }
+  }, [year, quarter, config, scope, selected, open, retry])
+  const base = result?.scope === scope ? result.data : undefined
+  return { base, failed: base === null, refresh }
 }
 
-function Summary({ year, quarter, mobile, config, initialTab, selected, getPatches, conflictCount, futureCount, onClose, onSelect, getBase }:
-  Props & { getBase: (force: boolean) => Promise<Base> }) {
+export function SubmarketSummaryDialog({ year, quarter, mobile, config, initialTab, selected, getPatches, conflictCount, futureCount, onClose, onSelect, report }: Props) {
   const [tab, setTab] = React.useState(initialTab)
   const [expanded, setExpanded] = React.useState(false)
-  const [base, setBase] = React.useState<Base | null>(null)
-  const [failed, setFailed] = React.useState(false)
-  const [retry, setRetry] = React.useState(0)
-  React.useEffect(() => {
-    let active = true
-    getBase(retry > 0).then(data => { if (active) setBase(data) }, () => { if (active) setFailed(true) })
-    return () => { active = false }
-  }, [retry, getBase])
-
+  const { base, failed, refresh } = report
   const preview = React.useMemo(() => {
     if (!base) return null
     try {
@@ -99,15 +105,12 @@ function Summary({ year, quarter, mobile, config, initialTab, selected, getPatch
     {base && <div className="flex flex-wrap items-center gap-x-3 text-xs text-slate-600">
       <span>数据更新于 {snapshotLabel(base.input.capturedAt)}（北京时间）</span>
       <button type="button" className="min-h-9 px-1 text-sm text-[#003e7e] hover:underline"
-        onClick={() => { setBase(null); setRetry(n => n + 1) }}>刷新</button>
+        onClick={refresh}>刷新</button>
     </div>}
     {conflictCount > 0 && <p role="status" className="mb-2 text-sm text-amber-800">
       已跳过 {conflictCount} 栋冲突草稿，按最新正式提交统计。请先解决冲突后再计入预览。
     </p>}
-    {failed ? <div role="alert">汇总加载失败。<Button variant="secondary" onClick={() => {
-      setFailed(false)
-      setRetry(n => n + 1)
-    }}>重试</Button></div> : !preview ? <LoadingState label="正在加载子市场汇总" rows={4} /> :
+    {failed ? <div role="alert">汇总加载失败。<Button variant="secondary" onClick={refresh}>重试</Button></div> : !preview ? <LoadingState label="正在加载子市场汇总" rows={4} /> :
       preview.error ? <p role="alert">{preview.error}</p> : <>
         <p className="text-sm text-slate-700">
           {preview.count ? <strong className="font-semibold text-amber-800">实时预览 · 含 {preview.count} 栋未提交修改</strong> : '按本季最新正式提交统计'}
@@ -140,7 +143,7 @@ function Summary({ year, quarter, mobile, config, initialTab, selected, getPatch
             })}</tbody>
           </table>
         </div>
-        <p className="mt-3 text-xs leading-5 text-slate-600">计入范围与导出 Excel「市场汇总」一致，含本季已交后转免填或退出的楼宇。<br />甲级含超甲。净有效租金按面积加权（元/㎡/月）。{expanded && '空置率变化单位为百分点。'}{preview.count ? '已交栋数按预览提交后计算。' : ''}</p>
+        <p className="mt-3 text-xs leading-5 text-slate-600">本季含已交后转免填或退出的楼宇，历史对比只计正式数据。<br />甲级含超甲。净有效租金按面积加权（元/㎡/月）。{expanded && '空置率变化单位为百分点。'}{preview.count ? '已交栋数按预览提交后计算。' : ''}</p>
       </>}
   </Dialog>
 }

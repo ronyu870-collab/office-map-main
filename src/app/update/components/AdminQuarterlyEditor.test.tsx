@@ -161,7 +161,10 @@ describe('AdminQuarterlyEditor workbench', () => {
 
   function mockSummary() {
     return vi.spyOn(reportData, 'loadReport').mockImplementation(async (period, config, _, capture) => {
-      const input = { period, capturedAt: '2026-12-10T03:00:00Z', users: [], previousMetrics: [],
+      const input = { period, capturedAt: '2026-12-10T03:00:00Z', users: [], previousMetrics: [
+          { id: 'prev', building_id: 'stock-a1', record_year: 2026, record_quarter: 3, created_at: '2026-10-01T00:00:00Z',
+            total_area: 9000, vacant_area: 900, net_effective_rent: 270 },
+        ],
         buildings: [{ id: 'stock-a1', name: '国贸一期', grade: 'A', submarket: 'CBD' },
           { id: 'stock-b1', name: '乙级大楼', grade: '乙级', submarket: '金融街' }],
         submissions: [{ id: String(mockState.stockFormal[0].id), building_id: 'stock-a1', record_year: 2026, record_quarter: 4,
@@ -170,6 +173,38 @@ describe('AdminQuarterlyEditor workbench', () => {
       return buildReport(input, config);
     });
   }
+
+  it.each([false, true])('按子市场固定对照两季，只预览本季有效改动，手机模式 %s', async mobile => {
+    vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const load = mockSummary();
+    try {
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      const vacancy = await screen.findByLabelText('国贸一期 空置面积');
+      const select = screen.getByLabelText('子市场');
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.change(select, { target: { value: 'CBD' } });
+      const bar = screen.getByRole('region', { name: 'CBD 汇总' });
+      const before = await within(bar).findByRole('group', { name: '2026 Q3' });
+      const now = within(bar).getByRole('group', { name: '2026 Q4' });
+      const numbers = (el: HTMLElement) => Array.from(el.querySelectorAll('strong'), e => e.textContent);
+      expect(numbers(before)).toEqual(['270.0', '9,000', '900', '10.0%']);
+      expect(numbers(now)).toEqual(['320.0', '10,000', '2,000', '20.0%']);
+      fireEvent.change(vacancy, { target: { value: '0' } });
+      expect(numbers(now)).toEqual(['320.0', '10,000', '0', '0.0%']);
+      fireEvent.change(vacancy, { target: { value: '' } });
+      expect(numbers(now)).toEqual(['320.0', '10,000', '—', '—']);
+      expect(bar).toHaveTextContent('本季空置已填 0/1 栋');
+      fireEvent.change(vacancy, { target: { value: '1250' } });
+      fireEvent.change(screen.getByLabelText('国贸一期 表面租金'), { target: { value: '450' } });
+      expect(numbers(now)).toEqual(['400.0', '10,000', '1,250', '12.5%']);
+      expect(numbers(before)).toEqual(['270.0', '9,000', '900', '10.0%']);
+      expect(bar).toHaveTextContent('含未提交');
+      expect(load).toHaveBeenCalledOnce();
+      expect(mockState.submitMock).not.toHaveBeenCalled();
+      fireEvent.change(select, { target: { value: '' } });
+      expect(bar).not.toBeInTheDocument();
+    } finally { vi.unstubAllGlobals(); load.mockRestore(); }
+  });
 
   it('同楼多个冲突按一栋跳过，其他楼宇正常预览', async () => {
     const load = mockSummary();

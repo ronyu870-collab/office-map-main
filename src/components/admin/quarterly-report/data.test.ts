@@ -11,6 +11,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
         return q;
       },
       eq(key: string, value: unknown) { mock.calls.push(`${table}:eq:${key}:${value}`); filters.push(r => r[key] === value); return q; },
+      not(key: string, _op: string, value: unknown) { filters.push(r => r[key] !== value); return q; },
       lte(key: string, value: string) { mock.calls.push(`${table}:lte:${key}`); filters.push(r => Date.parse(String(r[key])) <= Date.parse(value)); return q; },
       order(key: string) { mock.calls.push(`${table}:order:${key}`); return q; },
       async range(from: number, to: number) {
@@ -42,6 +43,16 @@ describe('quarterly report reads', () => {
     expect(mock.calls.some(c => /eq:(user_id|is_active|tracking_scope|building_id)/.test(c))).toBe(false);
     expect(mock.calls).toContain('quarterly_submissions:lte:created_at');
     expect(mock.calls.some(c => c.includes('update_drafts'))).toBe(false);
+  });
+  it('keeps unpublished history out of both comparisons in the editor', async () => {
+    mock.tables.building_metrics = [
+      { id: 1, building_id: 'b1', record_year: 2026, record_quarter: 3, created_at: '2026-09-30T00:00:00Z', is_draft: true },
+      { id: 2, building_id: 'b2', record_year: 2026, record_quarter: 3, created_at: '2026-09-30T00:00:00Z', is_draft: null },
+      { id: 3, building_id: 'b3', record_year: 2025, record_quarter: 4, created_at: '2025-12-30T00:00:00Z', is_draft: true },
+    ];
+    const report = await loadReport({ year: 2026, quarter: 4 }, undefined, undefined, undefined, 'formal');
+    expect(report.prior.map(d => d.source.id)).toEqual([2]);
+    expect(report.yoy).toHaveLength(0);
   });
   it('propagates a baseline read failure rather than exporting fabricated blank or zero history', async () => {
     mock.fail = 'building_metrics';

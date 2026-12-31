@@ -30,7 +30,18 @@ export function createDirectoryReader() {
   return () => pending ??= readUsers().finally(() => { pending = undefined; });
 }
 
-export async function loadReport(period: Period, config?: SystemConfig, loadUsers = readUsers, captureInput?: (input: ReportInput) => void) {
+export async function loadReport(period: Period, config?: SystemConfig, loadUsers = readUsers, captureInput?: (input: ReportInput) => void, history: 'all' | 'formal' = 'all') {
+  const previousFields = 'id,building_id,record_year,record_quarter,created_at,updated_at,total_area,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacant_area,vacancy_rate';
+  const yoyFields = 'id,building_id,record_year,record_quarter,created_at,updated_at,total_area,net_effective_rent,vacant_area,vacancy_rate';
+  function readHistory(target: Period, detail: boolean) {
+    return fetchAllSubmissionPages<MetricRow>((from, to) => {
+      const metrics = supabase.from('building_metrics');
+      const query = detail ? metrics.select(previousFields, pageCount(from)) : metrics.select(yoyFields, pageCount(from));
+      query.eq('record_year', target.year).eq('record_quarter', target.quarter);
+      if (history === 'formal') query.not('is_draft', 'is', true);
+      return query.order('id').range(from, to);
+    });
+  }
   const previous = previousPeriod(period);
   const yoy = yoyPeriod(period);
   const capturedAt = new Date().toISOString();
@@ -39,12 +50,8 @@ export async function loadReport(period: Period, config?: SystemConfig, loadUser
     fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('quarterly_submissions').select('*', pageCount(from))
       .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
       .order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to)),
-    fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('building_metrics')
-      .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacant_area,vacancy_rate', pageCount(from))
-      .eq('record_year', previous.year).eq('record_quarter', previous.quarter).order('id').range(from, to)),
-    fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('building_metrics')
-      .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,net_effective_rent,vacant_area,vacancy_rate', pageCount(from))
-      .eq('record_year', yoy.year).eq('record_quarter', yoy.quarter).order('id').range(from, to)),
+    readHistory(previous, true),
+    readHistory(yoy, false),
     fetchAllSubmissionPages<Building>((from, to) => supabase.from('buildings')
       .select('id,name,grade,submarket,district,completion_year,leasable_area,owner,property_management,sort_order,is_active,project_type,tracking_scope,quarterly_reporting_enabled', pageCount(from))
       .order('id').range(from, to)),
