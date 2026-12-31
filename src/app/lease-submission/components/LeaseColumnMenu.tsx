@@ -8,6 +8,7 @@ import {
   type LeaseColumnKey, type LeaseColumnFilter, type LeaseFilterOption, type LeaseTableSort,
 } from '../leaseTableQuery';
 
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 import styles from './LeaseColumnMenu.module.css';
 
 interface LeaseColumnMenuProps {
@@ -185,10 +186,14 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
                 {type === 'period' && <div className={styles.range}>
                   {(['min', 'max'] as const).map((bound) => {
                     const name = (bound === 'min' ? '起始' : '结束') + periodUnit;
+                    const selected = draft[bound];
                     return <label key={bound}>{name}
                       <select aria-label={name} value={draft[bound] ?? ''}
                         onChange={(event) => setDraft({ ...draft, [bound]: event.target.value })} className={inputClass}>
                         <option value="">不限</option>
+                        {selected && !options.some(option => option.value === selected) && (
+                          <option value={selected}>{columnKey === 'leaseStart' ? formatLeaseStartMonth(selected) : selected}</option>
+                        )}
                         {options.filter(option => option.value && option.value !== '未知').map(option =>
                           <option key={option.value} value={option.value}>{option.label}</option>)}
                       </select>

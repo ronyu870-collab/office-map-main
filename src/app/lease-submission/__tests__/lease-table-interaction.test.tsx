@@ -61,6 +61,24 @@ describe('成交汇总交互', () => {
     expect(table.getByText('企业5')).toBeVisible();
   });
 
+  it('列表刷新后仍能看见并清除已不在结果中的起租月份边界', async () => {
+    const user = userEvent.setup();
+    const early = row(1, { lease_start_month: '2026-02-01' });
+    const late = row(2, { lease_start_month: '2026-10-01' });
+    const view = render(<SubmissionDetailTable title="团队成交汇总" submissions={[early, late]} />);
+    const trigger = screen.getByRole('button', { name: '起租时间筛选和排序' });
+    await user.click(trigger);
+    await user.selectOptions(screen.getByLabelText('起始月份'), '2026-10');
+    await user.click(screen.getByRole('button', { name: '应用筛选' }));
+    view.rerender(<SubmissionDetailTable title="团队成交汇总" submissions={[early]} />);
+    await user.click(trigger);
+    const start = screen.getByLabelText('起始月份');
+    expect(start).toHaveValue('2026-10');
+    await user.selectOptions(start, '');
+    await user.click(screen.getByRole('button', { name: '应用筛选' }));
+    expect(within(screen.getByRole('table')).getByText('企业1')).toBeVisible();
+  });
+
   it('keeps team column option search focused during a correction and restores focus on close', async () => {
     const user = userEvent.setup();
     render(<SubmissionDetailTable submissions={[row(1, { industry: '互联网' }), row(2, { industry: '金融' })]} title="团队成交汇总" />);
