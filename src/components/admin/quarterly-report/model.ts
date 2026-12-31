@@ -220,6 +220,7 @@ export interface StockSummaryRow {
 }
 export interface Aggregate {
   count: number; rentCount: number; vacancyCount: number;
+  totalArea: number | null; vacantArea: number | null;
   rent: number | null; vacancy: number | null;
 }
 export interface MarketRow {
@@ -273,12 +274,18 @@ function sortSummary(a: StockSummaryRow, b: StockSummaryRow, orders: typeof DEFA
   return baselineComparator(orders)(row(a), row(b));
 }
 export function aggregate(rows: Detail[]): Aggregate {
-  let rentArea = 0, weightedRent = 0, vacantArea = 0, vacancyArea = 0, rentCount = 0, vacancyCount = 0;
+  let totalArea = 0, rentArea = 0, weightedRent = 0, vacantArea = 0, vacancyArea = 0, rentCount = 0, vacancyCount = 0;
   for (const { values: v } of rows) {
+    totalArea += v.area ?? 0;
     if (v.area !== null && v.rent !== null) { rentArea += v.area; weightedRent += v.rent * v.area; rentCount++; }
     if (v.area !== null && v.vacant !== null) { vacancyArea += v.area; vacantArea += v.vacant; vacancyCount++; }
   }
-  return { count: rows.length, rentCount, vacancyCount, rent: rentArea > 0 ? weightedRent / rentArea : null, vacancy: vacancyArea > 0 ? vacantArea / vacancyArea : null };
+  return {
+    count: rows.length, rentCount, vacancyCount,
+    totalArea: totalArea || null, vacantArea: vacancyCount ? vacantArea : null,
+    rent: rentArea > 0 ? weightedRent / rentArea : null,
+    vacancy: vacancyArea > 0 ? vacantArea / vacancyArea : null,
+  };
 }
 function isTrackedStockBuilding(b: Building): boolean {
   if (b.is_active === false) return false;

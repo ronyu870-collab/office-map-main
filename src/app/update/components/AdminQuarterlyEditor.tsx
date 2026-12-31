@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, ChevronRight, History, User } from 'lucide-react'
-import { SubmarketSummaryDialog } from './SubmarketSummaryDialog'
+import { SubmarketSummaryDialog, useMarketReport } from './SubmarketSummaryDialog'
+import { SubmarketSummaryBar } from './SubmarketSummaryBar'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { useFormDraft } from '@/src/hooks/useFormDraft'
@@ -850,6 +851,17 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     return { ...Object.fromEntries(fields), ...masterPatch(r).fields, ...(master && { master }), [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
   }
 
+  const market = rows && !refreshing && !refreshFailed ? submarketFilter : ''
+  const report = useMarketReport(year, quarter, config, JSON.stringify([actorId, year, quarter, reload]), market, summaryOpen)
+  const summaryPatches = (scope?: Set<string>) => changed.filter(r =>
+    !r.future && !conflictedStock.has(r.key) && (!scope || scope.has(r.id))
+  ).map(r => {
+    if (evaluateRow(r).hasError) throw new Error('请先修正填报错误后再预览。')
+    return { id: r.id, expected: r.expected, fields: patch(r) }
+  })
+  const summaryBar = market && <SubmarketSummaryBar report={report} name={market} tab={tab}
+    config={config} getPatches={summaryPatches} conflicts={changed.filter(r => conflictedStock.has(r.key)).map(r => r.id)} />
+
   function edit(r: Row, field: string, value: string) {
     if (busy) return
     setSaved(0)
@@ -1620,14 +1632,11 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </div>
       </div>
 
-      {rows && <SubmarketSummaryDialog key={reload} open={summaryOpen} onClose={() => setSummaryOpen(false)}
+      {rows && summaryOpen && <SubmarketSummaryDialog key={reload} report={report} onClose={() => setSummaryOpen(false)}
         year={year} quarter={quarter} mobile={isMobile} config={config} initialTab={tab} selected={submarketFilter}
         conflictCount={conflictedStock.size}
         futureCount={changed.filter(r => r.future).length}
-        getPatches={() => changed.filter(r => !r.future && !conflictedStock.has(r.key)).map(r => {
-          if (evaluateRow(r).hasError) throw new Error('请先修正填报错误后再预览。')
-          return { id: r.id, expected: r.expected, fields: patch(r) }
-        })}
+        getPatches={summaryPatches}
         onSelect={(next, name) => {
           resetFilters()
           setTab(next)
@@ -1699,13 +1708,14 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </p>
       ) : null}
 
-      <section className="min-h-0 flex-1 overflow-auto p-2 sm:p-3" aria-label="全部楼宇填报">
+      <section className="min-h-0 flex-1 scroll-pt-28 overflow-auto p-2 sm:p-3" aria-label="全部楼宇填报">
         {!rows && !error ? (
           <div className="rounded-lg border border-slate-200 bg-white p-6">
             <LoadingState label="正在读取全部楼宇与上季对照" rows={6} />
           </div>
         ) : null}
 
+        {rows && !visible.length && summaryBar}
         {rows && !visible.length ? (
           <div className="rounded-lg border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
             当前筛选条件下没有匹配的项目。
@@ -1713,7 +1723,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         ) : null}
 
         {rows && visible.length > 0 && !isMobile ? (
-          <div ref={desktopScrollRef} className="h-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+          <div ref={desktopScrollRef} className="@container h-full scroll-pt-44 overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
             <table className={`w-full border-collapse text-[13px] ${showThreeQuarters ? 'min-w-[3480px]' : 'min-w-[2050px]'}`}>
               <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_#cbd5e1]">
                 <tr className="border-b border-slate-200 text-xs font-semibold">
@@ -1775,6 +1785,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                   <th className="whitespace-nowrap px-2 py-2 text-left">备注</th>
                   <th className="whitespace-nowrap px-2 py-2 text-left">最新提交</th>
                 </tr>
+                {summaryBar && <tr><td colSpan={totalCols} className="bg-[#e7f2ff] p-0">
+                  <div className="sticky left-0 w-[100cqw]">{summaryBar}</div>
+                </td></tr>}
               </thead>
               <tbody>
                 {visibleStock.map((item, i) => renderDesktopRow(item, i))}
@@ -1795,6 +1808,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
 
         {rows && visible.length > 0 && isMobile ? (
           <div className="space-y-3">
+            {summaryBar && <div className="sticky -top-2 z-20 sm:-top-3">{summaryBar}</div>}
             {visibleStock.map(renderMobileCard)}
             {visibleFuture.length > 0 ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
