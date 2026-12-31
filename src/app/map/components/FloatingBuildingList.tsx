@@ -15,6 +15,8 @@ import { futureSupplyDate, isPendingFutureSupply } from '@/src/lib/future-supply
 import { MaskedText, useIsDemo } from '@/src/components/demo';
 import { logAction } from '@/src/utils/audit';
 import { listBuildingValues, listVacancyPercent, sortFullList, displayListGrade, type FullListSort } from '../model/fullBuildingList';
+import { describeMapSearchMatch, matchingFormerName, type MapSearchCandidate } from '../model/mapSearchCandidates';
+import { normalizeMapSearchText } from '../model/mapSearchText';
 import type { ComparisonLayout } from './buildingComparisonExport';
 
 interface DisplayOverride {
@@ -43,8 +45,11 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const reading = React.useContext(MapReadingContext);
   const [query, setQuery] = useMapReadingState('listQuery', '');
   const [sort, setSort] = useMapReadingState<FullListSort>('listSort', 'default');
-  const results: any[] = React.useMemo(() => sortFullList(buildings.filter(building =>
-    [building.name, building.submarket, building.owner, building.property_management].some(value => String(value ?? '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))), sort), [buildings, query, sort]);
+  const keyword = normalizeMapSearchText(query);
+  const results: any[] = React.useMemo(() => sortFullList(
+    keyword ? buildings.filter(building => describeMapSearchMatch(building, keyword) !== '其他') : buildings,
+    sort,
+  ), [buildings, keyword, sort]);
   const [visibleCount, setVisibleCount] = useMapReadingState('listCount', INITIAL_LOAD_COUNT);
   const [viewMode, setViewMode] = useMapReadingState<'cards' | 'compact'>('listViewMode', 'compact');
   const loadMoreTriggerRef = React.useRef<HTMLDivElement>(null);
@@ -184,6 +189,15 @@ export default function FloatingBuildingList({ buildings, active = true, display
     </button>;
   };
 
+  const matchNote = (building: MapSearchCandidate) => {
+    if (!keyword) return null;
+    const match = describeMapSearchMatch(building, keyword);
+    if (match === '行政区') return <div className="workspace-list-meta">行政区：{building.district}</div>;
+    if (match !== '曾用名') return null;
+    const former = matchingFormerName(building, keyword);
+    return former ? <div className="workspace-list-meta">曾用名：<MaskedText>{former}</MaskedText></div> : null;
+  };
+
   const renderCompactRow = (building: any) => {
     const values = listBuildingValues(building);
     const rent = values.rent === null ? '—' : values.rent.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -214,6 +228,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
       >
         <div className="workspace-list-name">{building.name || '未命名项目'}</div>
         <div className="workspace-list-meta">{[displayOverrides?.get(building.id)?.get('submarket')?.display_value ?? building.submarket, displayOverrides?.get(building.id)?.get('grade')?.display_value ?? displayListGrade(building.grade)].filter(Boolean).join(' · ') || '—'}{isFuture ? ' · ' + (isPendingFutureSupply(building) ? '待核实供应' : '未来供应') : ''}</div>
+        {matchNote(building)}
         <dl className={`workspace-list-metrics ${isFuture ? 'workspace-list-metrics-future' : ''}`}>
           {isFuture ? <div><dt>预计时间</dt><dd>{futureSupplyDate(building)}</dd></div> : <>
           <div><dt>净有效租金</dt><dd>{rent}<span className="workspace-result-unit">元/㎡/月</span></dd></div>
@@ -234,7 +249,10 @@ export default function FloatingBuildingList({ buildings, active = true, display
       <div ref={listContainerRef} className="workspace-scroll min-h-0 flex-1 overflow-y-auto" style={{ scrollbarWidth: 'thin', scrollbarColor: '#c3ccd8 transparent' }}>
       <div className="workspace-list-tools">
         <div className="workspace-list-query">
-          <label><span className="sr-only">搜索当前项目列表</span><input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)} placeholder="搜索当前项目列表" /></label>
+          <label><span className="sr-only">搜索当前项目列表</span><input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.stopPropagation();
+            }} placeholder="搜索当前项目列表" /></label>
           <select aria-label="项目列表排序" value={sort} onChange={event => setSort(event.currentTarget.value as FullListSort)}>
             <option value="default">默认顺序</option><option value="name">项目名称</option><option value="area">面积从大到小</option><option value="rent">租金从低到高</option><option value="rent-desc">租金从高到低</option><option value="vacancy">空置率从低到高</option>
           </select>
@@ -316,6 +334,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
                   {selectionMode ? selectionCheckbox(building) : null}
                   <div className="min-w-0 flex-1">
                     <BuildingBasicCard building={building} current={isCurrent(building)} displayOverrides={displayOverrides} onClick={() => onBuildingClick?.(building)} />
+                    {matchNote(building)}
                     {materialAction(building)}
                   </div>
                 </div>
