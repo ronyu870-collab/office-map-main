@@ -142,6 +142,7 @@ export default function LeaseHistoryPage() {
   const [count, setCount] = React.useState<number | null>(null);
   const [countStatus, setCountStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
   const [page, setPage] = React.useState(0);
+  const [emptyPage, setEmptyPage] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
@@ -192,7 +193,8 @@ export default function LeaseHistoryPage() {
 
   const openAuditedRecord=(row:LeaseReadRecord)=>{auditRecord(row);setSelectedRecord(row);};
 
-  const load = React.useCallback(async (pageIndex: number, queryFilters: FilterState, detail?: string | null) => {
+  const load = React.useCallback(async (requestedPage: number, queryFilters: FilterState, detail?: string | null) => {
+    let pageIndex = requestedPage;
     activeRead.current?.abort();
     const controller = new AbortController();
     const { signal } = controller;
@@ -204,6 +206,7 @@ export default function LeaseHistoryPage() {
     setCount(null);
     setCountStatus('idle');
     setPage(pageIndex);
+    setEmptyPage(null);
     try {
       const session = await getSessionFast();
       if (signal.aborted) return;
@@ -219,12 +222,28 @@ export default function LeaseHistoryPage() {
         include_count: '0',
       });
       filters.forEach((value, key) => params.set(key, value));
-      const response = await fetch(historyEndpoint(params), { headers, signal });
-      const body = await response.json().catch(() => ({}));
+      const readPage = async () => {
+        const response = await fetch(historyEndpoint(params), { headers, signal });
+        const body = await response.json().catch(() => ({}));
+        if (signal.aborted) return;
+        if (!response.ok || !body.access || !Array.isArray(body.records)) {
+          if (response.status === 403) setCanReadHistory(false);
+          throw new Error(body.error || '查询失败');
+        }
+        return body;
+      };
+      let body = await readPage();
       if (signal.aborted) return;
-      if (!response.ok || !body.access || !Array.isArray(body.records)) {
-        if (response.status === 403) setCanReadHistory(false);
-        throw new Error(body.error || '查询失败');
+      // A saved page can disappear when the result set shrinks. Resolve it
+      // once before displaying anything, counting or recording a page view.
+      if (pageIndex > 0 && body.records.length === 0) {
+        knownCount.current = null;
+        pageIndex = 0;
+        setPage(pageIndex);
+        params.set('offset', '0');
+        body = await readPage();
+        if (signal.aborted) return;
+        if (body.records.length) setEmptyPage(requestedPage + 1);
       }
       const scope: LeaseReadScope = body.access;
       setManager(session.role==='admin' && scope.effectiveRole==='admin' && !scope.impersonating && !getImpersonationTargetUserId()
@@ -664,6 +683,11 @@ export default function LeaseHistoryPage() {
             </div>
           </div>
 
+          {emptyPage !== null && !loading && !error && (
+            <p role="status" className="px-3.5 pt-2 text-[13px] text-[var(--cd-color-text-secondary)]">
+              第 {emptyPage} 页已无记录，已保留筛选条件并返回第 1 页。
+            </p>
+          )}
           {loading ? (
             <div className="p-6"><LoadingState label="正在读取成交记录" rows={6} /></div>
           ) : error ? (

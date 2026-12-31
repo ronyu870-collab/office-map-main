@@ -152,3 +152,71 @@ vi.mock('@/src/lib/system-config/client', async original => ({
   usePermissionContext: () => adminPermissions,
 }));
 import { adminPermissions } from '@/src/lib/permissions/testing';
+
+it('恢复到已无记录的页码时保留筛选、回到首页并定位仍在的成交', async () => {
+  window.history.replaceState(null, '', '/lease-submission/history?resume=1&page=3&company=合成&year_from=2020&record_source=live&detail=syn-2');
+  const requests: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const params = new URL(url, 'https://synthetic.invalid').searchParams;
+    requests.push(params);
+    return Response.json(params.has('count_only') ? { count: 2, access }
+      : { records: params.get('offset') === '0' ? records : [], access });
+  }));
+  render(<LeaseHistoryPage />);
+  const drawer = await screen.findByRole('dialog', { name: '成交详情' });
+  expect(within(drawer).getByText('合成乙企业')).toBeVisible();
+  fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+  expect(screen.getByText(/第 4 页已无记录.*第 1 页/)).toBeVisible();
+  expect(screen.getByText('1–2 / 2')).toBeVisible();
+  expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+  expect(requests.map(p => p.get('offset') ?? 'count')).toEqual(['150', '0', 'count']);
+  for (const p of requests) {
+    expect(p.get('company')).toBe('合成');
+    expect(p.get('year_from')).toBe('2020');
+    expect(p.get('record_source')).toBe('live');
+  }
+  const shown = readingAudit.mock.calls.filter(call => call[1] === 'LEASE_HISTORY_QUERY');
+  expect(shown).toHaveLength(1);
+  expect(shown[0][2]).toMatchObject({ offset: 0, record_count: 2 });
+});
+
+it('后页失效且首屏也无结果时只回退一次，下一次查询正常', async () => {
+  window.history.replaceState(null, '', '/lease-submission/history?resume=1&page=1&company=无匹配');
+  render(<LeaseHistoryPage />);
+  await screen.findByText('没有符合条件的成交记录');
+  await screen.findByText('0 条');
+  expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByRole('button', { name: '恢复默认条件' }));
+  expect(await screen.findByText('合成甲企业')).toBeVisible();
+  expect(screen.queryByText(/已无记录.*第 1 页/)).toBeNull();
+});
+
+it('翻页时成交减少，忽略之前的总数，回到首页后重新统计', async () => {
+  let counts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const params = new URL(url, 'https://synthetic.invalid').searchParams;
+    if (params.has('count_only')) return Response.json({ count: ++counts === 1 ? 51 : 2, access });
+    return Response.json({ records: params.get('offset') === '0' ? records : [], access });
+  }));
+  render(<LeaseHistoryPage />);
+  await screen.findByText('51 条');
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  expect(await screen.findByText('2 条')).toBeVisible();
+  expect(screen.getByText(/第 2 页已无记录/)).toBeVisible();
+  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+  const company = screen.getByRole('textbox', { name: '搜索公司名称' });
+  fireEvent.submit(company.closest('form')!);
+  await screen.findByText('2 条');
+  expect(screen.queryByText(/已无记录/)).toBeNull();
+});
+
+it('旧页读取失败时保留重试入口，不将错误视作空页', async () => {
+  window.history.replaceState(null, '', '/lease-submission/history?resume=1&page=1');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: '稍后再试' }, { status: 503 })));
+  render(<LeaseHistoryPage />);
+  expect(await screen.findByText('稍后再试')).toBeVisible();
+  expect(screen.getByRole('button', { name: '重新加载' })).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
