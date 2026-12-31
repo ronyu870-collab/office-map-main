@@ -19,6 +19,22 @@ import { truncateTitleSegment } from '@/src/lib/pageTitle';
 const action = 'inline-flex min-h-11 items-center text-sm text-[var(--cd-color-brand)] hover:underline';
 const pageSize = 20;
 
+function searchHref(input: string, limit: number, at?: string) {
+  if (!input) return '/search';
+  const params = new URLSearchParams({ q: input });
+  if (limit > pageSize) params.set('shown', String(limit));
+  if (at) params.set('at', at);
+  return `/search?${params}`;
+}
+
+function initialSearch() {
+  const params = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
+  const input = params.get('q')?.slice(0, 200) ?? '';
+  const shown = Number(params.get('shown'));
+  const limit = input && Number.isSafeInteger(shown) && shown > 0 && shown % pageSize === 0 ? shown : pageSize;
+  return { input, limit, at: params.get('at') };
+}
+
 async function stockChoices() {
   const rows = await getBuildings({ select: 'id,name,former_names,district,submarket,grade,location_lng,location_lat' });
   const missing = new Set(rows.filter(row => !hasMapCoordinates({ location_lng: row.lng, location_lat: row.lat })).map(row => row.id));
@@ -75,11 +91,14 @@ export default function BrokerSearchPage() {
 }
 
 function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
-  const [input, setInput] = React.useState(() => typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('q')?.slice(0, 200) ?? '');
+  const [initial] = React.useState(initialSearch);
+  const [input, setInput] = React.useState(initial.input);
+  const returning = React.useRef(initial.at);
+  const returnLink = React.useRef<HTMLAnchorElement>(null);
   const [composing, setComposing] = React.useState(false);
   const stock = useCatalog(stockChoices);
   const future = useCatalog(futureChoices);
-  const [limit, setLimit] = React.useState(pageSize);
+  const [limit, setLimit] = React.useState(initial.limit);
   const [companyAttempt, setCompanyAttempt] = React.useState(0);
   const [companyRead, setCompanyRead] = React.useState<{ query: string; results: LeaseCompanySuggestion[] | null }>();
   const query = composing ? '' : input.trim();
@@ -106,13 +125,23 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
       .sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label, 'zh-CN'));
   }, [query, stock.rows, future.rows]);
   const companies = companyRead?.query === query ? companyRead.results : undefined;
-  const back = `/search?${new URLSearchParams({ q: input })}`;
+  const back = searchHref(input, limit);
+
+  // Either catalog may change the ranking. Wait for both, and never interrupt a new search.
+  React.useEffect(() => {
+    if (!returning.current || stock.rows === undefined || future.rows === undefined) return;
+    returning.current = null;
+    if (document.activeElement !== document.body) return;
+    returnLink.current?.focus({ preventScroll: true });
+    returnLink.current?.scrollIntoView?.({ block: 'center' });
+  }, [stock.rows, future.rows]);
 
   const updateInput = (value: string) => {
+    returning.current = null;
     setInput(value);
     setLimit(pageSize);
     if (value.trim() !== input.trim()) setCompanyRead(undefined);
-    window.history.replaceState(null, '', value ? `/search?${new URLSearchParams({ q: value })}` : '/search');
+    window.history.replaceState(null, '', searchHref(value, pageSize));
   };
 
   const contentWidth = companyAccess ? 'max-w-7xl' : 'max-w-4xl';
@@ -132,23 +161,30 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
             <CatalogStatus label="未来供应" catalog={future} matched={matches.some(row => row.future)} />
           </div>
           <ul className="divide-y divide-[var(--cd-color-border)]">
-            {matches.slice(0, limit).map(({ item, future }) => (
-              <li key={`${future}:${item.value}`} className="flex flex-wrap items-center gap-x-4 text-sm">
-                <Link prefetch={false} href={mapBuildingHref(item.value, { future, back })}
-                  className="min-w-0 flex-[1_1_14rem] break-words py-2 hover:underline">
-                  <span className="block font-semibold">{item.label}<span className="sr-only"> 地图详情</span></span>
-                  <span className="text-[var(--cd-color-text-secondary)]">
-                    {[item.supplyType, item.detail, !item.located && '暂无地图坐标', item.aliases.length > 0 && `曾用名：${item.aliases.join('、')}`].filter(Boolean).join(' · ')}
-                  </span>
-                </Link>
-                {!future && <div className="flex gap-3 text-[var(--cd-color-text-secondary)]">
-                  {companyAccess && <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={dealHistoryHref({ id: item.value, name: item.label }, back)}>成交</Link>}
-                  <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={mapBuildingHref(item.value, { section: 'brochure', back })}>楼书与资料</Link>
-                </div>}
-              </li>
-            ))}
+            {matches.slice(0, limit).map(({ item, future }) => {
+              const key = (future ? 'future:' : 'stock:') + item.value;
+              const resultBack = searchHref(input, limit, key);
+              return (
+                <li key={key} className="flex flex-wrap items-center gap-x-4 text-sm">
+                  <Link ref={key === initial.at ? returnLink : undefined} prefetch={false} href={mapBuildingHref(item.value, { future, back: resultBack })}
+                    className="min-w-0 flex-[1_1_14rem] break-words py-2 hover:underline">
+                    <span className="block font-semibold">{item.label}<span className="sr-only"> 地图详情</span></span>
+                    <span className="text-[var(--cd-color-text-secondary)]">
+                      {[item.supplyType, item.detail, !item.located && '暂无地图坐标', item.aliases.length > 0 && `曾用名：${item.aliases.join('、')}`].filter(Boolean).join(' · ')}
+                    </span>
+                  </Link>
+                  {!future && <div className="flex gap-3 text-[var(--cd-color-text-secondary)]">
+                    {companyAccess && <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={dealHistoryHref({ id: item.value, name: item.label }, resultBack)}>成交</Link>}
+                    <Link prefetch={false} className="inline-flex min-h-11 items-center hover:underline" href={mapBuildingHref(item.value, { section: 'brochure', back: resultBack })}>楼书与资料</Link>
+                  </div>}
+                </li>
+              );
+            })}
           </ul>
-          {matches.length > limit && <button type="button" className={action} onClick={() => setLimit(value => value + pageSize)}>查看更多（剩余 {matches.length - limit} 项）</button>}
+          {matches.length > limit && <button type="button" className={action} onClick={() => {
+            setLimit(limit + pageSize);
+            window.history.replaceState(null, '', searchHref(input, limit + pageSize));
+          }}>查看更多（剩余 {matches.length - limit} 项）</button>}
         </section>
         {companyAccess && <section className="min-w-0" aria-label="企业">
           <h2 className="text-sm font-semibold">成交库企业</h2>

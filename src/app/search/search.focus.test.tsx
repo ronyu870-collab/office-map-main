@@ -140,3 +140,61 @@ it('keeps future projects available while retrying stock', async () => {
   expect(project).toBeVisible();
   expect(mock.future).toHaveBeenCalledOnce();
 });
+
+it('restores the expanded result and the exact building when returning from a detail link', async () => {
+  const rows = Array.from({ length: 45 }, (_, index) => ({ id: 'b-' + index, name: '示范楼' + String(index).padStart(2, '0') }));
+  mock.buildings.mockResolvedValue(rows);
+  const view = render(<SearchPage />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '示范' } });
+  fireEvent.click(await screen.findByRole('button', { name: /查看更多/ }));
+  const expandedUrl = window.location.pathname + window.location.search;
+  const result = screen.getByRole('link', { name: /示范楼32/ });
+  const row = within(result.closest('li')!);
+  const paths = row.getAllByRole('link').map(link => new URL(link.getAttribute('href')!, window.location.origin).searchParams.get('back'));
+  expect(paths).toHaveLength(3);
+  expect(new Set(paths).size).toBe(1);
+  view.unmount();
+
+  window.history.replaceState(null, '', paths[0]!);
+  const returned = render(<SearchPage />);
+  const target = await screen.findByRole('link', { name: /示范楼32/ });
+  expect(screen.getAllByRole('listitem')).toHaveLength(40);
+  expect(target).toHaveFocus();
+  returned.unmount();
+
+  window.history.replaceState(null, '', expandedUrl);
+  render(<SearchPage />);
+  await screen.findByRole('link', { name: /示范楼32/ });
+  expect(screen.getAllByRole('listitem')).toHaveLength(40);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '示范楼' } });
+  expect(screen.getAllByRole('listitem')).toHaveLength(20);
+  expect(window.location.search).toBe('?' + new URLSearchParams({ q: '示范楼' }));
+});
+
+it('keeps focus in the search field if the user starts editing while return results load', async () => {
+  let resolve!: (rows: unknown[]) => void;
+  mock.buildings.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  window.history.replaceState(null, '', '/search?q=楼&shown=40&at=stock%3Atest');
+  render(<SearchPage />);
+  const input = screen.getByRole('textbox');
+  input.focus();
+  fireEvent.change(input, { target: { value: '楼宇' } });
+  await act(async () => resolve([{ id: 'test', name: '楼宇甲' }]));
+  expect(await screen.findByRole('link', { name: /楼宇甲/ })).toBeVisible();
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('楼宇');
+});
+
+it('waits for both catalogs and distinguishes future supply from a stock building with the same id', async () => {
+  let resolve!: (rows: unknown[]) => void;
+  mock.buildings.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  mock.future.mockResolvedValue([{ id: 'same', name: '示范新楼' }]);
+  window.history.replaceState(null, '', '/search?q=示范&at=future%3Asame&shown=21');
+  render(<SearchPage />);
+  const future = await screen.findByRole('link', { name: /示范新楼/ });
+  expect(future).not.toHaveFocus();
+  await act(async () => resolve([{ id: 'same', name: '示范老楼' }]));
+  expect(screen.getByRole('link', { name: /示范老楼/ })).not.toHaveFocus();
+  expect(future).toHaveFocus();
+  expect(future.getAttribute('href')).not.toContain('shown');
+});
