@@ -907,7 +907,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   }
 
   function handleCellKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter') return
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('[data-admin-entry-cell]'))
     const idx = inputs.indexOf(event.currentTarget)
     const next = idx >= 0 ? inputs[idx + 1] : undefined
