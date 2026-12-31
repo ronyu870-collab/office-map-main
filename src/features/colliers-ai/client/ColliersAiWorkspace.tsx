@@ -1155,6 +1155,11 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   onCompositionEnd={event => { composing.current = false; syncMention(event.currentTarget.value, event.currentTarget.selectionStart); }}
                   onKeyDown={event => {
                     if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+                    // Holding Enter to accept an option must not send the newly filled question.
+                    if (event.key === 'Enter' && event.repeat && !event.shiftKey) {
+                      event.preventDefault();
+                      return;
+                    }
                     if (activeMention && event.key === 'Escape') {
                       event.preventDefault();
                       setMention(null);

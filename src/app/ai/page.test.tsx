@@ -1379,7 +1379,9 @@ describe('/ai', () => {
     expect(second).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
     expect(input).toHaveValue('对比 @和中关村');
-    await user.keyboard('{Enter}');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+    fireEvent.keyUp(input, { key: 'Enter' });
     await waitFor(() => expect(input.selectionStart).toBe('对比 金融街 '.length));
     expect(input).toHaveValue('对比 金融街 和中关村');
     expect(input).toHaveFocus();
