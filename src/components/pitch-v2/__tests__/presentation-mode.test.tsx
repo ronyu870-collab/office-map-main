@@ -47,6 +47,38 @@ describe('顾问演示模式', () => {
     expect(screen.getByRole('dialog', { name: '演示模式' })).toBeVisible();
   });
 
+  it('放映中翻页器一次只翻一页，首尾不越界，退出时停在选中页', () => {
+    const onExit = vi.fn();
+    render(<PitchPresentation mode="present" deck={presentation} notes={[]} onExit={onExit} />);
+    expect(press('PageUp')).toBe(false);
+    expect(screen.getByText('01 / 09')).toBeVisible();
+    for (const modifiers of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(press('PageDown', modifiers)).toBe(true);
+    }
+    expect(press('PageDown')).toBe(false);
+    expect(screen.getByText('02 / 09')).toBeVisible();
+    press('End');
+    press('PageDown');
+    expect(screen.getByText('09 / 09')).toBeVisible();
+    press('PageUp');
+    press('Escape');
+    expect(onExit).toHaveBeenCalledWith(7);
+  });
+
+  it('焦点在可滚动讲稿里时保留翻页键滚动，不改变投屏页码', () => {
+    render(<PitchPresentation mode="present" deck={presentation} notes={['讲稿'.repeat(200)]} onExit={vi.fn()} />);
+    fireEvent.click(button('讲稿备注'));
+    const notes = screen.getByRole('complementary', { name: '当前页讲稿备注' });
+    Object.defineProperty(notes, 'scrollHeight', { value: 500 });
+    Object.defineProperty(notes, 'clientHeight', { value: 120 });
+    notes.focus();
+    expect(notes).toHaveFocus();
+    expect(fireEvent.keyDown(notes, { key: 'PageDown' })).toBe(true);
+    expect(screen.getByText('01 / 09')).toBeVisible();
+    expect(fireEvent.keyDown(button('下一页'), { key: 'PageDown' })).toBe(false);
+    expect(screen.getByText('02 / 09')).toBeVisible();
+  });
+
   it('使用原生全屏并可退回演示，Safari 式拒绝时可继续翻页', async () => {
     const onExit = vi.fn();
     render(<PitchPresentation mode="present" deck={presentation} notes={[]} onExit={onExit} />);
@@ -90,6 +122,17 @@ describe('客户只读画面', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
     press('Escape');
     expect(button('全屏播放')).toBeVisible();
+  });
+
+  it('客户仅在放映时用 Page Up 和 Page Down 翻页，普通阅读时保留网页滚动', () => {
+    render(<PitchPresentation mode="client" deck={presentation} expiresAt={expiry()} />);
+    expect(press('PageDown')).toBe(true);
+    fireEvent.click(button('全屏播放'));
+    expect(press('PageDown')).toBe(false);
+    expect(screen.getByText('02 / 09')).toBeVisible();
+    press('Escape');
+    expect(press('PageUp')).toBe(true);
+    expect(screen.getByText('02 / 09')).toBeVisible();
   });
 
   it('停留页面达到有效期时移除已载入的演示', () => {

@@ -92,6 +92,14 @@ it('弹窗独立预览、按键翻页和末页占位，讲稿只接受同源放�
   expect(received).toHaveBeenCalledWith({ kind: 'navigate', index: 2 });
   expect(screen.getByText('最后一页')).toBeVisible();
   expect(screen.getByText('本页无讲稿')).toBeVisible();
+  fireEvent.keyDown(window, { key: 'PageDown' });
+  fireEvent.keyDown(window, { key: 'PageUp', ctrlKey: true });
+  expect(received).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(window, { key: 'PageUp' });
+  expect(received).toHaveBeenLastCalledWith({ kind: 'navigate', index: 1 });
+  expect(screen.getByText(notes[1])).toBeVisible();
+  fireEvent.keyDown(window, { key: 'PageDown' });
+  expect(received).toHaveBeenLastCalledWith({ kind: 'navigate', index: 2 });
   act(() => main.send({ kind: 'page', index: 0 }));
   expect(screen.getByText(notes[0])).toBeVisible();
   main.close();
@@ -132,6 +140,10 @@ it('浏览器拦截弹窗后页内提词可翻页、计时、暂停、归零和�
   fireEvent.click(within(presenter).getByRole('button', { name: '归零' }));
   expect(within(presenter).getByText('00:00')).toBeVisible();
   fireEvent.keyDown(window, { key: 'ArrowDown' });
+  expect(within(presenter).getByText(notes[1])).toBeVisible();
+  fireEvent.keyDown(window, { key: 'PageUp' });
+  expect(within(presenter).getByText(notes[0])).toBeVisible();
+  fireEvent.keyDown(window, { key: 'PageDown' });
   expect(within(presenter).getByText(notes[1])).toBeVisible();
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(presenter).not.toBeInTheDocument();

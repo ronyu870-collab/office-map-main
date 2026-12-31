@@ -13,6 +13,14 @@ import styles from './presentation.module.css';
 type PresenterData = { deck: PresentationDeck; notes: (string | undefined)[]; index: number };
 type Connection = { popup: Window; channel: ReturnType<typeof presenterChannel>; close: () => void };
 
+// Focused long notes still need the browser's native page scrolling.
+export function presentationPageStep(event: KeyboardEvent) {
+  if (event.shiftKey || (event.key !== 'PageDown' && event.key !== 'PageUp')) return 0;
+  const target = event.target;
+  if (target instanceof HTMLElement && target.hasAttribute('data-pitch-notes') && target.scrollHeight > target.clientHeight) return 0;
+  return event.key === 'PageDown' ? 1 : -1;
+}
+
 export function usePitchPresenter(deck: PresentationDeck, notes: PresenterData['notes'] | undefined, index: number,
   onPage: (index: number) => void) {
   const connection = useRef<Connection>(undefined);
@@ -109,7 +117,7 @@ export function PresenterView({ deck, notes, index, onPage }: PresenterData & { 
         {next ? <SlideFrame page={next} thumbnail /> : <div className={styles.presenterLast}>{tr('最后一页', 'Last slide')}</div>}
       </figure>
     </div>
-    <div className={styles.presenterNotes} tabIndex={0} aria-label={tr('演讲备注', 'Speaker notes')} key={index}>
+    <div className={styles.presenterNotes} data-pitch-notes tabIndex={0} aria-label={tr('演讲备注', 'Speaker notes')} key={index}>
       {note || tr('本页无讲稿', 'No notes for this slide')}
     </div>
     <div className={styles.presenterBar}>
@@ -158,10 +166,11 @@ export function PitchPresenterWindow() {
   }
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (!data || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (!['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) return;
+      if (!data || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+      const step = presentationPageStep(event);
+      if (!step && !['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) return;
       event.preventDefault();
-      navigate(data.index + (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1));
+      navigate(data.index + (step || (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1)));
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
