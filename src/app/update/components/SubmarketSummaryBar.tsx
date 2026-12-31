@@ -56,7 +56,7 @@ export function SubmarketSummaryBar({ report, name, tab, config, getPatches, con
     { quarter: previousPeriod(period), metrics: values(row?.previous) },
     { quarter: period, metrics: values(row?.current, row?.stockArea) },
   ]
-  return <section title="平均租金只计面积和净有效租金均有效的楼宇，按面积加权，单位为元/㎡/月。空置率只计已填空置面积的楼宇。总供应面积不含未来供应。" aria-label={name + ' 汇总'}
+  return <section title="平均租金只计面积和净有效租金均有效的楼宇，按面积加权，单位为元/㎡/月。空置率只计总面积和空置面积均有效的楼宇。总供应面积不含未来供应。" aria-label={name + ' 汇总'}
     className="flex flex-wrap items-center gap-1 border-b-2 border-[#6da7dd] bg-[#e7f2ff] px-2 py-1.5 text-xs font-medium text-[#123b63] tabular-nums xl:flex-nowrap xl:gap-4 xl:px-4 xl:py-2">
     <div className="flex min-w-0 items-center flex-wrap gap-x-1.5 gap-y-0.5 xl:w-[18%] xl:shrink-0">
       <Pin size={16} aria-hidden className="shrink-0 rotate-45 text-[#0067b9]" />
@@ -64,7 +64,7 @@ export function SubmarketSummaryBar({ report, name, tab, config, getPatches, con
       {preview?.edited && <span className="shrink-0 text-[#005099]">含未提交</span>}
       {(partialRent || partialVacancy) && <div className="flex flex-wrap gap-x-1.5 gap-y-0.5">
         {partialRent && <span className="shrink-0">本季租金计入 {row.current.rentCount}/{row.trackedCount} 栋</span>}
-        {partialVacancy && <span className="shrink-0">本季空置已填 {row.current.vacancyCount}/{row.trackedCount} 栋</span>}
+        {partialVacancy && <span className="shrink-0">本季空置计入 {row.current.vacancyCount}/{row.trackedCount} 栋</span>}
       </div>}
       {preview && !preview.error && !row?.trackedCount && <span>本季暂无计入的存量楼宇</span>}
       {preview?.conflict && <span className="text-amber-900">已跳过冲突</span>}

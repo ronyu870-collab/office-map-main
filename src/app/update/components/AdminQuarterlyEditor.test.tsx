@@ -193,7 +193,7 @@ describe('AdminQuarterlyEditor workbench', () => {
       expect(numbers(now)).toEqual(['320.0', '10,000', '0', '0.0%']);
       fireEvent.change(vacancy, { target: { value: '' } });
       expect(numbers(now)).toEqual(['320.0', '10,000', '—', '—']);
-      expect(bar).toHaveTextContent('本季空置已填 0/1 栋');
+      expect(bar).toHaveTextContent('本季空置计入 0/1 栋');
       fireEvent.change(vacancy, { target: { value: '1250' } });
       fireEvent.change(screen.getByLabelText('国贸一期 表面租金'), { target: { value: '450' } });
       expect(numbers(now)).toEqual(['400.0', '10,000', '1,250', '12.5%']);

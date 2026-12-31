@@ -35,13 +35,13 @@ it('跨年明确显示两季年份，租金未齐时标明计入栋数，零空�
   expect(current).toHaveTextContent('320.0')
   expect(current).toHaveTextContent('0.0%')
   expect(screen.getByText('本季租金计入 1/2 栋')).toBeVisible()
-  expect(screen.queryByText(/本季空置已填/)).toBeNull()
+  expect(screen.queryByText(/本季空置计入/)).toBeNull()
   rerender(<SubmarketSummaryBar {...props} getPatches={() => [
     { id: 'two', expected: '2', fields: { net_effective_rent: 400, vacant_area: null } },
   ]} />)
   expect(current).toHaveTextContent('360.0')
   expect(screen.queryByText(/本季租金计入/)).toBeNull()
-  expect(screen.getByText('本季空置已填 1/2 栋')).toBeVisible()
+  expect(screen.getByText('本季空置计入 1/2 栋')).toBeVisible()
   expect(screen.getByText('含未提交')).toBeVisible()
 })
 
@@ -50,4 +50,14 @@ it('本季未计入任何存量楼宇时明确说明原因，不将空值当作�
   expect(screen.getByText('本季暂无计入的存量楼宇')).toBeVisible()
   expect(screen.getByRole('group', { name: '2027 Q1' })).not.toHaveTextContent('0.0%')
   expect(screen.queryByText(/0\/0 栋/)).toBeNull()
+})
+
+it('已填但超过总面积的空置数据不计入平均空置率', () => {
+  render(<SubmarketSummaryBar {...summary()} getPatches={() => [
+    { id: 'one', expected: '1', fields: { vacant_area: 10001 } },
+    { id: 'two', expected: '2', fields: { vacant_area: 1000 } },
+  ]} />)
+  expect(screen.getByText('本季空置计入 1/2 栋')).toBeVisible()
+  expect(screen.getByRole('group', { name: '2027 Q1' })).toHaveTextContent('10.0%')
+  expect(screen.getByRole('region', { name: '中心 汇总' }).title).toContain('总面积和空置面积均有效')
 })
