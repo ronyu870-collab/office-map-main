@@ -978,6 +978,11 @@
   color: var(--cd-color-text-primary);
   font-size: .875rem;
 }
+.mentionOption[aria-selected="true"] {
+  border-color: var(--cd-color-brand);
+  background: var(--cd-color-brand-soft);
+  color: var(--cd-color-brand);
+}
 .mentionKind {
   color: var(--cd-color-text-secondary);
   font-size: .75rem;

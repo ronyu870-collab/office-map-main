@@ -1347,6 +1347,85 @@ describe('/ai', () => {
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('');
   });
 
+  it('快捷引用按 Esc 关闭后不因松键重新打开，保留文字与焦点', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    await user.type(input, '对比 @金');
+    expect(await screen.findByRole('option', { name: /金融街/ })).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('对比 @金');
+    await user.keyboard('融');
+    expect(screen.getByRole('option', { name: /金融街/ })).toBeVisible();
+    expect(chatCalls()).toHaveLength(0);
+  });
+
+  it('快捷引用按方向键后回车只插入候选，保留后文与光标，不发送', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' }) as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.change(input, { target: { value: '对比 @和中关村', selectionStart: 4, selectionEnd: 4 } });
+    await user.keyboard('{ArrowUp}{ArrowDown}');
+    const first = screen.getByRole('option', { name: /CBD/ });
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{ArrowDown}');
+    const second = screen.getByRole('option', { name: /金融街/ });
+    expect(input).toHaveAttribute('aria-activedescendant', second.id);
+    expect(second).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(input).toHaveValue('对比 @和中关村');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(input.selectionStart).toBe('对比 金融街 '.length));
+    expect(input).toHaveValue('对比 金融街 和中关村');
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(chatCalls()).toHaveLength(0);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('快捷引用未主动选中时保留原有的回车发送和换行', async () => {
+    mockApi({ chat: init => stream(writer => {
+      writer.enqueue({ type: 'start', messageId: 'mention-send' });
+      sendText(writer, '收到完整问题。');
+      finishTurn(writer, chatBody(init).message.id);
+    }) });
+    const user = userEvent.setup();
+    render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    await user.type(input, '看看 @金');
+    expect(screen.getByRole('option', { name: /金融街/ })).toHaveAttribute('aria-selected', 'false');
+    await user.keyboard('{Shift>}{Enter}{/Shift}');
+    expect(input).toHaveValue('看看 @金\n');
+    expect(chatCalls()).toHaveLength(0);
+    await user.keyboard('@中');
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled());
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('收到完整问题。')).toBeInTheDocument();
+    expect(chatCalls()).toHaveLength(1);
+  });
+
+  it('快捷引用插入符号或候选超出输入上限时原文不变', async () => {
+    mockApi();
+    render(<AiPage />);
+    const input = await screen.findByRole('textbox', { name: '输入问题' });
+    const full = '楼'.repeat(8000);
+    fireEvent.change(input, { target: { value: full } });
+    fireEvent.click(screen.getByRole('button', { name: '引用' }));
+    expect(input).toHaveValue(full);
+    expect(screen.getByText(/引用.*8000/)).toBeVisible();
+    const near = '楼'.repeat(7997) + ' @金';
+    fireEvent.change(input, { target: { value: near } });
+    fireEvent.click(screen.getByRole('option', { name: /金融街/ }));
+    expect(input).toHaveValue(near);
+    expect(screen.getByText(/引用.*8000/)).toBeVisible();
+    expect(chatCalls()).toHaveLength(0);
+  });
+
   it('按 Enter 确认中文候选词时不发送', async () => {
     mockApi({ chat: init => stream(writer => {
       writer.enqueue({ type: 'start', messageId: 'ime' });
