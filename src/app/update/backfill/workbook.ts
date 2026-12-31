@@ -85,9 +85,10 @@ export async function importBook(bytes: ArrayBuffer, rows: Building[], period: s
     });
     sheet.eachRow((r, n) => {
       if (n === 1) return;
-      const b = byId.get(r.getCell(13).text);
+      const identifier = r.getCell(13);
+      const b = byId.get(identifier.text);
+      if (!b) throw Error(location(identifier.address) + '（模板隐藏列）楼宇编号缺失或不在当前分配范围，请重新导出清单。');
       const project = location(r.getCell(1).address);
-      if (!b) throw Error(project + ' 楼宇编号缺失或不在当前分配范围，请核对原清单。');
       if (b.name !== r.getCell(1).text) throw Error(project + ' 楼宇名称与编号不一致，请核对原清单。');
       if (b.area !== r.getCell(8).text) throw Error(location(r.getCell(8).address) + ' 子市场与当前分配不一致，请核对原清单。');
       if (r.getCell(7).text !== period) throw Error(location(r.getCell(7).address) + ' 季度不符，请使用 ' + period + ' 的清单。');

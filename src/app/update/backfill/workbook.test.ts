@@ -55,6 +55,13 @@ it.each([['A3', '楼宇名称'], ['G3', '季度'], ['H3', '子市场']])('逐项
     .rejects.toThrow(new RegExp('望京_酒仙桥.*' + address + '.*' + label));
 });
 
+it.each([null, '非当前项目'])('隐藏编号缺失或无匹配时定位编号列，不误指楼名列（%s）', async value => {
+  const book = buildWorkbook(rows, period);
+  book.worksheets[1].getCell('M3').value = value;
+  await expect(importBook(await book.xlsx.writeBuffer(), rows, period, {}))
+    .rejects.toThrow(/望京_酒仙桥.*M3.*隐藏.*楼宇编号.*重新导出/);
+});
+
 it('重复楼宇同时指出两个位置', async () => {
   const book = buildWorkbook(rows, period);
   const sheet = book.worksheets[1];
