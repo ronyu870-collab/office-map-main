@@ -154,7 +154,7 @@ function publicationQuery(publication: ResearchPublicationItem, query: string) {
   const [, prefix, year, digit, chinese] = term;
   const number = digit || chinese;
   const quarter = Number(number) || '一二三四'.indexOf(number) + 1;
-  return { period: (year ?? '') + 'Q' + quarter, keyword: text.replace(term[0], prefix).trim() };
+  return { period: (year ?? '') + 'Q' + quarter, keyword: searchKey(text.replace(term[0], prefix)) };
 }
 
 export function searchPublicationEditions(publication: ResearchPublicationItem, query: string) {
