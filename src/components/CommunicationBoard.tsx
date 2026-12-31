@@ -72,6 +72,12 @@ function formatMessageTime(value: string) {
 }
 
 type Parent = Pick<Message, 'id' | 'user_name' | 'content'>;
+// The selected row can leave the live window while the reply is being written.
+// Keep only its visible excerpt here. Drafts and sends still use just the ID.
+function replyPreview({ id, user_name, content }: Parent): Parent {
+  return { id, user_name, content: content.slice(0, 60) };
+}
+
 type BoardSnapshot = {
   messages: Message[];
   parents: Parent[];
@@ -117,7 +123,8 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
   const [parents, setParents] = useState<Parent[]>([]);
   const [linkedMessage, setLinkedMessage] = useState<Message | null>(null);
   const [targetId, setTargetId] = useState<number | null>(null);
-  const [replyToId, setReplyToId] = useState<number | null>(null);
+  const [replyTarget, setReplyTarget] = useState<Parent | null>(null);
+  const replyToId = replyTarget?.id ?? null;
   const [unreadMentions, setUnreadMentions] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -149,9 +156,9 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
       if (!recovered) throw new Error('消息格式已变化，请从草稿历史核对原文。');
       draftSegmentsRef.current = recovered;
       setSegments(recovered); setRestored(n => n + 1);
-      const canReply = value.replyToId == null || messages.some(message => message.id === value.replyToId);
-      setReplyToId(canReply ? value.replyToId : null);
-      setSendError(!canReply ? '原消息已不在当前列表，请重新选择回复对象。'
+      const target = messages.find(message => message.id === value.replyToId);
+      setReplyTarget(target ? replyPreview(target) : null);
+      setSendError(value.replyToId != null && !target ? '原消息已不在当前列表，请重新选择回复对象。'
         : recovered.length > 100 || segmentText(recovered).length > 2000 ? '已恢复完整内容，请精简后再发送。' : null);
     },
   });
@@ -362,10 +369,11 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
 
     scheduleFrame(() => {
       scrollToBottom('auto');
-      toggleButtonRef.current?.focus();
+      if (!dialogRef.current?.contains(document.activeElement)) toggleButtonRef.current?.focus();
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
         closeFullscreen();
@@ -450,7 +458,7 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
         } else {
           void loadMessages(true);
         }
-        setReplyToId(null);
+        setReplyTarget(null);
         void refreshMentions();
       }
       return true;
@@ -628,7 +636,7 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
                   {compact && <div className={`min-w-0 border-slate-200 ${inline ? '@max-[310px]:col-span-full @max-[310px]:row-start-2 @min-[310px]:border-l @min-[310px]:pl-2' : '@max-[480px]:col-span-full @max-[480px]:row-start-2 @min-[480px]:border-l @min-[480px]:pl-3'}`}>{body}</div>}
                 {!readOnly && (
                   <button type="button" onClick={() => {
-                    setEditing(true); setReplyToId(msg.id);
+                    setEditing(true); setReplyTarget(replyPreview(msg));
                     // Replies need their context and optional rich tools in the full editor.
                     if (!fullscreenRef.current) openFullscreen();
                   }}
@@ -674,11 +682,8 @@ function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, si
             compact={!fullscreen}
             sending={sending}
             sendError={sendError}
-            reply={replyToId === null ? null : (() => {
-              const message = messages.find(item => item.id === replyToId) ?? (linkedMessage?.id === replyToId ? linkedMessage : null);
-              return message ? { id: message.id, name: author(message), content: message.content } : null;
-            })()}
-            onClearReply={() => setReplyToId(null)}
+            reply={replyTarget ? { target: replyTarget, name: author(replyTarget) } : null}
+            onClearReply={() => setReplyTarget(null)}
           />
         )}
       </div>

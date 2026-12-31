@@ -8,7 +8,7 @@ import { editorSegments, segmentText, type MarketColor, type MarketMember, type 
 import { normalizeMentionLookupTerm } from '@/src/lib/communication/mentionLookup';
 import styles from './CommunicationComposer.module.css';
 
-type Reply = { id: number; name: string; content: string };
+type Reply = { target: { id: number; content: string }; name: string };
 type Props = {
   onSend: (segments: MarketSegment[]) => Promise<boolean>;
   sending: boolean;
@@ -210,16 +210,17 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
     }
   };
 
+  const replyTarget = reply?.target;
   useEffect(() => {
-    if (reply) editorRef.current?.focus();
-  }, [reply]);
+    if (replyTarget) editorRef.current?.focus();
+  }, [replyTarget]);
 
   return (
     <div className={`${styles.composer} ${compact ? styles.composerCompact : ''}`}>
       {draftStatus}
       {reply && (
         <div className={styles.reply}>
-          <span className="min-w-0 truncate">回复 <strong>{reply.name}</strong>：{reply.content.slice(0, 60)}</span>
+          <span className="min-w-0 truncate">回复 <strong>{reply.name}</strong>：{reply.target.content}</span>
           <button type="button" onClick={onClearReply} aria-label="取消回复" className={styles.iconButton}><X size={14} /></button>
         </div>
       )}
@@ -245,7 +246,10 @@ export function CommunicationComposer({ onSend, sending, reply, onClearReply, se
             insertText(event.clipboardData.getData('text/plain').slice(0, 2000));
           }}
           onKeyDown={event => {
-            if (event.nativeEvent.isComposing || composingRef.current) return;
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composingRef.current) {
+              if (event.key === 'Escape') event.stopPropagation();
+              return;
+            }
             if (mentionQuery !== null && candidates.length) {
               if (event.key === 'ArrowDown') { event.preventDefault(); setActiveMention(index => (index + 1) % candidates.length); return; }
               if (event.key === 'ArrowUp') { event.preventDefault(); setActiveMention(index => (index - 1 + candidates.length) % candidates.length); return; }
