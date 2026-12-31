@@ -78,7 +78,7 @@ const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; compact: number; alig
   // ── 时间/提交人 ──
   { key: 'year', width: 90, compact: 64 },
   { key: 'quarter', width: 80, compact: 56 },
-  { key: 'leaseStart', width: 112, compact: 88 },
+  { key: 'leaseStart', width: 118, compact: 104 },
   { key: 'submitter', width: 104, compact: 58 },
 ];
 

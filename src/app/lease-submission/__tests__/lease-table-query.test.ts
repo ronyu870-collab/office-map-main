@@ -33,6 +33,22 @@ describe('成交汇总查询', () => {
     expect(leasePeriod(record('bad', { transaction_year: 0, transaction_quarter: 'Q1' }))).toBeNull();
   });
 
+  it('起租月份按时间排序，未知与未填写独立筛选且始终排在已知月份后面', () => {
+    const rows = [
+      record('empty'), record('unknown', { is_lease_start_unknown: true }),
+      record('oct', { lease_start_month: '2026-10-01' }), record('feb', { lease_start_month: '2026-02-01' }),
+      record('jan', { lease_start_month: '2027-01-01' }), record('same', { lease_start_month: '2026-10-01' }),
+    ];
+    const ids = (list: LeaseTransaction[]) => list.map(item => item.id);
+    expect(ids(queryLeaseTable(rows, {}, { key: 'leaseStart', direction: 'desc' }))).toEqual(['jan', 'oct', 'same', 'feb', 'unknown', 'empty']);
+    expect(ids(queryLeaseTable(rows, {}, { key: 'leaseStart', direction: 'asc' }))).toEqual(['feb', 'oct', 'same', 'jan', 'unknown', 'empty']);
+    expect(ids(queryLeaseTable(rows, { leaseStart: { min: '2026-10' } }, null))).toEqual(['oct', 'jan', 'same']);
+    expect(ids(queryLeaseTable(rows, { leaseStart: { max: '2026-02' } }, null))).toEqual(['feb']);
+    expect(ids(queryLeaseTable(rows, { leaseStart: { values: ['未知'] } }, null))).toEqual(['unknown']);
+    expect(ids(queryLeaseTable(rows, { leaseStart: { values: [''] } }, null))).toEqual(['empty']);
+    expect(leaseFilterOptions(rows, 'leaseStart').map(option => option.label)).toEqual(['2026年2月', '2026年10月', '2027年1月', '未知', '未填写']);
+  });
+
   it('always places nulls last, retains stable ties and includes zero in numeric ranges', () => {
     const rows = [record('empty', { area_sqm: null }), record('b', { area_sqm: 10 }), record('a', { area_sqm: 10 }), record('zero', { area_sqm: 0 })];
     for (const direction of ['asc', 'desc'] as const) {
