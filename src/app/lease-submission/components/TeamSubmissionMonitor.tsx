@@ -58,16 +58,49 @@ function MonitorReadStatus({ title, label, message, retry }: {
   );
 }
 
+const weekAction = 'min-h-9 items-center rounded-md px-2 text-[13px] font-medium text-[var(--cd-color-brand)] hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11';
+
+function centerCurrentWeek(viewport: HTMLDivElement | null) {
+  const current = viewport?.querySelector('th[aria-current="date"]');
+  if (!viewport || !current) return;
+  // Only move this table horizontally. The sticky name column covers part of the viewport.
+  const nameWidth = viewport.querySelector('thead th')?.getBoundingClientRect().width ?? 0;
+  const available = viewport.clientWidth - nameWidth;
+  const cell = current.getBoundingClientRect();
+  if (available <= 0 || !cell.width) return;
+  const left = viewport.getBoundingClientRect().left + nameWidth;
+  viewport.scrollLeft += cell.left - left - (available - cell.width) / 2;
+}
+
 export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) {
   const readSubmissions = React.useCallback((signal: AbortSignal) => getAllSubmissions(userRole, { signal }), [userRole]);
   const { state: directory, retry: retryDirectory } = useMonitorRead(readDirectory);
   const { state: records, retry: retryRecords } = useMonitorRead(readSubmissions);
-  const [{ weeks, currentWeekNumber }] = React.useState(calculateTeamWeeks);
+  const [{ weeks, currentWeekNumber }, setSchedule] = React.useState(calculateTeamWeeks);
+  const nextMonday = weeks[currentWeekNumber]?.startDate.getTime();
+  React.useEffect(() => {
+    if (nextMonday === undefined) return;
+    const advanceWeek = () => {
+      if (Date.now() >= nextMonday) setSchedule(calculateTeamWeeks());
+    };
+    const timer = window.setTimeout(advanceWeek, Math.max(0, nextMonday - Date.now()));
+    window.addEventListener('focus', advanceWeek);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', advanceWeek);
+    };
+  }, [nextMonday]);
   const [filteredUserId, setFilteredUserId] = React.useState<string | null>(null);
   const [filteredUserName, setFilteredUserName] = React.useState<string>('');
   const [allWeeksVisible, setAllWeeksVisible] = React.useState(false);
   const weekTableId = React.useId();
   const weekScrollRef = React.useRef<HTMLDivElement>(null);
+  const showSummary = () => {
+    if (weekScrollRef.current) weekScrollRef.current.scrollLeft = 0;
+  };
+  React.useLayoutEffect(() => {
+    if (allWeeksVisible) centerCurrentWeek(weekScrollRef.current);
+  }, [allWeeksVisible]);
   const detailTableRef = React.useRef<HTMLElement>(null);
   const scrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => () => { if (scrollTimer.current !== null) clearTimeout(scrollTimer.current); }, []);
@@ -125,8 +158,8 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
   const compliantCount = stats?.filter((s) => (s.weeklyData.get(currentWeekNumber) ?? 0) >= 2).length ?? 0;
   const complianceRate = totalBrokers > 0 ? Math.round((compliantCount / totalBrokers) * 100) : 0;
   const currentWeek = weeks.find((week) => week.weekNumber === currentWeekNumber);
-  const compactWeekColumn = (week: WeekRange) => allWeeksVisible ? ''
-    : week.weekNumber === currentWeekNumber ? 'max-sm:w-14' : 'hidden sm:table-cell';
+  const weekColumn = (week: WeekRange) => allWeeksVisible ? 'text-center'
+    : week === currentWeek ? 'max-sm:w-14 max-sm:pr-4 max-sm:text-right sm:text-center' : 'hidden sm:table-cell sm:text-center';
 
   return (
     <div className="space-y-4">
@@ -145,20 +178,30 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
               <Users aria-hidden="true" className="hidden text-[#003e7e] sm:block" size={17} />
               <h3 className="text-sm font-semibold text-slate-900">团队周度提交情况</h3>
             </div>
-            {weeks.length > 1 && (
-              <button
-                type="button"
-                aria-expanded={allWeeksVisible}
-                aria-controls={weekTableId}
-                onClick={() => {
-                  if (allWeeksVisible && weekScrollRef.current) weekScrollRef.current.scrollLeft = 0;
-                  setAllWeeksVisible(!allWeeksVisible);
-                }}
-                className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-[13px] font-medium text-[var(--cd-color-brand)] hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] sm:hidden"
-              >
-                {allWeeksVisible ? '收起各周' : '全部周次'}
-                <ChevronDown aria-hidden="true" size={14} className={allWeeksVisible ? 'rotate-180' : ''} />
-              </button>
+            {currentWeek && (
+              <div className="flex items-center gap-1 sm:mr-auto">
+                <button type="button" aria-controls={weekTableId} onClick={showSummary}
+                  className={`hidden sm:inline-flex ${weekAction}`}>
+                  回到汇总
+                </button>
+                <button type="button" aria-controls={weekTableId} onClick={() => centerCurrentWeek(weekScrollRef.current)}
+                  className={`${allWeeksVisible ? 'inline-flex' : 'hidden sm:inline-flex'} ${weekAction}`}>
+                  定位本周
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={allWeeksVisible}
+                  aria-controls={weekTableId}
+                  onClick={() => {
+                    if (allWeeksVisible) showSummary();
+                    setAllWeeksVisible(!allWeeksVisible);
+                  }}
+                  className={`inline-flex gap-1 sm:hidden ${weekAction}`}
+                >
+                  {allWeeksVisible ? '收起各周' : '全部周次'}
+                  <ChevronDown aria-hidden="true" size={14} className={allWeeksVisible ? 'rotate-180' : ''} />
+                </button>
+              </div>
             )}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-slate-600 max-sm:w-full">
               {currentWeek && <span className="tabular-nums sm:hidden">第 {currentWeek.weekNumber} 周 · {currentWeek.label}</span>}
@@ -177,7 +220,7 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
           ref={weekScrollRef}
           role="region"
           aria-label="周度统计"
-          tabIndex={allWeeksVisible ? 0 : undefined}
+          tabIndex={0}
           className="overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]"
         >
           <table aria-label="团队周度提交明细" className={`w-full ${allWeeksVisible ? 'min-w-max' : 'table-fixed sm:min-w-max sm:table-auto'}`}>
@@ -190,10 +233,11 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
                   <th scope="col" className="px-2 py-2.5 text-right text-[13px] text-slate-500 max-sm:w-16 sm:px-3 sm:text-center">暂无周数据</th>
                 ) : (
                   weeks.map((week) => (
-                    <th key={week.weekNumber} scope="col" className={`px-2 py-2 text-[13px] font-medium text-slate-600 max-sm:pr-4 max-sm:text-right sm:text-center sm:font-semibold ${compactWeekColumn(week)}`}>
+                    <th key={week.weekNumber} scope="col" aria-current={week === currentWeek ? 'date' : undefined}
+                      className={`px-2 py-2 text-[13px] font-medium sm:font-semibold ${week === currentWeek ? 'bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)]' : 'text-slate-600'} ${weekColumn(week)}`}>
                       {!allWeeksVisible && week.weekNumber === currentWeekNumber && <div className="sm:hidden">本周</div>}
                       <div className={!allWeeksVisible && week.weekNumber === currentWeekNumber ? 'hidden sm:block' : ''}>
-                        第 {week.weekNumber} 周
+                        {week === currentWeek && '本周 · '}第 {week.weekNumber} 周
                         <div className="mt-0.5 font-normal tabular-nums text-slate-500">{week.label}</div>
                       </div>
                     </th>
@@ -217,7 +261,7 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
                     {weeks.length === 0 ? (
                       <td className="px-3 py-2.5 text-center text-[13px] text-slate-400">-</td>
                     ) : (
-                      weeks.map((week) => <td key={week.weekNumber} className={`px-2 py-2 max-sm:pr-4 max-sm:text-right sm:text-center ${compactWeekColumn(week)}`}>{renderWeekCell(broker.weeklyData.get(week.weekNumber) || 0)}</td>)
+                      weeks.map((week) => <td key={week.weekNumber} className={`px-2 py-2 ${week === currentWeek ? 'bg-[#003e7e]/5' : ''} ${weekColumn(week)}`}>{renderWeekCell(broker.weeklyData.get(week.weekNumber) || 0)}</td>)
                     )}
                   </tr>
                 ))
