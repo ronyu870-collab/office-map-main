@@ -88,6 +88,13 @@ it('弹窗独立预览、按键翻页和末页占位，讲稿只接受同源放�
   act(() => post(opener, payload));
   expect(screen.getByText(notes[1])).toBeVisible();
   expect(view.container.querySelectorAll('figure article')).toHaveLength(2);
+  const viewport = within(view.container).getByRole('main');
+  Object.defineProperty(viewport, 'scrollHeight', { value: 1200 });
+  Object.defineProperty(viewport, 'clientHeight', { value: 650 });
+  const speakerNotes = screen.getByText(notes[1]);
+  speakerNotes.focus();
+  expect(fireEvent.keyDown(speakerNotes, { key: 'PageDown' })).toBe(true);
+  expect(received).not.toHaveBeenCalled();
   fireEvent.keyDown(window, { key: 'ArrowDown' });
   expect(received).toHaveBeenCalledWith({ kind: 'navigate', index: 2 });
   expect(screen.getByText('最后一页')).toBeVisible();

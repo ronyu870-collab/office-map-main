@@ -17,7 +17,11 @@ type Connection = { popup: Window; channel: ReturnType<typeof presenterChannel>;
 export function presentationPageStep(event: KeyboardEvent) {
   if (event.shiftKey || (event.key !== 'PageDown' && event.key !== 'PageUp')) return 0;
   const target = event.target;
-  if (target instanceof HTMLElement && target.hasAttribute('data-pitch-notes') && target.scrollHeight > target.clientHeight) return 0;
+  if (target instanceof HTMLElement && target.hasAttribute('data-pitch-notes')) {
+    // Narrow screens scroll the outer presenter instead of a capped notes panel.
+    const viewport = target.closest<HTMLElement>('[data-presenter-scroll]');
+    if (target.scrollHeight > target.clientHeight || (viewport && viewport.scrollHeight > viewport.clientHeight)) return 0;
+  }
   return event.key === 'PageDown' ? 1 : -1;
 }
 
@@ -176,7 +180,7 @@ export function PitchPresenterWindow() {
     return () => window.removeEventListener('keydown', keydown);
   });
 
-  return <main className={styles.presenterWindow}>
+  return <main className={styles.presenterWindow} data-presenter-scroll>
     {data ? <PresenterView {...data} onPage={navigate} /> : <p role="status">请从演示模式打开提词屏</p>}
   </main>;
 }

@@ -250,7 +250,7 @@ export function PitchPresentation(props: Props) {
     {!playback && <header className={styles.readerHeader}><span>{tr('高力国际', 'Colliers')}</span><h1>{deck.title}</h1>
       <button type="button" onClick={() => void toggleFullscreen()}><Maximize size={16} aria-hidden="true" />{tr('全屏播放', 'Play fullscreen')}</button>
     </header>}
-    {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter}>
+    {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter} data-presenter-scroll>
       <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
     </div> : <div data-reflow={reflow}
       className={flow ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
