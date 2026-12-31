@@ -91,14 +91,12 @@ export default function BrokerSearchPage() {
 }
 
 function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
-  const [initial] = React.useState(initialSearch);
-  const [input, setInput] = React.useState(initial.input);
-  const returning = React.useRef(initial.at);
+  const [{ input, limit: requested, at }, setSearch] = React.useState(initialSearch);
+  const restored = React.useRef(false);
   const returnLink = React.useRef<HTMLAnchorElement>(null);
   const [composing, setComposing] = React.useState(false);
   const stock = useCatalog(stockChoices);
   const future = useCatalog(futureChoices);
-  const [limit, setLimit] = React.useState(initial.limit);
   const [companyAttempt, setCompanyAttempt] = React.useState(0);
   const [companyRead, setCompanyRead] = React.useState<{ query: string; results: LeaseCompanySuggestion[] | null }>();
   const query = composing ? '' : input.trim();
@@ -120,26 +118,29 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
     return [
       ...(stock.rows ?? []).map(item => ({ item, future: false })),
       ...(future.rows ?? []).map(item => ({ item, future: true })),
-    ].map(row => ({ ...row, rank: matchRank(row.item.keywords, key) }))
+    ].map(row => ({
+      ...row, resultKey: (row.future ? 'future:' : 'stock:') + row.item.value,
+      rank: matchRank(row.item.keywords, key),
+    }))
       .filter(row => Number.isFinite(row.rank))
       .sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label, 'zh-CN'));
   }, [query, stock.rows, future.rows]);
   const companies = companyRead?.query === query ? companyRead.results : undefined;
+  const targetIndex = at ? matches.findIndex(row => row.resultKey === at) : -1;
+  const limit = Math.max(requested, Math.ceil((targetIndex + 1) / pageSize) * pageSize);
   const back = searchHref(input, limit);
 
   // Either catalog may change the ranking. Wait for both, and never interrupt a new search.
   React.useEffect(() => {
-    if (!returning.current || stock.rows === undefined || future.rows === undefined) return;
-    returning.current = null;
+    if (restored.current || !returnLink.current || stock.rows === undefined || future.rows === undefined) return;
+    restored.current = true;
     if (document.activeElement !== document.body) return;
-    returnLink.current?.focus({ preventScroll: true });
-    returnLink.current?.scrollIntoView?.({ block: 'center' });
+    returnLink.current.focus({ preventScroll: true });
+    returnLink.current.scrollIntoView?.({ block: 'center' });
   }, [stock.rows, future.rows]);
 
   const updateInput = (value: string) => {
-    returning.current = null;
-    setInput(value);
-    setLimit(pageSize);
+    setSearch({ input: value, limit: pageSize, at: null });
     if (value.trim() !== input.trim()) setCompanyRead(undefined);
     window.history.replaceState(null, '', searchHref(value, pageSize));
   };
@@ -161,13 +162,12 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
             <CatalogStatus label="未来供应" catalog={future} matched={matches.some(row => row.future)} />
           </div>
           <ul className="divide-y divide-[var(--cd-color-border)]">
-            {matches.slice(0, limit).map(({ item, future }) => {
-              const key = (future ? 'future:' : 'stock:') + item.value;
+            {matches.slice(0, limit).map(({ item, future, resultKey: key }) => {
               const resultBack = searchHref(input, limit, key);
               return (
-                <li key={key} className="flex flex-wrap items-center gap-x-4 text-sm">
-                  <Link ref={key === initial.at ? returnLink : undefined} prefetch={false} href={mapBuildingHref(item.value, { future, back: resultBack })}
-                    className="min-w-0 flex-[1_1_14rem] break-words py-2 hover:underline">
+                <li key={key} className="flex flex-wrap items-center gap-x-4 text-sm focus-within:bg-[var(--cd-color-brand-soft)]">
+                  <Link ref={key === at ? returnLink : undefined} prefetch={false} href={mapBuildingHref(item.value, { future, back: resultBack })}
+                    className="min-w-0 flex-[1_1_14rem] break-words py-2 hover:underline focus:underline">
                     <span className="block font-semibold">{item.label}<span className="sr-only"> 地图详情</span></span>
                     <span className="text-[var(--cd-color-text-secondary)]">
                       {[item.supplyType, item.detail, !item.located && '暂无地图坐标', item.aliases.length > 0 && `曾用名：${item.aliases.join('、')}`].filter(Boolean).join(' · ')}
@@ -182,7 +182,7 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
             })}
           </ul>
           {matches.length > limit && <button type="button" className={action} onClick={() => {
-            setLimit(limit + pageSize);
+            setSearch({ input, limit: limit + pageSize, at: null });
             window.history.replaceState(null, '', searchHref(input, limit + pageSize));
           }}>查看更多（剩余 {matches.length - limit} 项）</button>}
         </section>

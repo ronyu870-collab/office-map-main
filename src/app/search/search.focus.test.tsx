@@ -198,3 +198,17 @@ it('waits for both catalogs and distinguishes future supply from a stock buildin
   expect(future).toHaveFocus();
   expect(future.getAttribute('href')).not.toContain('shown');
 });
+
+it('reveals the original result if a later catalog pushes it past the previous page boundary', async () => {
+  let resolve!: (rows: unknown[]) => void;
+  mock.buildings.mockResolvedValue(Array.from({ length: 45 }, (_, i) => ({ id: 'b' + i, name: '办公楼' + String(i).padStart(2, '0') })));
+  mock.future.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  window.history.replaceState(null, '', '/search?q=办公楼&at=stock%3Ab19');
+  render(<SearchPage />);
+  const target = await screen.findByRole('link', { name: /办公楼19/ });
+  expect(target).not.toHaveFocus();
+  await act(async () => resolve([{ id: 'new', name: '办公楼' }]));
+  expect(target).toHaveFocus();
+  expect(screen.getAllByRole('listitem')).toHaveLength(40);
+  expect(screen.getByRole('button', { name: /剩余 6 项/ })).toBeVisible();
+});
