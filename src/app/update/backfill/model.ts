@@ -39,20 +39,23 @@ export const missing = (row: Building) => fields.some((k) => row.values[k] == nu
 export const version = (b: Building) => JSON.stringify([b.submission, b.total, ...fields.map((k) => b.values[k])]);
 export type Drafts = Record<string, { version: string; patch: Patch }>;
 
-export function validate(row: Building, patch: Patch) {
+function validationIssue(row: Building, patch: Patch): { field?: string; message: string } | undefined {
   const area = effectiveArea(row, patch);
   if (patch.total !== undefined && (!/^\d+(\.\d{1,2})?$/.test(patch.total) || area <= 0 || area > 999999999))
-    return '总面积须大于 0 且不超过 999,999,999 ㎡，最多两位小数';
-  if (!(area > 0)) return '总面积待核实';
+    return { field: 'total', message: '总面积须大于 0 且不超过 999,999,999 ㎡，最多两位小数' };
+  if (!(area > 0)) return { message: '总面积待核实' };
   for (const k of fields) {
     const value = patch[k];
     if (value === undefined) continue;
     if (!/^\d+(\.\d{1,2})?$/.test(value) || Number(value) > 999999999)
-      return labels[k] + '请填非负数，最多两位小数';
-    if ((k === 'qQuote' || k === 'qProp') && !Number.isInteger(Number(value))) return labels[k] + '请填整数';
+      return { field: k, message: labels[k] + '请填非负数，最多两位小数' };
+    if ((k === 'qQuote' || k === 'qProp') && !Number.isInteger(Number(value))) return { field: k, message: labels[k] + '请填整数' };
   }
-  return getQuarterlyRowIssues({ ...row.values, ...patch }, area).find((i) => i.severity === 'error')
-    ?.message;
+  return getQuarterlyRowIssues({ ...row.values, ...patch }, area).find((i) => i.severity === 'error');
+}
+
+export function validate(row: Building, patch: Patch) {
+  return validationIssue(row, patch)?.message;
 }
 
 export function changes(rows: Building[], drafts: Drafts, admin: boolean) {
@@ -80,10 +83,11 @@ export function changes(rows: Building[], drafts: Drafts, admin: boolean) {
 }
 
 // Import and paste can only fill empty cells, even for administrators.
-export function fill(drafts: Drafts, list: { row: Building; values: Patch }[]) {
+export type FillRow = { row: Building; values: Patch; locations?: Partial<Record<Field, string>> };
+export function fill(drafts: Drafts, list: FillRow[]) {
   const next = { ...drafts };
   let count = 0;
-  for (const { row, values } of list) {
+  for (const { row, values, locations } of list) {
     const patch = { ...next[row.id]?.patch };
     for (const k of fields) {
       const value = values[k]?.trim();
@@ -91,8 +95,13 @@ export function fill(drafts: Drafts, list: { row: Building; values: Patch }[]) {
       patch[k] = value;
       count++;
     }
-    const error = validate(row, patch);
-    if (error && Object.keys(patch).length) throw Error(row.name + '　' + error);
+    const error = validationIssue(row, patch);
+    if (error && Object.keys(patch).length) {
+      // Only cite a source cell if this import supplied the offending value.
+      const field = fields.find(k => k === error.field && patch[k] !== undefined && next[row.id]?.patch[k] === undefined);
+      const location = field && locations?.[field];
+      throw Error((location ? location + ' · ' : '') + row.name + '　' + error.message);
+    }
     if (Object.keys(patch).length) next[row.id] = { version: version(row), patch };
   }
   if (!count) throw Error('没有可补录的空格，已有数据和草稿已跳过。');
