@@ -20,15 +20,14 @@ export interface BrokerWeeklyStats extends TeamBroker {
 }
 
 export function calculateTeamWeeks(asOf = new Date()): { weeks: WeekRange[]; currentWeekNumber: number } {
-  const startDate = new Date('2026-05-04');
-  startDate.setHours(0, 0, 0, 0);
-  const now = new Date(asOf);
-  now.setHours(23, 59, 59, 999);
-  if (now < startDate) return { weeks: [], currentWeekNumber: 0 };
+  const startDate = new Date(2026, 4, 4); // Local Monday, like the individual progress view.
+  if (asOf < startDate) return { weeks: [], currentWeekNumber: 0 };
 
   const weeks: WeekRange[] = [];
   const weekStart = new Date(startDate);
-  const daysSinceStart = Math.floor((now.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
+  // Count local calendar days, even when a daylight-saving change adds or removes an hour.
+  const dayStamp = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const daysSinceStart = (dayStamp(asOf) - dayStamp(startDate)) / 86_400_000;
   const currentWeekNumber = Math.floor(daysSinceStart / 7) + 1;
 
   for (let weekNumber = 1; weekNumber <= currentWeekNumber + 10; weekNumber++) {
