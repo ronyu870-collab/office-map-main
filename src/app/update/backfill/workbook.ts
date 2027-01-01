@@ -1,5 +1,5 @@
 import { createWorkbook, addSheet, writeFormulaCell } from '@/src/lib/excel';
-import { fields, fill, type Building, type Drafts, type Patch } from './model';
+import { fields, fill, labels, type Building, type Drafts, type FillRow } from './model';
 
 const headers = [
   '楼宇名称',
@@ -73,31 +73,38 @@ export function buildWorkbook(rows: Building[], period: string) {
 export async function importBook(bytes: ArrayBuffer, rows: Building[], period: string, drafts: Drafts) {
   const book = createWorkbook();
   await book.xlsx.load(bytes);
-  const seen = new Set<string>(),
-    list: { row: Building; values: Patch }[] = [];
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const seen = new Map<string, string>();
+  const list: FillRow[] = [];
   for (const sheet of book.worksheets) {
     if (!sheet.rowCount) continue;
-    if (headers.some((h, i) => sheet.getRow(1).getCell(i + 1).text !== h))
-      throw Error('请使用本页导出的缺失清单，保留原表头。');
+    const location = (address: string) => '「' + sheet.name + '」' + address;
+    headers.forEach((header, i) => {
+      const cell = sheet.getRow(1).getCell(i + 1);
+      if (cell.text !== header) throw Error(location(cell.address) + ' 表头应为“' + header + '”，请保留导出清单的原表头。');
+    });
     sheet.eachRow((r, n) => {
       if (n === 1) return;
-      const b = rows.find((x) => x.id === r.getCell(13).text);
-      if (
-        !b ||
-        b.name !== r.getCell(1).text ||
-        b.area !== r.getCell(8).text ||
-        r.getCell(7).text !== period ||
-        seen.has(b.id)
-      )
-        throw Error(sheet.name + ' 第 ' + n + ' 行的楼宇、季度或分配不一致，或重复出现。');
-      seen.add(b.id);
-      const values: Patch = {};
+      const identifier = r.getCell(13);
+      const b = byId.get(identifier.text);
+      if (!b) throw Error(location(identifier.address) + '（模板隐藏列）楼宇编号缺失或不在当前分配范围，请重新导出清单。');
+      const project = location(r.getCell(1).address);
+      if (b.name !== r.getCell(1).text) throw Error(project + ' 楼宇名称与编号不一致，请核对原清单。');
+      if (b.area !== r.getCell(8).text) throw Error(location(r.getCell(8).address) + ' 子市场与当前分配不一致，请核对原清单。');
+      if (r.getCell(7).text !== period) throw Error(location(r.getCell(7).address) + ' 季度不符，请使用 ' + period + ' 的清单。');
+      const previous = seen.get(b.id);
+      if (previous) throw Error(project + ' 与' + previous + ' 重复列出' + b.name + '，请只保留一行。');
+      seen.set(b.id, project);
+      const values: FillRow['values'] = {};
+      const locations: NonNullable<FillRow['locations']> = {};
       fields.forEach((k, i) => {
-        const c = r.getCell(i + 2);
-        if (c.formula) throw Error('填写列请粘贴数值，不要使用公式。');
-        values[k] = c.text;
+        const cell = r.getCell(i + 2);
+        const position = location(cell.address);
+        if (cell.formula) throw Error(position + ' · ' + b.name + '　' + labels[k] + '请粘贴数值，不要使用公式。');
+        values[k] = cell.text;
+        locations[k] = position;
       });
-      list.push({ row: b, values });
+      list.push({ row: b, values, locations });
     });
   }
   return fill(drafts, list);
