@@ -11,7 +11,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { forgetTourDraft } from './localTourDraft';
 import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, shareAccessDenied, useShareTelemetry } from './ClientPitchTools';
-import { PresenterView, usePitchPresenter } from './PitchPresenter';
+import { presentationPageStep, PresenterView, usePitchPresenter } from './PitchPresenter';
 import { SlideFrame } from './SlideFrame';
 import styles from './presentation.module.css';
 
@@ -210,13 +210,15 @@ export function PitchPresentation(props: Props) {
     }
     function keyDown(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : undefined;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape' && presentation.inline && !event.defaultPrevented) {
         event.preventDefault();
         presentation.setInline(false);
         return;
       }
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
         target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
+      const step = playback ? presentationPageStep(event) : 0;
       if (event.key === 'Tab' && playback) {
         const controls = Array.from(frame.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]') ?? [])
           .filter(control => !control.closest('[hidden]'));
@@ -225,6 +227,7 @@ export function PitchPresentation(props: Props) {
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       } else if (event.key === 'Escape' && playback) { event.preventDefault(); endPlayback(); }
+      else if (step) { event.preventDefault(); move(step); }
       else if (event.key === 'ArrowRight' || (presentation.inline && event.key === 'ArrowDown') || (event.key === ' ' && !target?.closest('button,a[href],summary,label,[role="button"]'))) { event.preventDefault(); move(1); }
       else if (event.key === 'ArrowLeft' || (presentation.inline && event.key === 'ArrowUp')) { event.preventDefault(); move(-1); }
       else if (event.key === 'Home') { event.preventDefault(); setIndex(0); }
@@ -247,7 +250,7 @@ export function PitchPresentation(props: Props) {
     {!playback && <header className={styles.readerHeader}><span>{tr('高力国际', 'Colliers')}</span><h1>{deck.title}</h1>
       <button type="button" onClick={() => void toggleFullscreen()}><Maximize size={16} aria-hidden="true" />{tr('全屏播放', 'Play fullscreen')}</button>
     </header>}
-    {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter}>
+    {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter} data-presenter-scroll>
       <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
     </div> : <div data-reflow={reflow}
       className={flow ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
@@ -266,7 +269,7 @@ export function PitchPresentation(props: Props) {
           booked={booked} onRevoked={onRevoked} attempts={tourAttempts} onBooked={() => setBooked(true)} />
       </div>}
     </div>}
-    {mode === 'present' && !presentation.inline && notesOpen && <aside className={styles.notes} aria-label="当前页讲稿备注">{note || tr('本页没有讲稿备注', 'No notes for this slide')}</aside>}
+    {mode === 'present' && !presentation.inline && notesOpen && <aside className={styles.notes} data-pitch-notes tabIndex={0} aria-label="当前页讲稿备注">{note || tr('本页没有讲稿备注', 'No notes for this slide')}</aside>}
     <nav className={styles.controls} aria-label={tr('放映控制', 'Playback controls')}>
       <div className={styles.pagination} hidden={presentation.inline}>
         <button type="button" aria-label={tr('上一页', 'Previous slide')} title={tr('上一页', 'Previous slide')} disabled={index === 0}
