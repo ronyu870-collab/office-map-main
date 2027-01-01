@@ -84,3 +84,48 @@ it('releases map hover when the retained list becomes inactive or unmounts',()=>
   expect(hover).toHaveBeenLastCalledWith(null);
   hover.mockClear();view.unmount();expect(hover).toHaveBeenCalledWith(null);
 });
+
+it('列表按曾用名和行政区搜索，保留当前项目身份、搜索焦点和选择范围', async () => {
+  const open = vi.fn(), select = vi.fn();
+  const stock = { ...buildings[0], district: '朝阳区', former_names: ['早期名称', 'Legacy Plaza'] };
+  const future = { ...buildings[1], id: stock.id, _dataType: 'future', district: '海淀区', former_names: ['示范旧称'] };
+  render(<FloatingBuildingList buildings={[stock, future]} onClose={vi.fn()} onBuildingClick={open} onComparisonSelectionChange={select} />);
+  const input = screen.getByRole('searchbox', { name: '搜索当前项目列表' }) as HTMLInputElement;
+  const user = userEvent.setup();
+  await user.type(input, 'leg');
+  expect(screen.getByText('项目甲楼')).toBeVisible();
+  await user.keyboard('ACYplaza');
+  expect(input).toHaveValue('legACYplaza');
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(11);
+  expect(screen.getByText(/Legacy Plaza/)).toBeVisible();
+  expect(screen.queryByText(/早期名称/)).toBeNull();
+  expect(screen.queryByText('项目乙楼')).toBeNull();
+  fireEvent.click(screen.getByText('项目甲楼'));
+  expect(open).toHaveBeenCalledWith(stock);
+  fireEvent.change(input, { target: { value: '海 淀' } });
+  expect(screen.getByText('项目乙楼')).toBeVisible();
+  expect(screen.queryByText('项目甲楼')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '选择项目' }));
+  fireEvent.click(screen.getByRole('button', { name: '全选当前结果' }));
+  expect(select).toHaveBeenCalledWith([future], true);
+  fireEvent.change(input, { target: { value: '旧 称' } });
+  await user.click(screen.getByText('更多'));
+  await user.click(await screen.findByRole('button', { name: '详情' }));
+  expect(screen.getByText(/示范旧称/)).toBeVisible();
+  fireEvent.change(input, { target: { value: '' } });
+  expect(screen.queryByText(/示范旧称/)).toBeNull();
+});
+
+it('输入法取消选词不关闭项目列表，正常退出仍生效', () => {
+  const close = vi.fn();
+  render(<FloatingBuildingList buildings={buildings} onClose={close} />);
+  const input = screen.getByRole('searchbox');
+  input.focus();
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+  expect(close).not.toHaveBeenCalled();
+  expect(input).toHaveFocus();
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(close).toHaveBeenCalledOnce();
+});

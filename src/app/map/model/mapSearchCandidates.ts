@@ -4,12 +4,17 @@ import { normalizeMapSearchText as normalize } from './mapSearchText';
 export type MapSearchCandidate = FullListBuilding;
 export type MapSearchMatch = '项目名称' | '曾用名' | '子市场' | '行政区' | '业主' | '物业公司' | '其他';
 
+export function matchingFormerName(building: MapSearchCandidate, normalizedQuery: string) {
+  if (!normalizedQuery || !Array.isArray(building.former_names)) return;
+  return building.former_names.find(former => normalize(former).includes(normalizedQuery));
+}
+
 function relevance(building: MapSearchCandidate, query: string): number {
   const name = normalize(building.name);
   if (name === query) return 0;
   if (name.startsWith(query)) return 1;
   if (name.includes(query)) return 2;
-  if (building.former_names?.some(former => normalize(former).includes(query))) return 3;
+  if (matchingFormerName(building, query)) return 3;
   if (normalize(building.submarket).includes(query)) return 4;
   if (normalize(building.district).includes(query)) return 5;
   if (normalize(building.owner).includes(query)) return 6;
@@ -22,7 +27,7 @@ export function describeMapSearchMatch(building: MapSearchCandidate, keyword: st
   const query = normalize(keyword);
   if (!query) return '其他';
   if (normalize(building.name).includes(query)) return '项目名称';
-  if (building.former_names?.some(former => normalize(former).includes(query))) return '曾用名';
+  if (matchingFormerName(building, query)) return '曾用名';
   if (normalize(building.submarket).includes(query)) return '子市场';
   if (normalize(building.district).includes(query)) return '行政区';
   if (normalize(building.owner).includes(query)) return '业主';
