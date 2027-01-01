@@ -144,9 +144,23 @@ function readingLinks(publication: ResearchPublicationItem, edition?: ResearchPu
   return version?.id === 'reading' ? [...alternatives, ...comparisons] : [...comparisons, ...alternatives];
 }
 
+// Keep the original search text in the URL. A quarter token
+// narrows editions; the remaining words must match that very edition.
+function publicationQuery(publication: ResearchPublicationItem, query: string) {
+  if (publication.category !== 'quarterly') return { period: '', keyword: query };
+  const text = query.normalize('NFKC').trim();
+  const term = /(^|[^a-z0-9])(?:([1-9]\d{3})\s*[年·-]?\s*)?(?:q\s*([1-4])|第?\s*([1-4一二三四])\s*季度)(?![a-z0-9])/i.exec(text);
+  if (!term) return { period: '', keyword: query };
+  const [, prefix, year, digit, chinese] = term;
+  const number = digit || chinese;
+  const quarter = Number(number) || '一二三四'.indexOf(number) + 1;
+  return { period: (year ?? '') + 'Q' + quarter, keyword: searchKey(text.replace(term[0], prefix)) };
+}
+
 export function searchPublicationEditions(publication: ResearchPublicationItem, query: string) {
   // 系列标题、摘要和封面可能是最新期的快照，不能据此误命中其他期次。
-  return (publication.editions ?? []).filter(ed => resolvePublicationVersion(ed) && matches(query, [
+  const { period, keyword } = publicationQuery(publication, query);
+  return (publication.editions ?? []).filter(ed => ed.id.endsWith(period) && resolvePublicationVersion(ed) && matches(keyword, [
     ed.title ?? publication.title, ed.headline, ed.summary, ed.label, ed.periodLabel, ed.id, quarterLabel(ed.id),
     publication.categoryLabel, ...(publication.keywords ?? []), ...(ed.keywords ?? []),
     ...ed.metrics.map(metric => metric.label + metric.value),
@@ -194,7 +208,7 @@ export function buildCatalogEntries(
       summary: edition?.summary ?? publication.summary,
       href: version?.href ?? publication.href,
       periodLabel: edition?.periodLabel ?? publication.periodLabel,
-      metrics: cardMetrics(edition?.metrics ?? publication.metrics ?? [], state.q),
+      metrics: cardMetrics(edition?.metrics ?? publication.metrics ?? [], publicationQuery(publication, state.q).keyword),
       coverImage: edition?.coverImageUrl || (quarterly ? '/occupier-insights/office-district.webp' : publication.heroImage),
       coverImageAlt: edition?.coverImageUrl && quarterly ? title : quarterly ? '北京商务区写字楼建筑群' : publication.heroImageAlt,
       secondaryLink: publication.secondaryLink,

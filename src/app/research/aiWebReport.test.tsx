@@ -389,6 +389,23 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByRole('link', { name: /进入完整图鉴/ })).toBeInTheDocument();
   });
 
+  it('研究中心按季度加指标定位对应报告，保留原搜索词和正确的阅读链接', async () => {
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox', { name: '搜索研报或子市场' });
+    input.focus();
+    const q = '2026年二季度 空置率';
+    fireEvent.change(input, { target: { value: q } });
+    expect(await screen.findByText('17.5%')).toBeVisible();
+    expect(screen.queryByText('19.8%')).toBeNull();
+    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q2');
+    expect(new URLSearchParams(location.search).get('q')).toBe(q);
+    expect(input).toHaveValue(q);
+    expect(input).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect(screen.getByText('19.8%')).toBeVisible();
+    expect(input).toHaveFocus();
+  });
+
   it('keeps the hub search input focused with caret and IME across filtering, empty results, and clear', async () => {
     const { rerender } = render(<ResearchHubPage />);
 

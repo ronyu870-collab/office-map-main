@@ -109,10 +109,25 @@ describe('系列、期次、阅读版本', () => {
 });
 
 describe('跨期检索与计数', () => {
-  it.each(['Q2', 'q2', '2026Q2', '2026 Q2', '２０２６　Ｑ２', '第二季度', '2026 年第二季度', '去化加快', '主要需求来源', '蓝筹租户', '17.5%'])(
+  it.each(['Q2', 'q2', '2026Q2', '2026 Q2', '２０２６　Ｑ２', '2026 Q2 ·', '2026Q2-', '2026二季度', '2026年2季度', '２０２６年第２季度', '第2季度', '第二季度', '2026 年第二季度', '去化加快', '主要需求来源', '蓝筹租户', '17.5%'])(
     '用「%s」查到第二季度，不需要先切期', q => {
       expect(searchPublicationEditions(quarterly, q).map(ed => ed.id)).toEqual(['2026Q2']);
       expect(search(q, '2027Q1')[0].edition?.id).toBe('2026Q2');
+    },
+  );
+
+  it.each(['2026年二季度空置率', '空置率2026Q2', '2026 Q2 空置率', '空置率 2026二季度', '２０２６年２季度　17.5%', 'Q2 季报', '2026年Q2 蓝筹租户'])(
+    '期次与指标或关键词必须落在同一份季报「%s」', q => {
+      const entries = search(q, '2026Q3');
+      expect(entries).toHaveLength(1);
+      expect(entries[0].matchingEditions.map(item => item.id)).toEqual(['2026Q2']);
+      expect(entries[0].href).toBe('/quarterly-research/v2?edition=2026Q2');
+    },
+  );
+
+  it.each(['2026年2季度 集中供应', '2027年一季度 17.5%', '2026Q5 季报', '2026Q20', '2025Q2 空置率'])(
+    '期次、年份或关键词不对应时不拼接别期内容「%s」', q => {
+      expect(searchPublicationEditions(quarterly, q)).toEqual([]);
     },
   );
 
@@ -134,7 +149,7 @@ describe('跨期检索与计数', () => {
     ];
     const catalog = buildResearchPublications({ canAccessQuarterly: true, quarterlyEditions: [{ ...quarterRows[1], metrics }] });
     const shown = (q: string) => buildCatalogEntries(payload, catalog, { ...base, q })[0].metrics;
-    for (const q of ['净有效租金', '199.66']) {
+    for (const q of ['净有效租金', '199.66', '2026年三季度 净有效租金']) {
       expect(shown(q)).toHaveLength(3);
       expect(shown(q)).toContainEqual(metrics[3]);
     }
@@ -160,7 +175,7 @@ describe('跨期检索与计数', () => {
     expect(viewer[0].archiveLinks).toEqual([]);
     expect(restricted).toEqual([insights]);
     for (const list of [viewer, restricted]) {
-      for (const q of ['Q2', 'Q3', '蓝筹租户', '甲级空置率', '新增供应']) {
+      for (const q of ['Q2', 'Q3', '2026年二季度 空置率', '2026 Q3 季报', '蓝筹租户', '甲级空置率', '新增供应']) {
         const entries = buildCatalogEntries(payload, list, { ...base, q });
         expect(deriveCatalogCounts(entries)).toEqual({ all: 0, publications: 0, featured: 0, mine: 0 });
       }
