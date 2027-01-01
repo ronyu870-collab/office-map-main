@@ -142,6 +142,17 @@ beforeEach(() => {
 afterEach(() => { sessionStorage.removeItem('__impersonation_state'); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
+  it('个人填报时输入法确认不跳格，普通回车仍进入物业费', async () => {
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    const quote = quoteInputs()[0];
+    quote.focus();
+    fireEvent.keyDown(quote, { key: 'Enter', isComposing: true });
+    expect(quote).toHaveFocus();
+    fireEvent.keyDown(quote, { key: 'Enter' });
+    expect(quote.closest('tr')?.querySelector('[data-quarterly-field="qProp"]')).toHaveFocus();
+  });
+
   describe('存量面积复核', () => {
     const original = state.buildings;
     beforeEach(() => {

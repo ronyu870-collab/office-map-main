@@ -132,6 +132,23 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AdminQuarterlyEditor workbench', () => {
+  it('输入法确认备注时不跳到下一栋，普通回车仍切到下一格', async () => {
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    const remark = await screen.findByLabelText('国贸一期 备注');
+    remark.focus();
+    fireEvent.compositionStart(remark);
+    expect(fireEvent.keyDown(remark, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(remark).toHaveFocus();
+    fireEvent.compositionEnd(remark);
+    fireEvent.change(remark, { target: { value: '新增租户' } });
+    expect(fireEvent.keyDown(remark, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(remark).toHaveFocus();
+    fireEvent.keyDown(remark, { key: 'Enter' });
+    expect(screen.getByLabelText('CBD未来地块 报价')).toHaveFocus();
+    expect(remark).toHaveValue('新增租户');
+    expect(mockState.submitMock).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('仅纠正选中楼宇的面积并同步提交重算空置率，手机模式 %s', async mobile => {
     vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     try {

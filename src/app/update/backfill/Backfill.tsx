@@ -885,7 +885,7 @@ function ScopedBackfill({ active, grade, account, onReturn, onSubmitted }: Props
                               inputMode="decimal"
                               value={value}
                               onKeyDown={(e) => {
-                                if (e.key !== 'Enter') return;
+                                if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                                 const inputs = Array.from(
                                   e.currentTarget
                                     .closest('table')!

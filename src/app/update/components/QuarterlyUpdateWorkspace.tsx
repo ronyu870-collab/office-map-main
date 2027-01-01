@@ -1042,7 +1042,7 @@ export function QuarterlyUpdateWorkspace() {
   };
 
   const handleGridKeyDown = (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.currentTarget.tagName === 'TEXTAREA') return;
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.shiftKey || event.currentTarget.tagName === 'TEXTAREA') return;
     const cells = Array.from(document.querySelectorAll<HTMLElement>('[data-quarterly-field]:not([readonly])'));
     const index = cells.indexOf(event.currentTarget);
     const nextCell = index >= 0 ? cells[index + 1] : undefined;

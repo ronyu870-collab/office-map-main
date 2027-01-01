@@ -91,6 +91,21 @@ it('requests only the previous period, hides attribution, isolates drafts and re
   expect(calls[0][1].p_rows[0].patch).toEqual({ qVacArea: 50 });
 });
 
+it('补录时输入法确认不跳格，保留正反向回车导航', async () => {
+  const row = { ...source, values: { ...source.values, qQuote: null } };
+  rpc.mockReturnValue({ abortSignal: async () => ({ data: { actor: 'me', rows: [row] } }) });
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />);
+  const quote = await screen.findByLabelText('测试楼报价');
+  const vacant = screen.getByLabelText('测试楼空置面积');
+  quote.focus();
+  fireEvent.keyDown(quote, { key: 'Enter', keyCode: 229 });
+  expect(quote).toHaveFocus();
+  fireEvent.keyDown(quote, { key: 'Enter' });
+  expect(vacant).toHaveFocus();
+  fireEvent.keyDown(vacant, { key: 'Enter', shiftKey: true });
+  expect(quote).toHaveFocus();
+});
+
 it('manager can switch to older periods and must explain corrections', async () => {
   rpc.mockReturnValue({ abortSignal: async () => ({ data: { actor: 'manager', rows: [source] } }) });
   render(<Backfill active={active} />);
