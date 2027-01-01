@@ -50,18 +50,23 @@ export function SubmarketSummaryBar({ report, name, tab, config, getPatches, con
 
   const period = base?.input.period
   const row = preview?.row
-  const incomplete = row && row.current.vacancyCount < row.trackedCount
+  const partialRent = row && row.current.rentCount < row.trackedCount
+  const partialVacancy = row && row.current.vacancyCount < row.trackedCount
   const quarters = period && [
     { quarter: previousPeriod(period), metrics: values(row?.previous) },
     { quarter: period, metrics: values(row?.current, row?.stockArea) },
   ]
-  return <section title="平均租金按面积加权，单位为元/㎡/月。空置率只计已填空置面积的楼宇。总供应面积不含未来供应。" aria-label={name + ' 汇总'}
+  return <section title="平均租金只计面积和净有效租金均有效的楼宇，按面积加权，单位为元/㎡/月。空置率只计总面积和空置面积均有效的楼宇。总供应面积不含未来供应。" aria-label={name + ' 汇总'}
     className="flex flex-wrap items-center gap-1 border-b-2 border-[#6da7dd] bg-[#e7f2ff] px-2 py-1.5 text-xs font-medium text-[#123b63] tabular-nums xl:flex-nowrap xl:gap-4 xl:px-4 xl:py-2">
     <div className="flex min-w-0 items-center flex-wrap gap-x-1.5 gap-y-0.5 xl:w-[18%] xl:shrink-0">
       <Pin size={16} aria-hidden className="shrink-0 rotate-45 text-[#0067b9]" />
       <strong className="truncate text-sm font-semibold xl:text-base" title={name}>{name} 汇总</strong>
       {preview?.edited && <span className="shrink-0 text-[#005099]">含未提交</span>}
-      {incomplete && <span className="shrink-0">本季空置已填 {row.current.vacancyCount}/{row.trackedCount} 栋</span>}
+      {(partialRent || partialVacancy) && <div className="flex flex-wrap gap-x-1.5 gap-y-0.5">
+        {partialRent && <span className="shrink-0">本季租金计入 {row.current.rentCount}/{row.trackedCount} 栋</span>}
+        {partialVacancy && <span className="shrink-0">本季空置计入 {row.current.vacancyCount}/{row.trackedCount} 栋</span>}
+      </div>}
+      {preview && !preview.error && !row?.trackedCount && <span>本季暂无计入的存量楼宇</span>}
       {preview?.conflict && <span className="text-amber-900">已跳过冲突</span>}
     </div>
     {failed ? <button type="button" className="min-h-11 underline" onClick={refresh}>汇总加载失败，重试</button>
@@ -71,7 +76,10 @@ export function SubmarketSummaryBar({ report, name, tab, config, getPatches, con
         {quarters.map(({ quarter, metrics }, index) => (
           <div key={quarter.quarter} aria-label={quarter.year + ' Q' + quarter.quarter} role="group"
             className="grid grid-cols-[auto_1fr_1.4fr_1.4fr_1fr] items-center gap-1 text-right xl:border-l xl:border-[#bdd6ef] xl:px-4">
-            <span className="font-semibold text-[#005099] xl:text-sm">Q{quarter.quarter}</span>
+            <span className="text-center font-semibold text-[#005099] xl:text-sm">
+              {period?.quarter === 1 && <span className="block text-xs">{quarter.year}</span>}
+              Q{quarter.quarter}
+            </span>
             {metrics.map((value, i) => <div key={labels[i]}>
               <span className={index ? 'hidden xl:block' : 'block'}>{labels[i]}{(i === 1 || i === 2) && <span className="hidden sm:inline"> (㎡)</span>}</span>
               <strong className="block font-semibold text-[#102f50] sm:text-sm xl:text-base">{value}</strong>
