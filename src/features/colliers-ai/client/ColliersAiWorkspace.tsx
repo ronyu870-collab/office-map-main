@@ -12,7 +12,7 @@ import { useChat } from '@ai-sdk/react';
 import { generateId, isTextUIPart, type UIMessage } from 'ai';
 import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { getImpersonationSessionId } from '@/src/services/impersonationHeaders';
 import type { HistoryScope } from './http';
@@ -268,7 +268,8 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const [busy, setBusy] = useState<WorkspaceOperation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<UnconfirmedTurn | null>(null);
-  const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string } | null>(null);
+  const mentionListId = useId();
+  const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string; index?: number } | null>(null);
   const [readingKey, setReadingKey] = useState<string | null>(null);
   const importingBrief = readingKey !== null;
   const [imagePreview, setImagePreview] = useState<BriefImagePreview | null>(null);
@@ -857,6 +858,14 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const mentionCandidates = collectMentionCandidates(active?.chat.messages ?? [], selectedNames);
   const mentionMatches = activeMention ? filterMentionCandidates(mentionCandidates, activeMention.query) : [];
 
+  const selectedMention = activeMention?.index ?? -1;
+  function mentionFits(text: string) {
+    if (text.length <= 8000) return true;
+    setMention(null);
+    setNotice({ message: '引用后会超过 8000 字，原问题已保留。请缩短问题后重试。', stopped: true });
+    return false;
+  }
+
   function syncMention(text: string, caret: number | null) {
     if (composing.current || caret === null) { setMention(null); return; }
     const activeQuery = activeMentionQuery(text, caret);
@@ -870,6 +879,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     const verified = activeMentionQuery(latestSlot.text, liveCaret);
     if (!verified) { setMention(null); return; }
     const applied = applyMention(latestSlot.text, verified.start, liveCaret, label);
+    if (!mentionFits(applied.text)) return;
     updateDraft(draftKey, { ...latestSlot, text: applied.text, pending: undefined });
     setMention(null);
     requestAnimationFrame(() => {
@@ -888,6 +898,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     const needsSpace = caret > 0 && /[\p{L}\p{N}_.-]/u.test(latestSlot.text[caret - 1]);
     const insert = needsSpace ? ' @' : '@';
     const nextText = `${latestSlot.text.slice(0, caret)}${insert}${latestSlot.text.slice(end)}`;
+    if (!mentionFits(nextText)) return;
     const nextCaret = caret + insert.length;
     updateDraft(draftKey, { ...latestSlot, text: nextText, pending: undefined });
     setMention({ slotKey: draftKey, start: nextCaret - 1, caret: nextCaret, query: '' });
@@ -1103,9 +1114,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
               })}
               <form className={styles.composer} onSubmit={submitForm} aria-label="提问">
                 {activeMention && mentionMatches.length > 0 && (
-                  <div className={styles.mentionMenu} role="listbox" aria-label="快捷引用商圈或楼宇">
-                    {mentionMatches.map(item => (
-                      <button key={`${item.kind}:${item.label}`} type="button" role="option" aria-selected="false"
+                  <div id={mentionListId} className={styles.mentionMenu} role="listbox" aria-label="快捷引用商圈或楼宇">
+                    {mentionMatches.map((item, index) => (
+                      <button key={`${item.kind}:${item.label}`} type="button" role="option"
+                        id={mentionListId + '-' + index} aria-selected={index === selectedMention}
                         className={styles.mentionOption}
                         onPointerDown={event => event.preventDefault()}
                         onClick={() => pickMention(item.label)}>
@@ -1116,6 +1128,8 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   </div>
                 )}
                 <textarea ref={input} rows={2} aria-label="输入问题" placeholder="描述选址需求、租赁条件或市场问题" maxLength={8000}
+                  aria-autocomplete="list" aria-controls={mentionMatches.length ? mentionListId : undefined}
+                  aria-activedescendant={mentionMatches[selectedMention] ? mentionListId + '-' + selectedMention : undefined}
                   onFocus={() => setEditing(sourceKey)} readOnly={busy === 'chat'} value={draft.text} onChange={event => {
                     const text = event.target.value;
                     updateDraft(draftKey, { ...draft, text,
@@ -1129,15 +1143,42 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                     event.preventDefault();
                     previewBriefImage(file);
                   }} onClick={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
-                  onKeyUp={event => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+                  onKeyUp={event => {
+                    // Text changes sync in onChange. Escape and Enter must not reopen a dismissed list.
+                    const moved = !mentionMatches.length || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+                    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
+                      || (moved && ['ArrowUp', 'ArrowDown'].includes(event.key))) {
+                      syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+                    }
+                  }}
                   onCompositionStart={() => { composing.current = true; pendingAutoSubmit.current = false; setMention(null); }}
                   onCompositionEnd={event => { composing.current = false; syncMention(event.currentTarget.value, event.currentTarget.selectionStart); }}
                   onKeyDown={event => {
                     if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+                    // Holding Enter to accept an option must not send the newly filled question.
+                    if (event.key === 'Enter' && event.repeat && !event.shiftKey) {
+                      event.preventDefault();
+                      return;
+                    }
                     if (activeMention && event.key === 'Escape') {
                       event.preventDefault();
                       setMention(null);
                       return;
+                    }
+                    if (activeMention && mentionMatches.length && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        const count = mentionMatches.length;
+                        const index = event.key === 'ArrowDown' ? (selectedMention + 1) % count
+                          : selectedMention <= 0 ? count - 1 : selectedMention - 1;
+                        setMention({ ...activeMention, index });
+                        return;
+                      }
+                      if (event.key === 'Enter' && mentionMatches[selectedMention]) {
+                        event.preventDefault();
+                        pickMention(mentionMatches[selectedMention].label);
+                        return;
+                      }
                     }
                     if (event.key !== 'Enter' || event.shiftKey) return;
                     event.preventDefault();
