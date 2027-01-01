@@ -1,4 +1,4 @@
-import { formatLeaseStartMonth } from './leaseEntryModel';
+import { formatLeaseStartMonth, leaseMonthPattern } from './leaseEntryModel';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 
 export const LEASE_TABLE_FIELDS = {
@@ -16,7 +16,7 @@ export const LEASE_TABLE_FIELDS = {
   effectiveRent: { label: '有效租金', type: 'number' },
   year: { label: '成交年份', type: 'category' },
   quarter: { label: '成交季度', type: 'period' },
-  leaseStart: { label: '起租时间', type: 'category' },
+  leaseStart: { label: '起租时间', type: 'period' },
   submitter: { label: '提交人', type: 'category' },
 } as const;
 
@@ -61,7 +61,11 @@ export function leaseColumnValue(row: LeaseTransaction, key: LeaseColumnKey): st
     case 'effectiveRent': return finite(row.effective_rent);
     case 'year': return row.transaction_year > 0 ? finite(row.transaction_year) : null;
     case 'quarter': return leasePeriod(row);
-    case 'leaseStart': return row.is_lease_start_unknown || row.lease_start_month ? formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown) : null;
+    case 'leaseStart': {
+      if (row.is_lease_start_unknown) return '未知';
+      const month = row.lease_start_month?.slice(0, 7);
+      return month && leaseMonthPattern.test(month) ? month : null;
+    }
     case 'submitter': return text(row.submitter_id);
   }
 }
@@ -75,7 +79,8 @@ export function leaseFilterOptions(rows: LeaseTransaction[], key: LeaseColumnKey
   for (const row of rows) {
     // Picker scope follows the visible records, regardless of account activity metadata.
     const value = leaseColumnValue(row, key);
-    const label = key === 'submitter' ? text(row.submitter_name) : value;
+    const label = key === 'submitter' ? text(row.submitter_name)
+      : key === 'leaseStart' && value ? formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown) : value;
     options.set(value == null ? '' : String(value), label == null ? '未填写' : String(label));
   }
   return [...options].map(([value, label]) => ({ value, label })).sort((a, b) => {
@@ -107,7 +112,7 @@ export function queryLeaseTable(rows: LeaseTransaction[], filters: LeaseTableFil
     if (filter.search?.trim() && !String(searchableValue ?? '').toLocaleLowerCase('zh-CN').includes(filter.search.trim().toLocaleLowerCase('zh-CN'))) return false;
     if (filter.values !== undefined && !filter.values.includes(value == null ? '' : String(value))) return false;
     if (filter.min || filter.max) {
-      if (value == null) return false;
+      if (value == null || (key === 'leaseStart' && value === '未知')) return false;
       if (LEASE_TABLE_FIELDS[key].type === 'number') {
         if (filter.min && Number(value) < Number(filter.min)) return false;
         if (filter.max && Number(value) > Number(filter.max)) return false;
@@ -125,6 +130,10 @@ export function queryLeaseTable(rows: LeaseTransaction[], filters: LeaseTableFil
     if (av == null && bv == null) return 0;
     if (av == null) return 1;
     if (bv == null) return -1;
+    if (sort.key === 'leaseStart' && av !== bv) {
+      if (av === '未知') return 1;
+      if (bv === '未知') return -1;
+    }
     let compared: number;
     if (typeof av === 'number' && typeof bv === 'number') compared = av - bv;
     else if (sort.key === 'grade') {

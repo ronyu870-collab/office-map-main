@@ -8,6 +8,7 @@ import {
   type LeaseColumnKey, type LeaseColumnFilter, type LeaseFilterOption, type LeaseTableSort,
 } from '../leaseTableQuery';
 
+import { formatLeaseStartMonth } from '../leaseEntryModel';
 import styles from './LeaseColumnMenu.module.css';
 
 interface LeaseColumnMenuProps {
@@ -48,7 +49,7 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
       const top = (viewport?.offsetTop ?? 0) + 8;
       const space = (viewport?.height ?? window.innerHeight) - 16;
       const right = edge + (viewport?.width ?? window.innerWidth) - 16;
-      const width = Math.min(268, right - edge);
+      const width = Math.min(columnKey === 'leaseStart' ? 308 : 268, right - edge);
       const below = top + space - rect.bottom - 4;
       const above = rect.top - top - 4;
       // Leave room for a usable list even when the trigger is mid-screen.
@@ -83,11 +84,13 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', scroll, true);
     };
-  }, [open]);
+  }, [open, columnKey]);
 
   const numericRangeError = type === 'number' && [draft.min, draft.max].some((value) => value && (!Number.isFinite(Number(value)) || Number(value) < 0));
   const invertedRange = draft.min && draft.max && (type === 'number' ? Number(draft.min) > Number(draft.max) : draft.min > draft.max);
-  const rangeError = numericRangeError ? '请输入有效的非负数' : invertedRange ? '最小值不能大于最大值' : '';
+  const periodUnit = columnKey === 'leaseStart' ? '月份' : '季度';
+  const rangeError = numericRangeError ? '请输入有效的非负数' : !invertedRange ? ''
+    : type === 'period' ? '起始' + periodUnit + '不能晚于结束' + periodUnit : '最小值不能大于最大值';
   const apply = () => {
     if (rangeError) return;
     onFilter(draft);
@@ -180,7 +183,23 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
             ) : (
               <>
                 {type === 'text' ? <label className={styles.keyword}>包含关键词<input aria-label={`${label}包含关键词`} value={draft.search ?? ''} onChange={(event) => setDraft({ ...draft, search: event.target.value })} className={inputClass} /></label> : null}
-                {type === 'period' ? <div className={styles.range}>{(['min', 'max'] as const).map((bound) => <label key={bound}>{bound === 'min' ? '起始季度' : '结束季度'}<select aria-label={bound === 'min' ? '起始季度' : '结束季度'} value={draft[bound] ?? ''} onChange={(event) => setDraft({ ...draft, [bound]: event.target.value })} className={inputClass}><option value="">不限</option>{options.filter((option) => option.value).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>)}</div> : null}
+                {type === 'period' && <div className={styles.range}>
+                  {(['min', 'max'] as const).map((bound) => {
+                    const name = (bound === 'min' ? '起始' : '结束') + periodUnit;
+                    const selected = draft[bound];
+                    return <label key={bound}>{name}
+                      <select aria-label={name} value={draft[bound] ?? ''}
+                        onChange={(event) => setDraft({ ...draft, [bound]: event.target.value })} className={inputClass}>
+                        <option value="">不限</option>
+                        {selected && !options.some(option => option.value === selected) && (
+                          <option value={selected}>{columnKey === 'leaseStart' ? formatLeaseStartMonth(selected) : selected}</option>
+                        )}
+                        {options.filter(option => option.value && option.value !== '未知').map(option =>
+                          <option key={option.value} value={option.value}>{option.label}</option>)}
+                      </select>
+                    </label>;
+                  })}
+                </div>}
                 <div className={styles.search}>
                   <Search strokeWidth={1.75} size={14} aria-hidden="true" />
                   <input type="search" aria-label={`搜索${label}选项`} placeholder="搜索选项" value={optionSearch} onChange={(event) => setOptionSearch(event.target.value)} className={inputClass} />
