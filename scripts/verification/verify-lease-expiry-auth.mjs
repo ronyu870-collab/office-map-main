@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { installImpersonationChecks, installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
 import { installLeaseEditors } from '../../supabase/tests/workspace-audit/auth-fixture.mjs';
 import { leaseServiceBrowserBundle } from './lease-service-browser.mjs';
-import { verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
+import { leaseFixturePeriod, verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { readFile, mkdir, writeFile, open } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -45,8 +45,14 @@ async function freshPerson(role,label){
  await db.query('update public.user_roles set session_id=$1 where user_id=$2',[person.sessionId,person.id]);
  assert.ok((await db.query('select id from auth.sessions where id=$1 and user_id=$2',[person.sessionId,person.id])).rowCount);return person;
 }
-async function source(label){const id=randomUUID();sources.push(id);await db.query(`insert into public.lease_transactions_history(id,source_uid,company,new_building,transaction_year,transaction_quarter,lease_term_months,period_source,source_file,source_sheet,source_row,source_lease_term_raw)
- values($1,$2,$3,'合成联调楼宇',extract(year from current_date)::int-5,'Q'||extract(quarter from current_date)::int,60,'info_date_inferred_same_year','synthetic.xlsx','联调',2,'60')`,[id,'f6-auth-'+id,'合成联调 '+label]);return id;}
+async function source(label){
+ const id=randomUUID();
+ sources.push(id);
+ const { year, quarter } = leaseFixturePeriod();
+ await db.query(`insert into public.lease_transactions_history(id,source_uid,company,new_building,transaction_year,transaction_quarter,lease_term_months,period_source,source_file,source_sheet,source_row,source_lease_term_raw)
+ values($1,$2,$3,'合成联调楼宇',$4,$5,60,'info_date_inferred_same_year','synthetic.xlsx','联调',2,'60')`,[id,'f6-auth-'+id,'合成联调 '+label,year-5,quarter]);
+ return id;
+}
 async function input(person,id,revision=0){const res=await call(person);assert.equal(res.status,200);const item=res.body.items.find(item=>item.source.id===id);assert.ok(item);return {source_kind:item.source_kind,source_id:id,expected_revision:revision,source_fingerprint:item.source_fingerprint,request_id:randomUUID(),status:'missing_info',notes:'合成核实：缺起租日和原件单位',evidence_reference:'合成原件第 2 行'};}
 async function persisted(id){return (await db.query(`select (select revision from public.lease_expiry_reviews where source_id=$1) revision,(select count(*)::int from public.lease_expiry_review_events where source_id=$1) events,(select count(*)::int from public.audit_logs where target_id=$1::text and action_type='LEASE_EXPIRY_REVIEW_SAVE') audits`,[id])).rows[0];}
 async function waitRpcLock(){
@@ -182,9 +188,9 @@ try{
   await page.goto(app+'/login');await page.waitForFunction(()=>{const form=document.querySelector('form');return form && Object.keys(form).some(k=>k.startsWith('__reactProps$') && typeof form[k]?.onSubmit==='function');});await page.getByLabel('企业邮箱').fill(browserUser.email);await page.getByLabel('手机号').fill(browserUser.phone);await page.getByLabel('密码',{exact:true}).fill(browserUser.password);await page.getByRole('button',{name:/登录/}).click();await page.waitForURL(app+'/');
   const serviceBundle=await leaseServiceBrowserBundle(root,settings);
   await page.addScriptTag({content:serviceBundle});
-  const submitted=await page.evaluate(async userId=>{
-    const now=new Date();return window.F6ActualSubmission.submitTransaction({company:'合成日常填报接入',new_building:'合成日常楼宇',transaction_year:now.getUTCFullYear(),transaction_quarter:'Q'+(Math.floor(now.getUTCMonth()/3)+1),lease_start_month:null,is_lease_start_unknown:true,lease_term_months:3,area_sqm:100,face_rent:100,effective_rent:90,is_manual_building:true,submitter_id:userId,submitter_name:'合成联调 browser'});
-  },browserUser.id);
+  const submitted=await page.evaluate(async ({userId,year,quarter})=>{
+    return window.F6ActualSubmission.submitTransaction({company:'合成日常填报接入',new_building:'合成日常楼宇',transaction_year:year,transaction_quarter:quarter,lease_start_month:null,is_lease_start_unknown:true,lease_term_months:3,area_sqm:100,face_rent:100,effective_rent:90,is_manual_building:true,submitter_id:userId,submitter_name:'合成联调 browser'});
+  },{userId:browserUser.id,...leaseFixturePeriod()});
   assert.equal(submitted.success,true,submitted.error);const liveId=submitted.data.id;liveSources.push(liveId);
   assert.equal(submitted.data.lease_start_month,null);assert.equal(submitted.data.is_lease_start_unknown,true);
   assert.equal(submitted.data.transaction_date,null);assert.equal(submitted.data.lease_term_months,3);

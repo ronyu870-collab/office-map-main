@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
+// The expiry window is evaluated against chinaToday(), even on UTC runners.
+export function leaseFixturePeriod(now = new Date()) {
+  const year = Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(now));
+  const quarter = 'Q' + Math.ceil(Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now)) / 3);
+  return { year, quarter };
+}
+
 // The expiry screen is read-only: entry and return need no unsaved-input workflow.
 export async function verifyLeaseExpiryNavigation({ page, app, company }) {
   await page.goto(app + '/lease-submission');
@@ -24,9 +31,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
   const buildingId = randomUUID(), industryId = randomUUID(), seedId = randomUUID();
   const load = file => readFile(file, 'utf8');
   const context = page.context();
-  const now = new Date();
-  const year = Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(now));
-  const quarter = 'Q' + Math.ceil(Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', month: 'numeric' }).format(now)) / 3);
+  const { year, quarter } = leaseFixturePeriod();
   const personalRecord = page.getByRole('region', { name: '我的提交记录', exact: true }).getByRole('row')
     .filter({ has: page.getByRole('cell', { name: company, exact: true }) });
   const verifyReceiptAndReturn = async (title) => {
