@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -257,6 +257,50 @@ describe('market communication on homepage', () => {
     await waitFor(() => expect(state.fetch).toHaveBeenCalledWith('/api/communication', expect.objectContaining({ method: 'POST' })));
     const request = state.fetch.mock.calls.find(call => call[1]?.method === 'POST');
     expect(JSON.parse(String(request?.[1]?.body)).replyToId).toBe(1);
+  });
+
+  it('原帖移出最近 50 条后仍显示回复对象，取消回复保留正文且不会再引用原帖', async () => {
+    const message = (id: number) => ({ id, user_name: '同事', user_email: 'a@example.test',
+      content: '留言第' + id + '条', created_at: new Date(Date.UTC(2026, 11, 12, 10, id)).toISOString() });
+    state.loadResult.data = Array.from({ length: 50 }, (_, i) => message(50 - i));
+    const user = userEvent.setup();
+    render(<CommunicationBoard userEmail="me@example.test" userName="我" />);
+    await screen.findByText('留言第50条');
+    await user.click(screen.getByRole('button', { name: /打开市场交流/ }));
+    const first = screen.getByText('留言第1条').closest<HTMLElement>('[data-target]')!;
+    await user.click(within(first).getByRole('button', { name: '回复' }));
+    await user.type(editor(), '已核对');
+    await act(async () => { state.realtimeHandler?.({ new: message(51) }); });
+    expect(first).not.toBeInTheDocument();
+    const cancel = screen.getByRole('button', { name: '取消回复' });
+    expect(cancel.parentElement).toHaveTextContent('留言第1条');
+    await user.click(cancel);
+    expect(editor()).toHaveTextContent('已核对');
+    fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(state.fetch).toHaveBeenCalledWith('/api/communication', expect.objectContaining({ method: 'POST' })));
+    const request = state.fetch.mock.calls.find(call => call[1]?.method === 'POST');
+    expect(JSON.parse(String(request?.[1]?.body)).replyToId).toBeNull();
+  });
+
+  it('从首页点回复后能直接输入，收到新消息时不从取消按钮抢走焦点', async () => {
+    state.loadResult.data = [{ ...reply, reply_to_id: null }];
+    const user = userEvent.setup();
+    render(<CommunicationBoard userEmail="me@example.test" userName="我" />);
+    await screen.findByText(reply.content);
+    await user.click(screen.getByRole('button', { name: '回复' }));
+    await act(async () => { await new Promise(resolve => window.requestAnimationFrame(resolve)); });
+    expect(editor()).toHaveFocus();
+    fireEvent.compositionStart(editor());
+    fireEvent.keyDown(editor(), { key: 'Escape' });
+    fireEvent.compositionEnd(editor());
+    fireEvent.keyDown(editor(), { key: 'Escape', keyCode: 229 });
+    expect(screen.getByRole('dialog', { name: '市场交流' })).toBeVisible();
+    const cancel = screen.getByRole('button', { name: '取消回复' });
+    cancel.focus();
+    await act(async () => { state.realtimeHandler?.({ new: { ...reply, id: 53, reply_to_id: null, content: '新消息' } }); });
+    expect(cancel).toHaveFocus();
+    await user.click(screen.getAllByRole('button', { name: '回复' })[0]);
+    expect(editor()).toHaveFocus();
   });
 
   it('keeps bare @ and partial names ordinary text, showing only a completed English first-name match', async () => {
