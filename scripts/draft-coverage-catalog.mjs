@@ -51,7 +51,7 @@ export const reviewed = [
   ['app/update/backfill/Backfill.tsx', 'ScopedBackfill(select*4,input*4,textarea,button) @useFormDraft', 'adminBackfill backfill'],
   ['app/update/backfill/Progress.tsx', 'ProgressView(select,input)', '', '检索、筛选、翻页或只读浏览，不提交业务字段'],
   ['app/update/components/AdminQuarterlyEditor.tsx', 'AdminQuarterlyEditor(input*8,textarea*3,select*3,Button) @useFormDraft', 'adminQuarter'],
-  ['app/update/components/QuarterlyBatchEditor.tsx', 'QuarterlyBatchEditor(select*2,Input,textarea*2) @useFormDraft', 'quarterPaste'],
+  ['app/update/components/QuarterlyBatchEditor.tsx', 'QuarterlyBatchEditor(select*2,Input,textarea*2,input) @useFormDraft', 'quarterPaste'],
   ['app/update/components/QuarterlyUpdateWorkspace.tsx', 'RowField(textarea,input) QuarterlyUpdateWorkspace(AdminQuarterlyEditor,QuarterlyBatchEditor,select*3,textarea,button*2,table,RowField*12,Button) @useFormDraft', 'quarter quarterPaste'],
   ['components/AdminMemo.tsx', 'AdminMemo(Toolbar,MarkdownEditor) @useFormDraft', 'adminMemo'],
   ['components/ChangelogManager.tsx', 'ChangelogManager(select*5,input*5,textarea,button) @useFormDraft', 'changelog'],
